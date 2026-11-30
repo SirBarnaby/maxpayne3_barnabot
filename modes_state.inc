@@ -32,6 +32,7 @@ struct Modes {
     // Dead Men Walking's capture: since when it has been held captured (0: it is free), and since when it has stood
     // beside the captured human to free them (0: it is not there).
     unsigned long capturedSince = 0, freeingSince = 0;
+    uint32_t heldBody = 0;  // the body that is held in place (frozen, hands bound) while captured, 0 none
 };
 
 struct ModesMatch {

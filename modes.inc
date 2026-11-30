@@ -423,6 +423,9 @@ const float kFreeWithin = 1.6f;            // at the captured one's side
 const unsigned long kFreeTakesMs = 2000;   // as long as a player holds the button
 const unsigned long kFreeAgainMs = 4000;   // (a rescue that did not take is tried again after this)
 
+const uint32_t kFreezePedPosition = 0xA34E3DEA, kSetPedSyncPoint = 0x495AD422, kPedSetActionIntention = 0x6C7E6B6A;
+const int kIntentionBound = 63, kIntentionFree = 62;  // (what the script asks of a captured local player, and after)
+
 bool CoopCaptured(uint32_t slot) {
     if (BridgeCoop() || GlobalInt(kGritPlayersGlobal, 0) <= (int)slot) return false;
     return GlobalInt(kGritPlayersGlobal + 1 + (int)slot * kGritPlayerWords + kGritPlayerCaptured, 0) == 1;
@@ -434,7 +437,12 @@ bool CoopHeld(void* thread, Member& member, uint32_t handle, unsigned long now) 
     Modes& m = member.md;
     if (!CoopCaptured(member.slot)) {
         if (m.capturedSince) Log("squad: %s is free again after %lu s", member.name, (now - m.capturedSince) / 1000);
+        if (m.heldBody && m.heldBody == handle) {
+            Call(thread, kFreezePedPosition, handle, 0);
+            Call(thread, kPedSetActionIntention, handle, kIntentionFree, 0, 0.0f, 0.0f, 0.0f);
+        }
         m.capturedSince = 0;
+        m.heldBody = 0;
         return false;
     }
     if (!m.capturedSince) {
@@ -442,6 +450,21 @@ bool CoopHeld(void* thread, Member& member, uint32_t handle, unsigned long now) 
         ++g.md.captures;
         m.coopFoe = 0;
         Log("squad: %s is held captured at a rescue place; it waits for the human to free it", member.name);
+    }
+    // Held the way the script holds a captured player on that player's own computer: on its place (the spawn place
+    // the script chose), kneeling with bound hands, and frozen there (the game's own fighting reflexes moved it off).
+    if (m.heldBody != handle) {
+        m.heldBody = handle;
+        float at[3] = {}, heading = 0;
+        if (!BridgeBackAt(member.slot, at, &heading) || (!at[0] && !at[1] && !at[2])) {
+            const Spot here = Where(thread, handle);
+            at[0] = here.x, at[1] = here.y, at[2] = here.z - 1.0f;
+            heading = Call(thread, kGetPedHeading, handle).Float();
+        }
+        const float radians = heading * 0.0174533f;
+        Call(thread, kSetPedSyncPoint, handle, at[0], at[1], at[2], heading);
+        Call(thread, kPedSetActionIntention, handle, kIntentionBound, 0, std::sin(radians), std::cos(radians), 0.0f);
+        Call(thread, kFreezePedPosition, handle, 1);
     }
     member.doing = Doing::Nothing;
     member.target = kSlots;

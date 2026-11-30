@@ -111,6 +111,9 @@ void BridgeCoopStep(void* thread, uint32_t slot, unsigned long now);
 // captured one's side (the mode script's "interaction succeeded" event for the rescue place 700 + slot). False when
 // that cannot be done now.
 bool BridgeCoopRescue(void* thread, uint32_t rescuer, uint32_t captured);
+// Where the mode script last brought the bot in `slot` back (its spawn place on the ground, and the heading). False
+// when there is no such bot.
+bool BridgeBackAt(uint32_t slot, float* xyz, float* heading);
 
 // Takes the bot in `slot` out of the running match the way a player leaves (the mode script's own "player left"
 // event; the body goes without a death). Versus modes only. False when that cannot be done now.

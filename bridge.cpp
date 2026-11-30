@@ -1245,6 +1245,13 @@ bool BridgeCoopRescue(void* thread, uint32_t rescuer, uint32_t captured) {
     return true;
 }
 
+bool BridgeBackAt(uint32_t slot, float* xyz, float* heading) {
+    if (!IsBot(slot)) return false;
+    memcpy(xyz, g_bots[slot].spot, sizeof g_bots[slot].spot);
+    *heading = g_bots[slot].heading;
+    return true;
+}
+
 void BridgeCoopStep(void* thread, uint32_t slot, unsigned long now) {
     if (g_leaving || !IsBot(slot)) return;
     const uint8_t* row = Row(slot);
