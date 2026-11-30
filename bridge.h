@@ -107,6 +107,10 @@ void BridgeCoopMode(bool on);
 // Co-op only, for each bot every tick: lets a bot that joined after the start into play, and answers its spawn
 // stream requests (see bridge.cpp).
 void BridgeCoopStep(void* thread, uint32_t slot, unsigned long now);
+// Dead Men Walking: the bot in `rescuer` frees the captured player in `captured` the way a player does at the
+// captured one's side (the mode script's "interaction succeeded" event for the rescue place 700 + slot). False when
+// that cannot be done now.
+bool BridgeCoopRescue(void* thread, uint32_t rescuer, uint32_t captured);
 
 // Takes the bot in `slot` out of the running match the way a player leaves (the mode script's own "player left"
 // event; the body goes without a death). Versus modes only. False when that cannot be done now.

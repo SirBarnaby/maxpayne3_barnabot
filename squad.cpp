@@ -3285,6 +3285,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         if (hurt) Log("squad: %s is going down (life %d)", member.name, member.lives);
     }
     if (hurt) return;
+    if (g.md.coop && CoopHeld(thread, member, handle, now)) return;  // (Dead Men Walking: held captured, modes.inc)
     Recover(thread, member, handle, now);
     Painkiller(thread, member, handle, now);
     ToolkitEarly(thread, member, handle, now);
@@ -4317,8 +4318,9 @@ void SquadWork(void* thread, unsigned long now) {
         g.playerHealth = health;
     }
     // Lab aid "humanlive": the human's health is put back while the human stands idle in a test (Dead Men Walking's
-    // enemies take an idle human down in the first wave, and the match ends with it).
-    if (player && LabOption("humanlive")) {
+    // enemies take an idle human down in the first wave, and the match ends with it). The lab file MP3Kex.letdie
+    // stops it during a match (to see the partner free a captured human).
+    if (player && LabOption("humanlive") && !LabFileThere(L"MP3Kex.letdie")) {
         const uint32_t kSetPedHealthLab = 0x0A325D05;
         const int health = Call(thread, kGetPedHealth, player).Int();
         if (health > 0 && health < 150) Call(thread, kSetPedHealthLab, player, 200, 0);

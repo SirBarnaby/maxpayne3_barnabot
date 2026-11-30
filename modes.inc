@@ -415,12 +415,80 @@ void CoopFollow(void* thread, Member& member, uint32_t handle, const Spot& here,
     GoBrain(thread, member, handle, here, kGoalCoopHuman, "its partner, the human", to, 2.0f, kSlots, now);
 }
 
-// The bot's turn in a Dead Men Walking match (instead of the versus fight in Think): it fights the script's enemies
-// near the human, and otherwise keeps with the human.
+// Dead Men Walking's capture (the update's script): a player who goes down comes back held at a rescue place, hands
+// bound, until the partner frees them there or the wave ends. Global 9955: a count word, then a row of 41 words per
+// player slot; word 9 is 1 while the player is held (sub_1D847 sets it, the rescue and the wave's end clear it).
+const int kGritPlayersGlobal = 9955, kGritPlayerWords = 41, kGritPlayerCaptured = 9;
+const float kFreeWithin = 1.6f;            // at the captured one's side
+const unsigned long kFreeTakesMs = 2000;   // as long as a player holds the button
+const unsigned long kFreeAgainMs = 4000;   // (a rescue that did not take is tried again after this)
+
+bool CoopCaptured(uint32_t slot) {
+    if (BridgeCoop() || GlobalInt(kGritPlayersGlobal, 0) <= (int)slot) return false;
+    return GlobalInt(kGritPlayersGlobal + 1 + (int)slot * kGritPlayerWords + kGritPlayerCaptured, 0) == 1;
+}
+
+// Before its turn in Think: a captured bot stands where the script holds it (no orders, nothing that would move it out
+// of the rescue place). True while it is held.
+bool CoopHeld(void* thread, Member& member, uint32_t handle, unsigned long now) {
+    Modes& m = member.md;
+    if (!CoopCaptured(member.slot)) {
+        if (m.capturedSince) Log("squad: %s is free again after %lu s", member.name, (now - m.capturedSince) / 1000);
+        m.capturedSince = 0;
+        return false;
+    }
+    if (!m.capturedSince) {
+        m.capturedSince = now ? now : 1;
+        ++g.md.captures;
+        m.coopFoe = 0;
+        Log("squad: %s is held captured at a rescue place; it waits for the human to free it", member.name);
+    }
+    member.doing = Doing::Nothing;
+    member.target = kSlots;
+    member.standSince = member.stillSince = member.movedAt = now;
+    member.standSpot = member.stillSpot = Where(thread, handle);
+    return true;
+}
+
+// The human is held captured: the partner goes to the human's side and frees them. True while it is about that.
+bool CoopFreeHuman(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
+    Modes& m = member.md;
+    const bool held = g.player && CoopCaptured(0);
+    if (held != g.md.humanCaptured) {
+        g.md.humanCaptured = held;
+        if (held) ++g.md.humanCaptures;
+        Log("squad: the human is %s", held ? "held captured at a rescue place" : "free");
+    }
+    if (!held || LabOption("norescue")) {
+        m.freeingSince = 0;
+        return false;
+    }
+    const Spot human = Where(thread, g.player);
+    const float apart = Between(here, human);
+    if (apart > kFreeWithin) {
+        m.freeingSince = 0;
+        GoBrain(thread, member, handle, here, kGoalCoopHuman, "the captured human, to free them", human, 1.0f, kSlots, now);
+        return true;
+    }
+    member.doing = Doing::Nothing;
+    if (!m.freeingSince) {
+        m.freeingSince = now ? now : 1;
+        Log("squad: %s is at the captured human's side (%.1f m) and frees them", member.name, apart);
+        return true;
+    }
+    if (now - m.freeingSince < kFreeTakesMs) return true;
+    if (BridgeCoopRescue(thread, member.slot, 0)) ++g.md.rescues;
+    m.freeingSince = now + kFreeAgainMs - kFreeTakesMs;  // (the next try, should this one not take)
+    return true;
+}
+
+// The bot's turn in a Dead Men Walking match (instead of the versus fight in Think): it frees the human when the human
+// is held captured, fights the script's enemies near the human, and otherwise keeps with the human.
 void CoopPartner(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
     Modes& m = member.md;
     member.target = kSlots;
     member.following = false;
+    if (CoopFreeHuman(thread, member, handle, here, now)) return;
     const bool humanThere = g.player && Living(thread, g.player);
     const Spot human = humanThere ? Where(thread, g.player) : here;
     CoopFoeSeen foe;
@@ -508,7 +576,8 @@ void ModesSummary() {
         "%d turf choice(s) spread; %d last man standing round(s): %d time(s) to a team mate, %d last stand(s)",
         d.heroAsked, d.heroSwaps, d.heroFailed, d.heroBack, d.deliveries, d.turfSpread, d.lmsRounds, d.sticks, d.lastStands);
     if (d.coop) {
-        Log("squad: co-op in that match: %d enemy fight(s) taken on, %d burst(s) fired, %d time(s) back to the human; most enemies in play at once %d",
-            d.coopFights, d.coopShots, d.coopFollows, d.coopMostEnemies);
+        Log("squad: co-op in that match: %d enemy fight(s) taken on, %d burst(s) fired, %d time(s) back to the human; most enemies in play at once %d; "
+            "bots captured %d time(s), the human %d time(s), freed by a bot %d time(s)",
+            d.coopFights, d.coopShots, d.coopFollows, d.coopMostEnemies, d.captures, d.humanCaptures, d.rescues);
     }
 }

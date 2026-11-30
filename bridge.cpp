@@ -1213,6 +1213,38 @@ void GritJoinStep(uint32_t slot, const uint8_t* row, const uint8_t* human, unsig
     bot.waitingSince = 0;
 }
 
+// The rescue (the update's DMW script): a captured player waits at a rescue place with an interaction volume of
+// number 700 + its slot; a player who uses it raises SEV_ON_MP_INTERACTION_SUCCEEDED with two words, the user's body
+// (SEV_INDEX_TO_ID of it, less one, is the user's slot) and the volume's number; the handler (0x28732) takes it from
+// any player in play and frees the captured one (sub_1D2C9: the "rescued" message, the rescuer's count).
+const uint32_t kSevOnMpInteractionSucceeded = 0xFAF50A5C, kSevIndexToId = 0x66169946;
+const uint32_t kRescuePlaces = 700;
+
+bool BridgeCoopRescue(void* thread, uint32_t rescuer, uint32_t captured) {
+    if (!IsBot(rescuer) || captured >= kSlots || g_leaving || !g_raise || g_layout != &kVersus || !g_coopMode) return false;
+    const uint32_t handle = SlotHandle(rescuer);
+    if (!handle || !Call(thread, kDoesPedExist, handle).Bool()) return false;
+    const int id = Call(thread, kSevIndexToId, handle).Int();
+    if (id != (int)rescuer + 1) {
+        Log("bridge: the game's id for bot '%s''s body 0x%X is %d, not %u: no rescue", g_bots[rescuer].name, (unsigned)handle, id, (unsigned)rescuer + 1);
+        return false;
+    }
+    CommandResult used = Call(thread, kSevOnMpInteractionSucceeded);
+    const uint32_t eventId = used.ok ? used.slot[0] : 0;
+    if (!eventId) {
+        Log("bridge: the game gave no 'interaction succeeded' event; bot '%s' cannot free slot %u", g_bots[rescuer].name, (unsigned)captured);
+        return false;
+    }
+    const uint32_t args[2] = {handle, kRescuePlaces + captured};
+    if (!RaiseChecked(eventId, args, 2)) {
+        Log("bridge: the rescue of slot %u could not be raised safely", (unsigned)captured);
+        return false;
+    }
+    Log("bridge: bot '%s' frees the captured player of slot %u (interaction %u, event 0x%X)", g_bots[rescuer].name, (unsigned)captured,
+        (unsigned)(kRescuePlaces + captured), (unsigned)eventId);
+    return true;
+}
+
 void BridgeCoopStep(void* thread, uint32_t slot, unsigned long now) {
     if (g_leaving || !IsBot(slot)) return;
     const uint8_t* row = Row(slot);
