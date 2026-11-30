@@ -967,10 +967,39 @@ void BridgeWatchSession(void* thread) {
     ClearBotBodies(thread);
 }
 
-bool BridgeRaise(uint32_t eventId, const uint32_t* args, uint32_t count) {
-    if (!g_on.load() || !eventId || count > 8 || !FindGameFunctions()) return false;
+// The game's raiser carries at most 3 words: it makes the event object by the size of its words (0, 4, 8 or 12 bytes)
+// and with more it makes none and then writes into nothing (the game ended that way on the first bot that left in a
+// huff, 2026-11-30: 4 words). Every raise of the bridge goes through here.
+const uint32_t kMostRaisedWords = 3;
+bool RaiseChecked(uint32_t eventId, const uint32_t* args, uint32_t count) {
+    if (!eventId || !g_raise) return false;
+    if (count > kMostRaisedWords) {
+        static int told = 0;
+        if (told++ < 3) Log("bridge: an event with %u words was not raised (the game's raiser takes at most %u)", (unsigned)count, (unsigned)kMostRaisedWords);
+        return false;
+    }
     g_raise(eventId, args, count);
     return true;
+}
+
+bool BridgeRaise(uint32_t eventId, const uint32_t* args, uint32_t count) {
+    if (!g_on.load() || !eventId || !FindGameFunctions()) return false;
+    return RaiseChecked(eventId, args, count);
+}
+
+// An event whose handler reads a fourth word ('player left': body, x, y, z). The raiser takes its event object from
+// the head of a pool of 0x38-byte places (free list head at exe+0x1925E3C, free count at exe+0x1925E36; 600 places);
+// the object of three words leaves its last four bytes (+0x34, right after the words at +0x28) as they were, and
+// the script's SEV_CURRENT_EVENT copies 16 bytes from +0x28. So the fourth word is put in that place first.
+bool RaiseFourWords(uint32_t eventId, const uint32_t args[4]) {
+    const uint8_t* exe = (const uint8_t*)GetModuleHandleW(nullptr);
+    uint8_t* head = nullptr;
+    uint16_t spare = 0;
+    if (!ReadMemory(exe + 0x1925E3C, &head) || !ReadMemory(exe + 0x1925E36, &spare) || !head || !spare || spare > 600 ||
+        !IsWritableMemory(head, 0x38))
+        return false;
+    if (!WriteMemory(head + 0x34, args[3])) return false;
+    return RaiseChecked(eventId, args, 3);
 }
 
 void BridgeSetBody(uint32_t slot, uint32_t model) {
@@ -1049,7 +1078,7 @@ uint32_t BridgeJoin(void* thread, uint32_t slot, uint32_t model, float x, float 
         return handle;
     }
     const uint32_t args[1] = {slot};
-    g_raise(eventId, args, 1);
+    RaiseChecked(eventId, args, 1);
     Log("bridge: bot '%s' body created (handle 0x%X) and 'player joined' raised for slot %u (event 0x%X)", bot.name,
         (unsigned)handle, (unsigned)slot, (unsigned)eventId);
     return handle;
@@ -1120,8 +1149,8 @@ void BridgeRespawnStep(void* thread, uint32_t slot, unsigned long deadForMs) {
     // "no request number", so the host's script picks the spawn point by its rules. (Co-op: only the spawn point,
     // none.)
     const uint32_t versusArgs[3] = {0, 0, 0xFFFFFFFFu}, coopArgs[1] = {0xFFFFFFFFu};
-    if (Lay().respawnArgs == 1) g_raise(eventId, coopArgs, 1);
-    else g_raise(eventId, versusArgs, 3);
+    if (Lay().respawnArgs == 1) RaiseChecked(eventId, coopArgs, 1);
+    else RaiseChecked(eventId, versusArgs, 3);
     Log("bridge: asked the mode script to respawn slot %u (event 0x%X, try %d)", (unsigned)slot, (unsigned)eventId, bot.tries);
 }
 
@@ -1290,7 +1319,10 @@ bool BridgeLeave(void* thread, uint32_t slot) {
     }
     uint32_t args[4] = {handle, 0, 0, 0};
     memcpy(&args[1], at, sizeof at);
-    g_raise(eventId, args, 4);
+    if (!RaiseFourWords(eventId, args)) {
+        Log("bridge: the 'player left' event could not be raised safely; '%s' stays in slot %u", bot.name, (unsigned)slot);
+        return false;
+    }
     Log("bridge: bot '%s' left slot %u ('player left' raised, event 0x%X, at %.1f, %.1f, %.1f)", bot.name, (unsigned)slot, (unsigned)eventId, at[0], at[1], at[2]);
     bot = Bot{};
     return true;
@@ -1322,8 +1354,7 @@ bool BridgeVendettaEvent(VendettaEvent what, uint32_t holder, uint32_t target) {
     if (!id || !Word(id)) return false;
     // (The third word is how the deciding kill was made: 2 would be a melee kill.)
     const uint32_t args[3] = {holder, target, 0};
-    g_raise(Word(id), args, 3);
-    return true;
+    return RaiseChecked(Word(id), args, 3);
 }
 
 bool BridgeBotScore(uint32_t slot, BotScore* out) {
