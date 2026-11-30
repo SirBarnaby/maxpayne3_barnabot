@@ -2981,11 +2981,13 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
     }
     ++*counted;
     float length = BetweenFlat(here, to);
+    bool straight = true;  // the way there is one straight line
     if (wayCount) {
         // Along the way: from the point it stands at when it is off the first stretch (round a corner the straight
         // line to the stretch's end may lead through the wall), else from the stretch's end.
         const Spot a = WalkMapSpot(way[0]), b = WalkMapSpot(way[1]);
         const bool onStretch = OffLine(here, a, b) <= kOnStretch || BetweenFlat(here, a) <= kAtRoutePoint;
+        straight = onStretch && wayCount == 2;
         Call(thread, kTaskFlushRoute);
         Spot from = here;
         length = 0;
@@ -3010,7 +3012,7 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
     member.hideUntil = now + takes + waits;
     member.hideTarget = target;
     member.hideFrom = here;
-    member.hideStraight = wayCount <= 2;
+    member.hideStraight = straight;
     member.moveFrom = here;
     member.moveTo = to;
     member.moveUntil = now + takes;
