@@ -28,7 +28,7 @@ struct Modes {
     unsigned long turfSince = 0;
     // Dead Men Walking: the enemy it fights (the game's handle, 0 none), since when; when it last went after the human.
     uint32_t coopFoe = 0;
-    unsigned long coopFoeSince = 0, coopFollowAt = 0;
+    unsigned long coopFoeSince = 0, coopFollowAt = 0, coopHoldAt = 0, coopQuietSince = 0, coopQuietSaid = 0, coopShotAt = 0, coopStallSaid = 0;
     // Dead Men Walking's capture: since when it has been held captured (0: it is free), and since when it has stood
     // beside the captured human to free them (0: it is not there).
     unsigned long capturedSince = 0, freeingSince = 0;
@@ -47,6 +47,7 @@ struct ModesMatch {
     // Dead Men Walking (the bridge found the co-op script's player table): bots are the human's partners.
     bool coop = false;
     int coopFights = 0, coopFollows = 0, coopMostEnemies = 0, coopShots = 0;
+    int coopHolds = 0, coopLeashBacks = 0, coopFallBacks = 0;  // held its ground by the human; went back to them; fell back hurt
     int captures = 0, humanCaptures = 0, rescues = 0;  // (the bots captured, the human captured, the human freed by a bot)
     bool humanCaptured = false;
 };

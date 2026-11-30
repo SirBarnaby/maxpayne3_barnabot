@@ -326,11 +326,17 @@ bool ModesIdle(void* thread, Member& member, uint32_t handle, const Spot& here, 
 // that has given up, 6 and 7 are on the players' side.
 const int kCoopEnemiesGlobal = 3956, kCoopEnemyCountGlobal = 12, kCoopEnemyWords = 43, kCoopEnemyGroup = 35, kCoopEnemyIn = 41, kCoopEnemyMost = 128;
 const float kCoopSees = 50.0f;         // an enemy farther than this is not taken on
-const float kCoopFromHuman = 30.0f;    // nor one this far from the human: the partner stays with the human
+const float kCoopFromHuman = 45.0f;    // nor one this far from the human (the leash below keeps the partner with the human)
 const float kCoopHiddenWithin = 20.0f; // an enemy out of sight only when this near
 const float kCoopNear = 7.0f, kCoopNearGoing = 3.5f;  // with nothing to fight it keeps this near the human
 const float kCoopBeside = 1.8f, kCoopBehind = 2.5f;
 const int kCoopPartners = 1;  // (Dead Men Walking is for two players)
+// The partner and the human hold together, as two players do: in a fight it stays within kCoopLeash of the human
+// (an enemy farther off is left to come), and from beyond kCoopLeashBack it goes back to the human before it fights
+// on. Hurt below kCoopFallBack it takes cover (the game's own cover task) or falls back to the human's side.
+const float kCoopLeash = 12.0f, kCoopLeashBack = 18.0f;
+const float kCoopFallBack = 0.5f;
+const float kCoopHoldWithin = 2.0f;  // this near its place at the leash's end it holds there, gun on the enemy
 
 struct CoopFoeSeen {
     uint32_t handle = 0;
@@ -391,6 +397,31 @@ bool CoopFoe(void* thread, Member& member, uint32_t handle, const Spot& here, bo
     if (!haveBest) return false;
     *out = best;
     return true;
+}
+
+// With nothing to fight for a while, the log says where the mode's enemies are (how many live, the nearest and
+// whether the partner sees it): a lull between waves, or enemies that hold back out of its reach.
+void CoopQuietNote(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
+    Modes& m = member.md;
+    if (m.coopFoe || !m.coopQuietSince) m.coopQuietSince = now;
+    if (now - m.coopQuietSince < 15000 || (m.coopQuietSaid && now - m.coopQuietSaid < 30000)) return;
+    m.coopQuietSaid = now;
+    int alive = 0;
+    float nearest = 1e9f;
+    bool nearestSeen = false;
+    for (int i = 0, count = CoopFoeRows(); i < count; ++i) {
+        const uint32_t foe = CoopFoeAt(i);
+        if (!foe || !Living(thread, foe) || Call(thread, kGetPedHealth, foe).Int() <= 0) continue;
+        ++alive;
+        const float distance = Between(Where(thread, foe), here);
+        if (distance < nearest) nearest = distance, nearestSeen = Call(thread, kHasPedClearLosToPed, handle, foe).Bool();
+    }
+    if (alive) {
+        Log("squad: %s has had no enemy to take on for %lu s: %d live in the mode's table, the nearest %.0f m away (%s)", member.name,
+            (now - m.coopQuietSince) / 1000, alive, nearest, nearestSeen ? "in sight" : "out of sight");
+    } else {
+        Log("squad: %s has had no enemy to take on for %lu s: none live in the mode's table (between waves)", member.name, (now - m.coopQuietSince) / 1000);
+    }
 }
 
 // Its place with nothing to fight: beside the human and a little behind, each bot on its own side.
@@ -516,6 +547,7 @@ void CoopPartner(void* thread, Member& member, uint32_t handle, const Spot& here
     const Spot human = humanThere ? Where(thread, g.player) : here;
     CoopFoeSeen foe;
     if (!CoopFoe(thread, member, handle, here, humanThere, human, &foe)) {
+        CoopQuietNote(thread, member, handle, here, now);
         if (m.coopFoe) {
             m.coopFoe = 0;
             member.couldShootSince = 0;
@@ -538,7 +570,37 @@ void CoopPartner(void* thread, Member& member, uint32_t handle, const Spot& here
     }
     member.lastDistance = foe.distance;
     member.lastClear = foe.clear;
+    // Hurt: into cover if the game finds some near it, else back to the human's side (it shoots again from there).
+    if (humanThere && TakeCover(thread, member, handle, here, foe.handle, now)) {
+        member.doing = Doing::Nothing;
+        return;
+    }
+    const float fromHuman = humanThere ? Between(here, human) : 0.0f;
+    const bool fallsBack = member.health && Well(member.health) < kCoopFallBack && fromHuman > kCoopNear;
+    if (humanThere && (fromHuman > kCoopLeashBack || fallsBack)) {
+        if (member.modeGoal != kGoalCoopHuman || member.doing != Doing::Goal) {
+            if (fallsBack) ++g.md.coopFallBacks;
+            else ++g.md.coopLeashBacks;
+            if (g.md.coopFallBacks + g.md.coopLeashBacks <= 4 || LabOption("cooplog")) {
+                Log("squad: %s goes back to the human (%.0f m away, health %d)%s", member.name, fromHuman, member.health,
+                    fallsBack ? ": hurt, it falls back" : ": the two hold together");
+            }
+        }
+        member.couldShootSince = 0;
+        ToolkitStand(thread, member, handle);
+        CoopFollow(thread, member, handle, here, human, now);
+        return;
+    }
     const float standsWithin = member.weapon->shootWithin * member.traits->stands * member.tk.rangeTimes;
+    // (An enemy chosen and no burst for a while: the log says why, once in a while.)
+    if (!m.coopShotAt || m.coopFoeSince > m.coopShotAt) m.coopShotAt = std::max(m.coopShotAt, m.coopFoeSince);
+    if (now - m.coopShotAt >= 15000 && (!m.coopStallSaid || now - m.coopStallSaid >= 30000)) {
+        m.coopStallSaid = now;
+        Log("squad: %s has an enemy %.0f m away (%s, health %d) but fired no burst for %lu s: its reach %.1f m, it is %s, could shoot for %lu ms, "
+            "%.0f m from the human, %d fight(s) so far",
+            member.name, foe.distance, foe.clear ? "in sight" : "out of sight", Call(thread, kGetPedHealth, foe.handle).Int(), (now - m.coopShotAt) / 1000,
+            standsWithin + kShootSlack, DoingText(member), member.couldShootSince ? now - member.couldShootSince : 0UL, fromHuman, g.md.coopFights);
+    }
     if (foe.clear && foe.distance <= standsWithin + kShootSlack) {
         if (!member.couldShootSince) member.couldShootSince = now;
         if (now - member.couldShootSince < ToolkitReactMs(member, now)) return;
@@ -548,21 +610,45 @@ void CoopPartner(void* thread, Member& member, uint32_t handle, const Spot& here
             ToolkitCrouch(thread, member, handle, standsWithin, now);
             Call(thread, kTaskShootAtPed, handle, foe.handle, (int)ToolkitBurstMs(member), kFiringPattern, 1, 0, 0);
             member.lastOrder = member.burstAt = now;
+            m.coopShotAt = now;
             ++g.md.coopShots;
         }
         member.doing = Doing::Shooting;
         return;
     }
-    // Closer, but not away from the human: an enemy beyond its reach from the human's side is left to come.
+    // Closer, but not away from the human: no farther than the leash's end on the way to the enemy. There it holds,
+    // gun on the enemy, and an enemy beyond its reach is left to come.
     member.couldShootSince = 0;
     ToolkitStand(thread, member, handle);
+    Spot to = foe.at;
+    bool leashed = false;
+    if (humanThere) {
+        const float dx = foe.at.x - human.x, dy = foe.at.y - human.y;
+        const float apart = std::sqrt(dx * dx + dy * dy);
+        if (apart > kCoopLeash) {
+            const Spot end{human.x + dx / apart * kCoopLeash, human.y + dy / apart * kCoopLeash, human.z};
+            to = HasFloor(end) ? end : human;
+            leashed = true;
+        }
+    }
+    if (leashed && BetweenFlat(here, to) <= kCoopHoldWithin) {
+        if (member.doing != Doing::Nothing || !m.coopHoldAt || now - m.coopHoldAt >= 20000) {
+            m.coopHoldAt = now;
+            if (++g.md.coopHolds <= 3 || LabOption("cooplog")) {
+                Log("squad: %s holds its ground %.0f m from the human; the enemy %.0f m away is left to come", member.name, Between(here, human), foe.distance);
+            }
+        }
+        member.doing = Doing::Nothing;
+        AimAt(thread, member, handle, here, foe.at, now);
+        return;
+    }
     if (NoNavMesh()) {
-        GoBrain(thread, member, handle, here, kGoalCoopFoe, "an enemy of the co-op match", foe.at, std::max(4.0f, standsWithin * 0.6f), kSlots, now);
+        GoBrain(thread, member, handle, here, kGoalCoopFoe, "an enemy of the co-op match", to, leashed ? kCoopHoldWithin : std::max(4.0f, standsWithin * 0.6f), kSlots, now);
         return;
     }
     if (member.doing != Doing::ClosingIn || now - member.lastOrder >= kChaseAgainMs) {
-        Call(thread, kTaskAttackMoveWhileAimingAtPed, handle, foe.at.x, foe.at.y, foe.at.z, foe.handle, 1,
-             foe.clear ? member.weapon->stopShort * member.traits->stands : kStopShortBlocked, -1.0f, -1.0f, 3);
+        const float stopShort = leashed ? 0.5f : foe.clear ? member.weapon->stopShort * member.traits->stands : kStopShortBlocked;
+        Call(thread, kTaskAttackMoveWhileAimingAtPed, handle, to.x, to.y, to.z, foe.handle, 1, stopShort, -1.0f, -1.0f, 3);
         member.lastOrder = now;
         member.moveSince = now;
     }
@@ -600,7 +686,9 @@ void ModesSummary() {
         d.heroAsked, d.heroSwaps, d.heroFailed, d.heroBack, d.deliveries, d.turfSpread, d.lmsRounds, d.sticks, d.lastStands);
     if (d.coop) {
         Log("squad: co-op in that match: %d enemy fight(s) taken on, %d burst(s) fired, %d time(s) back to the human; most enemies in play at once %d; "
-            "bots captured %d time(s), the human %d time(s), freed by a bot %d time(s)",
-            d.coopFights, d.coopShots, d.coopFollows, d.coopMostEnemies, d.captures, d.humanCaptures, d.rescues);
+            "bots captured %d time(s), the human %d time(s), freed by a bot %d time(s); held its ground %d time(s), went back to the human from a fight "
+            "%d time(s), fell back hurt %d time(s)",
+            d.coopFights, d.coopShots, d.coopFollows, d.coopMostEnemies, d.captures, d.humanCaptures, d.rescues, d.coopHolds, d.coopLeashBacks,
+            d.coopFallBacks);
     }
 }

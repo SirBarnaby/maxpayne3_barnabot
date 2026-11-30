@@ -2905,7 +2905,8 @@ bool TakeCover(void* thread, Member& member, uint32_t handle, const Spot& here, 
         member.lastOrder = 0;
         return false;
     }
-    if (g.coverOff || LabOption("nocover") || member.skill - kSkills < 3 || member.special || now < member.coverNotBefore) return false;
+    // (A co-op partner takes cover whatever its skill: Dead Men Walking's enemies fight from cover too.)
+    if (g.coverOff || LabOption("nocover") || (member.skill - kSkills < 3 && !g.md.coop) || member.special || now < member.coverNotBefore) return false;
     if (!member.lastClear || !member.health || Well(member.health) >= kCoverBelow) return false;
     Call(thread, kTaskCombatMoveToCoverCoords, handle, here.x, here.y, here.z, targetHandle);
     ++g.coversTried;
@@ -4078,7 +4079,7 @@ void Tally(void* thread, unsigned long now) {
 }
 
 bool SquadRoster(int index, const char** name, int* level, const char** crew) {
-    const int wanted = SquadWanted();
+    const int wanted = SquadLobbyBots();
     if (index < 0 || index >= wanted || index >= kMaxBots) return false;
     // (The host lobby's list stays during a match: only once the lobby is back after it is the last match over.)
     if (g.match && !g_rosterShown && LobbyVisits() != g.lobbyVisits) g_rosterFor = -1, g_rosterShown = true;
@@ -4135,6 +4136,11 @@ int SquadBotLevel(uint32_t slot) {
         if (g.members[i].slot == slot) return LevelOf(g.members[i].skill, g.members[i].name);
     }
     return 0;
+}
+
+int SquadLobbyBots() {
+    const int wanted = SquadWanted();
+    return MatchGameMode() == kGameModeCoop && !LabOption("nocoop") ? std::min(wanted, kCoopPartners) : wanted;
 }
 
 int SquadWanted() {
@@ -4320,7 +4326,8 @@ void SquadWork(void* thread, unsigned long now) {
     // Lab aid "humanlive": the human's health is put back while the human stands idle in a test (Dead Men Walking's
     // enemies take an idle human down in the first wave, and the match ends with it). The lab file MP3Kex.letdie
     // stops it during a match (to see the partner free a captured human).
-    if (player && LabOption("humanlive") && !LabFileThere(L"MP3Kex.letdie")) {
+    // (The lab file MP3Kex.humanlive turns it on during a match.)
+    if (player && (LabOption("humanlive") || LabFileThere(L"MP3Kex.humanlive")) && !LabFileThere(L"MP3Kex.letdie")) {
         const uint32_t kSetPedHealthLab = 0x0A325D05;
         const int health = Call(thread, kGetPedHealth, player).Int();
         if (health > 0 && health < 150) Call(thread, kSetPedHealthLab, player, 200, 0);

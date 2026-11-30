@@ -12,6 +12,8 @@ namespace kex {
 
 // How many bots are wanted (0: none, the older single-fighter lab test in body.h runs instead).
 int SquadWanted();
+// The bots the host lobby shows and the next match brings: SquadWanted, but one partner in Dead Men Walking.
+int SquadLobbyBots();
 
 // The level the bot in this player slot shows (1 to 50; it follows from its skill), or 0 for a slot without a bot.
 int SquadBotLevel(uint32_t slot);

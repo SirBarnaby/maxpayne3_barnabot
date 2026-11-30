@@ -549,7 +549,7 @@ void Heading() {
     const bool ours = written || (heading[kTextRaw] == 0 && (TextIs(heading + kTextKey, "MO_PRIVATEMATCH") || TextIs(heading + kTextKey, "MO_LAN")));
     if (!ours) return;
     char wanted[80] = "";
-    const int bots = SettingsNow().bots;
+    const int bots = SquadLobbyBots();  // (one in Dead Men Walking)
     if (bots > 0) snprintf(wanted, sizeof wanted, "%s%d BOT%s", kOurs, bots, bots == 1 ? "" : "S");
     if (UnlockIsOn()) snprintf(wanted + strlen(wanted), sizeof wanted - strlen(wanted), "%sALL UNLOCKED, NOT SAVED", wanted[0] ? " - " : kOurs);
     if (wanted[0]) {
