@@ -105,6 +105,20 @@ bool BridgeCoop();
 // stream requests (see bridge.cpp).
 void BridgeCoopStep(void* thread, uint32_t slot, unsigned long now);
 
+// Takes the bot in `slot` out of the running match the way a player leaves (the mode script's own "player left"
+// event; the body goes without a death). Versus modes only. False when that cannot be done now.
+bool BridgeLeave(void* thread, uint32_t slot);
+
+// Vendettas (versus modes). The mode script keeps each player's Vendetta target and raises three events of its own:
+// declared (shown to everybody, announced to the target), won (the holder killed its target) and lost (the target
+// killed the holder). The game raises them only on the holder's own computer, which a bot does not have: here they
+// are raised for bots. BridgeVendettaKills: the kills the mode asks for before a Vendetta (0: none in this match).
+// BridgeVendettaOf: the slot a player has a Vendetta on, -1 none.
+enum class VendettaEvent { Declared, Won, Lost };
+int BridgeVendettaKills();
+int BridgeVendettaOf(uint32_t slot);
+bool BridgeVendettaEvent(VendettaEvent what, uint32_t holder, uint32_t target);
+
 // Lab aid: one log line per slot that is in use.
 void BridgeLogRows();
 // True while the player is being taken out of a running match: the bots' bodies are gone, nothing is ordered.

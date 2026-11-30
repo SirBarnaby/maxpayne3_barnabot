@@ -24,6 +24,10 @@ bool SquadRoster(int index, const char** name, int* level, const char** crew);
 // The crew tag the bot in this player slot carries, "" for none (or for a slot without a bot).
 const char* SquadBotCrew(uint32_t slot);
 
+// How much of an award of experience the mode script gives the human counts (settings "xp"): `about` is the slot of
+// the player it is for (a kill, ...), 16 for none. Logged. Script thread.
+int SquadExperience(uint32_t about, int amount, const char* kind);
+
 // The plugin's work on the script thread (see scripttick.h).
 void SquadWork(void* scriptThread, unsigned long nowMs);
 

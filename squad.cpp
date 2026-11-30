@@ -576,7 +576,7 @@ const Character* CharacterOf(const char* name) {
     return &kCharacters[0];
 }
 
-enum class Step { Joining, Fighting, Down };
+enum class Step { Joining, Fighting, Down, Away };  // (Away: it left the match in a huff; another bot takes its place)
 const int kFallenKept = 12;
 const float kNoticeWithin = 9.0f, kHearWithin = 30.0f;  // an opponent this near is noticed whichever way the bot looks; shots are heard from this far
 const unsigned long kHitAlertsMs = 3000;                // a bot that was hit looks all round for this long
@@ -727,6 +727,8 @@ struct Member {
     Kit tk;                         // what it has of the player's toolkit (toolkit.inc)
     Brain br;                       // its judgement, role and play (brain.inc)
     Modes md;                       // its hero look and last stand (modes.inc)
+    unsigned long backAt = 0;       // Away: another bot comes into its slot then
+    unsigned long quitSince = 0;    // it has said it leaves in a huff (0: it has not); tried until it is out
 };
 
 struct Squad {
@@ -801,6 +803,20 @@ struct Squad {
     KitMatch tk;               // the toolkit's side of the match (toolkit.inc)
     BrainMatch br;             // the team brain's side of the match (brain.inc)
     ModesMatch md;             // the modes' side of the match (modes.inc)
+    // Native finish (batch 5). Vendettas: who killed whom how often in this match; the slot each bot has a Vendetta
+    // on (-1 none) and one it is about to declare (and when); the human's own Vendetta as last read.
+    int pairKills[kSlots][kSlots] = {};
+    int vendetta[kSlots], vendettaNext[kSlots];
+    unsigned long vendettaAt[kSlots] = {};
+    int humanVendetta = -1;
+    int vendettasDeclared = 0, vendettasWon = 0, vendettasLost = 0, vendettasOnBots = 0;
+    // Experience the mode script gave the human in this match (SquadExperience).
+    int xpAwards = 0, xpAsked = 0, xpGiven = 0;
+    int quits = 0, replaced = 0, replaceFails = 0;  // bots that left in a huff, and those that came in their place
+    Squad() {
+        for (int& v : vendetta) v = -1;
+        for (int& v : vendettaNext) v = -1;
+    }
 };
 
 Squad g;
@@ -859,6 +875,17 @@ struct Skill;
 const Skill* SkillWanted(uint32_t slot);
 int LevelOf(const Skill* skill, const char* name);
 
+// The way a member plays: its own persona (kCharacters), or the one the settings ask of every bot ("kinds"), or
+// plain (lab option "plain").
+Persona PersonaOf(const Member& member) { return (Persona)(member.traits - kTraits); }
+const Persona kKindsPersona[kKindsChoices] = {Persona::Plain, Persona::Plain, Persona::Rusher, Persona::Marksman, Persona::Flanker, Persona::Anchor,
+                                              Persona::Brawler, Persona::Objective};
+const Traits* TraitsFor(const Character* who) {
+    if (LabOption("plain")) return &kTraits[0];
+    const KindsChoice kinds = SettingsNow().kinds;
+    return &kTraits[(int)(kinds == KindsChoice::Mixed ? who->persona : kKindsPersona[(int)kinds])];
+}
+
 bool IsOurs(uint32_t slot) {
     for (int i = 0; i < g.count; ++i) {
         if (g.members[i].slot == slot) return true;
@@ -866,8 +893,37 @@ bool IsOurs(uint32_t slot) {
     return false;
 }
 
-// One more bot: into the lowest slot nobody holds, a few steps from the player (the mode script moves it to a spawn
-// point when it lets it play).
+// Puts `who` into player `slot` as `member` (bot number `number` of the match, from 0): a body a few steps from the
+// player (the mode script moves it to a spawn point when it lets it play). False when the game made no body; the
+// member is only written then.
+bool PutIn(void* thread, Member& member, uint32_t slot, const Character* who, int number, uint32_t player, unsigned long now) {
+    const char* name = who->name;
+    uint32_t model = (uint32_t)Call(thread, kGetPedModel, player).Int();
+    float heading = Call(thread, kGetPedHeading, player).Float();
+    float side = (number % 2 ? 1.5f : -1.5f) * (float)(number / 2 + 1);
+    CommandResult spot = Call(thread, kGetOffsetFromPed, player, side, -2.0f, 0.0f);
+    // Its own look where everybody chooses one (in team modes the game dresses the bots as their gang). A body the
+    // game has not loaded yet is not made: the bot then starts in the human's and gets its own with its next life.
+    const uint32_t look = g.deathmatch && !LabOption("nolooks") ? LookForBot(thread, slot, number) : 0;
+    const bool looked = look && BridgeJoin(thread, slot, look, spot.Float(0), spot.Float(1), spot.Float(2), heading, name);
+    if (look && !looked) Log("squad: %s's own body is not loaded yet; it starts in the usual one", name);
+    if (!looked && !BridgeJoin(thread, slot, model, spot.Float(0), spot.Float(1), spot.Float(2), heading, name)) return false;
+    member = Member{};
+    member.slot = slot;
+    member.name = name;
+    member.who = who;
+    member.traits = TraitsFor(who);
+    member.skill = SkillWanted(slot);
+    member.since = now;
+    member.target = kSlots;
+    member.lives = 1;
+    Log("squad: %s is bot %d of %d, in player slot %u: %s, level %d, %s%s%s", name, number + 1, g.wanted, (unsigned)slot, member.skill->title,
+        LevelOf(member.skill, name), member.traits->title, who->crew[0] ? ", crew " : "", who->crew);
+    if (look && !looked) LookGo(slot);
+    return true;
+}
+
+// One more bot: into the lowest slot nobody holds.
 void BringOneIn(void* thread, uint32_t player, unsigned long now) {
     uint32_t slot = 0;
     for (uint32_t tried = 1; tried < kSlots && !slot; ++tried) {
@@ -882,36 +938,14 @@ void BringOneIn(void* thread, uint32_t player, unsigned long now) {
     g.dice ^= (uint32_t)now * 2654435761u;  // (the dice fall differently in every match)
     DrawRoster(g.wanted, g_rosterSeed ^= (uint32_t)now);
     const Character* who = &kCharacters[g_roster[g.count % kMaxBots]];
-    const char* name = who->name;
-    uint32_t model = (uint32_t)Call(thread, kGetPedModel, player).Int();
-    float heading = Call(thread, kGetPedHeading, player).Float();
-    float side = (g.count % 2 ? 1.5f : -1.5f) * (float)(g.count / 2 + 1);
-    CommandResult spot = Call(thread, kGetOffsetFromPed, player, side, -2.0f, 0.0f);
-    // Its own look where everybody chooses one (in team modes the game dresses the bots as their gang). A body the
-    // game has not loaded yet is not made: the bot then starts in the human's and gets its own with its next life.
-    const uint32_t look = g.deathmatch && !LabOption("nolooks") ? LookForBot(thread, slot, g.count) : 0;
-    const bool looked = look && BridgeJoin(thread, slot, look, spot.Float(0), spot.Float(1), spot.Float(2), heading, name);
-    if (look && !looked) Log("squad: %s's own body is not loaded yet; it starts in the usual one", name);
-    if (!looked && !BridgeJoin(thread, slot, model, spot.Float(0), spot.Float(1), spot.Float(2), heading, name)) {
+    if (!PutIn(thread, g.members[g.count], slot, who, g.count, player, now)) {
         if (++g.failed >= 3) {
             Log("squad: bringing a bot in failed three times; staying at %d bot(s)", g.count);
             g.wanted = g.count;
         }
         return;
     }
-    Member& member = g.members[g.count++];
-    member = Member{};
-    member.slot = slot;
-    member.name = name;
-    member.who = who;
-    member.traits = &kTraits[(int)(LabOption("plain") ? Persona::Plain : who->persona)];
-    member.skill = SkillWanted(slot);
-    member.since = now;
-    member.target = kSlots;
-    member.lives = 1;
-    Log("squad: %s is bot %d of %d, in player slot %u: %s, level %d, %s%s%s", name, g.count, g.wanted, (unsigned)slot, member.skill->title,
-        LevelOf(member.skill, name), member.traits->title, who->crew[0] ? ", crew " : "", who->crew);
-    if (look && !looked) LookGo(slot);
+    ++g.count;
     BridgeKeepNote(now);
 }
 
@@ -1051,7 +1085,7 @@ const Weapon* WeaponWanted(const Member& member) {
     int kit = member.kit != kAnyKit ? member.kit : member.traits->kit;
     if (member.skill - kSkills < 2 && member.kit == kAnyKit && kit != kPistol) kit = place % 2 ? kPistol : kSmg;
     const bool any = kit == kAnyKit || LabOption("anykit");
-    if (!any && kit == kRifle && member.who->persona == Persona::Marksman && member.traits != &kTraits[0]) {
+    if (!any && kit == kRifle && PersonaOf(member) == Persona::Marksman && member.traits != &kTraits[0]) {
         const Weapon* best = nullptr;
         for (int i = 1; i < kWeaponCount; ++i) {
             if (!strncmp(kWeapons[i].name, "SNIPER", 6) && WeaponAllowed(member, i) && (!best || kWeapons[i].rank > best->rank)) best = &kWeapons[i];
@@ -1462,7 +1496,7 @@ uint32_t ChooseTarget(void* thread, Member& member, uint32_t handle, const Spot&
     // Somebody it would go for although it does not see them: the one it avenges (wherever they are), the one who
     // leads the score (a duelist), or the one a team mate is fighting.
     const bool avenging = member.avenge != kSlots && now < member.avengeUntil;
-    const bool duel = !avenging && member.who->persona == Persona::Duelist && member.traits == &kTraits[(int)Persona::Duelist];
+    const bool duel = !avenging && PersonaOf(member) == Persona::Duelist && member.traits == &kTraits[(int)Persona::Duelist];
     const bool huntMe = LabOption("huntme");  // (lab: every bot goes for the human only)
     const uint32_t called = huntMe ? 0 : avenging ? member.avenge : duel ? Leader(member.slot, team) : Called(member, team, here);
     float calledAt = 0;
@@ -2656,7 +2690,7 @@ bool Loot(void* thread, Member& member, uint32_t handle, const Spot& here, unsig
     int nearest = -1;
     const int holds = member.tk.items & kItemPills ? kPillsHeldWithBottle : kPillsHeld;  // (the pill bottle item: toolkit.inc)
     if (!LabOption("noloot") && !member.special && member.pills < holds && now >= member.lootNotBefore) {
-        float best = member.who->persona == Persona::Scavenger ? kLootFar : kLootNear;
+        float best = PersonaOf(member) == Persona::Scavenger ? kLootFar : kLootNear;
         for (int i = 0; i < kFallenKept; ++i) {
             const Squad::Fallen& one = g.fallen[i];
             if (!one.when || one.looted || now - one.when > kLootWithinMs || std::fabs(one.at.z - here.z) > kOtherFloor) continue;
@@ -2693,7 +2727,7 @@ const float kFollowNear = 6.0f, kFollowFar = 15.0f, kCallWithin = 40.0f;
 const unsigned long kFollowAgainMs = 15000, kAvengeMs = 20000, kAvengerMs = 45000;
 bool Teamwork(const Member& member) {
     if (LabOption("noteamwork")) return false;
-    return member.who->persona == Persona::TeamPlayer || (SettingsNow().teamwork && member.skill - kSkills >= 2);
+    return PersonaOf(member) == Persona::TeamPlayer || (SettingsNow().teamwork && member.skill - kSkills >= 2);
 }
 
 Member* Partner(const Member& member, int team) {
@@ -2779,7 +2813,7 @@ const unsigned long kHoldMs = 35000, kHoldAgainMs = 20000;
 const float kObjectiveFights = 8.0f;  // an objective player on its way to a goal fights an opponent only from this near
 const float kHoldWithin = 2.5f;
 bool Hold(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
-    if (member.who->persona != Persona::Anchor || member.traits != &kTraits[(int)Persona::Anchor] || g.learn || g.placeCount < 2 || now < member.anchorNotBefore) return false;
+    if (PersonaOf(member) != Persona::Anchor || member.traits != &kTraits[(int)Persona::Anchor] || g.learn || g.placeCount < 2 || now < member.anchorNotBefore) return false;
     if (!member.anchorUntil || now >= member.anchorUntil) {
         member.anchorUntil = 0;
         for (int tries = 0; tries < 4 && !member.anchorUntil; ++tries) {
@@ -2805,7 +2839,7 @@ const float kFlankFrom = 12.0f, kFlankWide = 8.0f;
 bool Flanks(const Member& member, uint32_t target) {
     if (LabOption("noflank")) return false;
     if (BrainFlanks(member, target)) return true;  // (its judgement, play or role: brain.inc)
-    if (member.who->persona == Persona::Flanker && member.traits != &kTraits[0]) return true;
+    if (PersonaOf(member) == Persona::Flanker && member.traits != &kTraits[0]) return true;
     if (!Teamwork(member) || member.skill - kSkills < kSkillCount - 2) return false;
     for (int i = 0; i < g.count; ++i) {
         const Member& mate = g.members[i];
@@ -2933,7 +2967,7 @@ bool FightMove(void* thread, Member& member, uint32_t handle, const Spot& here, 
         if (!sameTarget || member.doing != Doing::Shooting || !member.burstAt || member.moveThoughtAt == member.burstAt) return false;
         if (now - member.burstAt < ToolkitBurstMs(member)) return false;
         member.moveThoughtAt = member.burstAt;
-        if (Dice(100) >= (member.who->persona == Persona::Newcomer ? member.skill->moves / 2 : member.skill->moves)) return false;
+        if (Dice(100) >= (PersonaOf(member) == Persona::Newcomer ? member.skill->moves / 2 : member.skill->moves)) return false;
     }
     if (LabOption("standfight") || (g.runAndStun && member.special)) return false;
     const Spot there = Where(thread, targetHandle);
@@ -2941,7 +2975,7 @@ bool FightMove(void* thread, Member& member, uint32_t handle, const Spot& here, 
     const float length = std::sqrt(towardX * towardX + towardY * towardY);
     if (length < 0.5f) return false;
     towardX /= length, towardY /= length;
-    const bool wild = member.who->persona == Persona::Wildcard;
+    const bool wild = PersonaOf(member) == Persona::Wildcard;
     int side = turn || !(member.skill->mindsRange || wild) ? -member.moveSide : Dice(2) ? 1 : -1;
     float along = 0;
     const float suits = member.weapon->shootWithin * member.traits->stands;
@@ -3398,7 +3432,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     const uint32_t target = g.learn ? kSlots : ChooseTarget(thread, member, handle, here, now);
     if (!g.learn) ToolkitBurst(thread, member, handle, here, target, now);
     // (An objective player goes for its mode's goal and fights only who is upon it.)
-    const bool minds = target != kSlots && !(member.who->persona == Persona::Objective && member.traits != &kTraits[0] && member.lastDistance > kObjectiveFights);
+    const bool minds = target != kSlots && !(PersonaOf(member) == Persona::Objective && member.traits != &kTraits[0] && member.lastDistance > kObjectiveFights);
     if (!g.deathmatch && !g.learn && now >= member.noGoalUntil && PlayGoal(thread, member, handle, here, minds, now)) return;
     if (BackOff(thread, member, handle, here, target, now)) return;
     if (g.runAndStun && !member.special && target != kSlots && RunFromStunner(thread, member, handle, here, target, now)) return;
@@ -3613,7 +3647,7 @@ void TakeOver(void* thread, unsigned long now) {
         member.slot = slot;
         member.name = name;
         member.who = CharacterOf(name);
-        member.traits = &kTraits[(int)(LabOption("plain") ? Persona::Plain : member.who->persona)];
+        member.traits = TraitsFor(member.who);
         member.skill = SkillWanted(slot);
         member.since = now;
         member.target = kSlots;
@@ -3630,8 +3664,83 @@ void TakeOver(void* thread, unsigned long now) {
     if (g.count) g.playerPlaced = true, g.placedAt = now;
 }
 
+// Native finish (batch 5): a bot that leaves in a huff, and the one that comes in its place a while later.
+const unsigned long kReplaceAfterMs = 20000, kReplaceSpanMs = 15000, kReplaceRetryMs = 10000;
+const int kReplaceTries = 3;
+
+// Whether the match lets a bot leave now: the versus modes where a player who leaves is simply gone (not Gang Wars'
+// rounds, Payne Killer's specials, Run and Stun's stunners or a co-op match).
+bool QuitAllowed() {
+    return BridgeTableKnown() && !g.md.coop && !g.payneKiller && !g.runAndStun && g.round < 0 && !g.md.lms && !BridgeLeaving() && g.player;
+}
+
+void Vendetta(uint32_t holder, int target, const char* why);
+
+const unsigned long kQuitTriesMs = 10000;  // (a body that is being made again cannot leave at that moment)
+
+void RageQuit(void* thread, Member& member, unsigned long now) {
+    if (!QuitAllowed() || !BridgeLeave(thread, member.slot)) {
+        if (now - member.quitSince < kQuitTriesMs) return;
+        member.quitSince = 0;
+        Log("squad: %s wanted to leave in a huff, but the match did not let it; it stays", member.name);
+        return;
+    }
+    member.quitSince = 0;
+    Vendetta(member.slot, -1, "it left");
+    for (uint32_t slot = 0; slot < kSlots; ++slot) {
+        if (g.vendetta[slot] == (int)member.slot) Vendetta(slot, -1, "its target left");
+        if (g.vendettaNext[slot] == (int)member.slot) g.vendettaNext[slot] = -1;
+    }
+    BanterLeft(member.slot);
+    member.step = Step::Away;
+    member.since = now;
+    member.target = kSlots;
+    member.backAt = now + kReplaceAfterMs + Dice(kReplaceSpanMs);
+    ++g.quits;
+    Log("squad: %s left the match in a huff (slot %u); another bot comes in %lu s", member.name, (unsigned)member.slot, (member.backAt - now) / 1000);
+}
+
+// A character that is not in the match (nor the one that left).
+const Character* Newcomer(const Member& leaving) {
+    const int start = (int)Dice((uint32_t)kCharacterCount);
+    for (int tries = 0; tries < kCharacterCount; ++tries) {
+        const Character* one = &kCharacters[(start + tries) % kCharacterCount];
+        bool used = one == leaving.who;
+        for (int i = 0; i < g.count && !used; ++i) used = g.members[i].who == one;
+        if (!used) return one;
+    }
+    return nullptr;
+}
+
+void Replace(void* thread, Member& member, unsigned long now) {
+    const Character* who = Newcomer(member);
+    const char* left = member.name;
+    if (!who || !g.player || BridgeLeaving() || Call(thread, kSevPlayerIsValidSlot, member.slot).Bool() ||
+        !PutIn(thread, member, member.slot, who, (int)(&member - g.members), g.player, now)) {
+        if (++g.replaceFails >= kReplaceTries) {
+            Log("squad: no bot could take %s's place in slot %u; the match goes on with one bot fewer", left, (unsigned)member.slot);
+            member.backAt = ~0ul;
+        } else {
+            member.backAt = now + kReplaceRetryMs;
+        }
+        return;
+    }
+    ++g.replaced;
+    Log("squad: %s takes the place of %s, who left", member.name, left);
+    BridgeKeepNote(now);
+}
+
 void WorkOn(void* thread, Member& member, unsigned long now) {
     g_orderNow = now;
+    if (member.step == Step::Away) {
+        if (member.backAt != ~0ul && (long)(now - member.backAt) >= 0) Replace(thread, member, now);
+        return;
+    }
+    if (member.step != Step::Joining && BanterQuits(member.slot, now)) member.quitSince = now ? now : 1;
+    if (member.quitSince) {
+        RageQuit(thread, member, now);
+        if (member.step == Step::Away) return;
+    }
     const uint32_t handle = BridgeSlotHandle(member.slot);
     const bool living = Living(thread, handle);
     switch (member.step) {
@@ -3683,6 +3792,8 @@ void WorkOn(void* thread, Member& member, unsigned long now) {
             BridgeRespawnStep(thread, member.slot, now - member.since);
             break;
         }
+        case Step::Away:
+            break;
     }
 }
 
@@ -3730,7 +3841,7 @@ void Report(void* thread, uint32_t player) {
                      Call(thread, kIsPedRagdoll, handle, 0).Bool() ? ", ragdoll" : "", Call(thread, kIsPedGettingUp, handle).Bool() ? ", getting up" : "");
         }
         Log("squad: %s (slot %u) %s, health %d, at (%.1f, %.1f, %.1f), speed %.1f, %.0f m from the human, target slot %d, %.0f m, %s%s%s%s", member.name, (unsigned)member.slot,
-            member.step == Step::Joining ? "joining" : member.step == Step::Down ? "down" : DoingText(member),
+            member.step == Step::Joining ? "joining" : member.step == Step::Down ? "down" : member.step == Step::Away ? "away" : DoingText(member),
             Call(thread, kGetPedHealth, handle).Int(), at.x, at.y, at.z, Call(thread, kGetPedSpeed, handle).Float(),
             humanBody ? std::sqrt(hx * hx + hy * hy + hz * hz) : -1.0f, member.target == kSlots ? -1 : (int)member.target,
             member.lastDistance, member.lastClear ? "clear" : "blocked", Call(thread, kIsPedInWater, handle).Bool() ? ", in water" : "",
@@ -3795,6 +3906,93 @@ void KitAfterDeath(Member& member) {
         member.killedFrom, kit == kRifle ? "rifle" : "shotgun");
 }
 
+// Vendettas (versus modes, "vendettas = on"): a bot that keeps dying to the same opponent may declare one on it, a
+// moment after it died (the time a player takes on the dead screen), if its mood says so. The mode script shows it
+// to everybody and settles it: the holder kills its target (won) or the target kills the holder (lost). The game
+// raises those events only on the holder's computer, so for a bot they are raised here (bridge.h). A Vendetta the
+// human declares on a bot is the game's own; the bot only learns of it.
+namespace {
+const unsigned long kVendettaAfterMs = 2000, kVendettaSpanMs = 3000, kVendettaHuntMs = 30000;
+const int kVendettasOnOne = 2;  // bots that may hold one on the same target at a time
+
+void Vendetta(uint32_t holder, int target, const char* why) {
+    if (holder >= kSlots || g.vendetta[holder] == target) return;
+    if (target < 0) Log("squad: slot %u's Vendetta on slot %d is over (%s)", (unsigned)holder, g.vendetta[holder], why);
+    g.vendetta[holder] = target;
+}
+
+void VendettaKill(uint32_t killer, uint32_t victim, unsigned long now) {
+    const char* killerName = BridgeBotName(killer);
+    const char* victimName = BridgeBotName(victim);
+    // Settled.
+    if (IsOurs(killer) && g.vendetta[killer] == (int)victim) {
+        const bool raised = BridgeVendettaEvent(VendettaEvent::Won, killer, victim);
+        ++g.vendettasWon;
+        Log("squad: %s won its Vendetta on slot %u%s", killerName, (unsigned)victim, raised ? "" : " (the mode script was not told)");
+        BanterVendetta(killer, VendettaLine::Won, victimName, now);
+        Vendetta(killer, -1, "won");
+    }
+    if (IsOurs(victim) && g.vendetta[victim] == (int)killer) {
+        const bool raised = BridgeVendettaEvent(VendettaEvent::Lost, victim, killer);
+        ++g.vendettasLost;
+        Log("squad: %s lost its Vendetta on slot %u%s", victimName, (unsigned)killer, raised ? "" : " (the mode script was not told)");
+        BanterVendetta(victim, VendettaLine::Lost, killerName, now);
+        Vendetta(victim, -1, "lost");
+        return;
+    }
+    // A new one? (Against the same opponent: it has killed the bot more often than the mode's number of kills, and
+    // the bot has hardly paid it back.)
+    const int needed = BridgeVendettaKills();
+    if (!IsOurs(victim) || needed <= 0 || !SettingsNow().vendettas || LabOption("novendettas") || g.vendetta[victim] >= 0 || g.vendettaNext[victim] >= 0) return;
+    const int team = TeamOf(victim);
+    if (team >= 0 && TeamOf(killer) == team) return;
+    const int theirs = g.pairKills[killer][victim], mine = g.pairKills[victim][killer];
+    if (theirs <= needed || mine * 2 >= theirs) return;
+    int holders = 0;
+    for (uint32_t slot = 0; slot < kSlots; ++slot) holders += g.vendetta[slot] == (int)killer || g.vendettaNext[slot] == (int)killer;
+    if (holders >= kVendettasOnOne || !(LabOption("vendettanow") || BanterWantsVendetta(victim))) return;
+    g.vendettaNext[victim] = (int)killer;
+    g.vendettaAt[victim] = now + kVendettaAfterMs + Dice(kVendettaSpanMs);
+}
+
+// Each round of work: a Vendetta that is due is declared; the human's own is looked at.
+void Vendettas(unsigned long now) {
+    for (int i = 0; i < g.count; ++i) {
+        Member& member = g.members[i];
+        const uint32_t holder = member.slot;
+        const int target = g.vendettaNext[holder];
+        if (target < 0 || (long)(now - g.vendettaAt[holder]) < 0) continue;
+        g.vendettaNext[holder] = -1;
+        SlotInfo info;
+        if (member.step == Step::Away || !BridgeSlot((uint32_t)target, &info) || !info.active) continue;
+        if (!BridgeVendettaEvent(VendettaEvent::Declared, holder, (uint32_t)target)) {
+            Log("squad: %s would declare a Vendetta on slot %d, but the mode script's event is not there", member.name, target);
+            continue;
+        }
+        Vendetta(holder, target, "");
+        ++g.vendettasDeclared;
+        Log("squad: %s declares a Vendetta on slot %d (killed by it %d time(s), killed it %d time(s))", member.name, target,
+            g.pairKills[target][holder], g.pairKills[holder][target]);
+        const char* targetName = BridgeBotName((uint32_t)target);
+        BanterVendetta(holder, VendettaLine::Declared, targetName, now);
+        if (IsOurs((uint32_t)target)) BanterVendetta((uint32_t)target, VendettaLine::OnMe, member.name, now);
+        // (It goes after its target for a while.)
+        member.avenge = (uint32_t)target;
+        member.avengeUntil = now + kVendettaHuntMs;
+    }
+    const int human = BridgeVendettaOf(0);
+    if (human != g.humanVendetta) {
+        g.humanVendetta = human;
+        if (human > 0 && IsOurs((uint32_t)human)) {
+            ++g.vendettasOnBots;
+            Log("squad: the human declared a Vendetta on %s", BridgeBotName((uint32_t)human));
+            BanterVendetta((uint32_t)human, VendettaLine::OnMe, nullptr, now);
+        }
+    }
+}
+
+}  // namespace
+
 void Tally(void* thread, unsigned long now) {
     uint32_t killer = kSlots, victims[kSlots];
     int killers = 0, victimCount = 0;
@@ -3825,6 +4023,8 @@ void Tally(void* thread, unsigned long now) {
     const Spot killerAt = killerThere ? Where(thread, killerBody) : Spot{};
     Member* winner = MemberIn(killer);
     for (int i = 0; i < victimCount; ++i) {
+        ++g.pairKills[killer][victims[i]];
+        VendettaKill(killer, victims[i], now);
         BanterKill(killer, BridgeBotName(killer), victims[i], BridgeBotName(victims[i]), now);
         BrainKill(killer, victims[i], fellKnown[i] ? &fell[i] : nullptr, killerThere ? &killerAt : nullptr);
         if (winner) ToolkitKill(thread, *winner, fellKnown[i] ? &fell[i] : nullptr, now);
@@ -3844,9 +4044,9 @@ void Tally(void* thread, unsigned long now) {
         KitAfterDeath(*loser);
         const int team = TeamOf(loser->slot);
         // An avenger goes after the one who killed it; a partner after the one who killed its partner.
-        if (loser->who->persona == Persona::Avenger && loser->traits != &kTraits[0] && TeamOf(killer) != team) {
+        if (PersonaOf(*loser) == Persona::Avenger && loser->traits != &kTraits[0] && TeamOf(killer) != team) {
             loser->avenge = killer, loser->avengeUntil = now + kAvengerMs;
-        } else if (team < 0 && loser->who->persona == Persona::Avenger && loser->traits != &kTraits[0]) {
+        } else if (team < 0 && PersonaOf(*loser) == Persona::Avenger && loser->traits != &kTraits[0]) {
             loser->avenge = killer, loser->avengeUntil = now + kAvengerMs;
         }
         Member* partner = team >= 0 && Teamwork(*loser) ? Partner(*loser, team) : nullptr;
@@ -3868,6 +4068,40 @@ bool SquadRoster(int index, const char** name, int* level, const char** crew) {
 const char* SquadBotCrew(uint32_t slot) {
     const Member* member = SettingsNow().crews && !LabOption("nocrews") ? MemberIn(slot) : nullptr;
     return member ? member->who->crew : "";
+}
+
+// Experience from a match with bots (settings "xp"): off, as the game gives it, or by how good the bots are (the
+// bot the award is about, else the bots of the match on average), from the weakest skill to the strongest.
+const float kXpScale[] = {0.6f, 0.7f, 0.8f, 0.9f, 1.0f, 1.1f};
+const char* const kXpWords[] = {"off", "normal", "scaled"};
+const int kXpLogged = 12;
+
+int SquadExperience(uint32_t about, int amount, const char* kind) {
+    if (!g.match || !g.count || amount <= 0) return amount;
+    const XpChoice xp = SettingsNow().xp;
+    const Member* bot = about < kSlots ? MemberIn(about) : nullptr;
+    float factor = 1.0f;
+    if (xp == XpChoice::Off) {
+        factor = 0;
+    } else if (xp == XpChoice::Scaled) {
+        const int most = (int)(sizeof kXpScale / sizeof kXpScale[0]) - 1;
+        if (bot) {
+            factor = kXpScale[std::min(most, (int)(bot->skill - kSkills))];
+        } else {
+            float sum = 0;
+            for (int i = 0; i < g.count; ++i) sum += kXpScale[std::min(most, (int)(g.members[i].skill - kSkills))];
+            factor = sum / (float)g.count;
+        }
+    }
+    const int given = factor <= 0 ? 0 : std::max(1, (int)((float)amount * factor + 0.5f));
+    ++g.xpAwards;
+    g.xpAsked += amount;
+    g.xpGiven += given;
+    if (g.xpAwards <= kXpLogged || LabOption("xplog")) {
+        Log("squad: progress: the mode script gives the human %d experience (%s)%s%s: %d of it counts (xp %s)%s", amount, kind, bot ? " about " : "",
+            bot ? bot->name : "", given, kXpWords[(int)xp], g.xpAwards == kXpLogged && !LabOption("xplog") ? "; the rest of this match only in its summary" : "");
+    }
+    return given;
 }
 
 int SquadBotLevel(uint32_t slot) {
@@ -3944,6 +4178,12 @@ void Summary() {
             g.moves, g.movedMetres, g.movesNowhere, g.movesThatHurt, g.movesFired, g.movesNoRoom, g.movePlain ? "; plain walks were used" : "");
     }
     if (g.coversTried) Log("squad: cover in that match: %d bot(s) sent, %d got into cover", g.coversTried, g.coversTaken);
+    if (g.count) {
+        Log("squad: native finish in that match: experience %d award(s), %d asked, %d counted (xp %s); Vendettas: %d declared by bots, %d won, %d lost, "
+            "%d declared on bots by the human; %d bot(s) left in a huff, %d came in their place%s",
+            g.xpAwards, g.xpAsked, g.xpGiven, kXpWords[(int)SettingsNow().xp], g.vendettasDeclared, g.vendettasWon, g.vendettasLost, g.vendettasOnBots,
+            g.quits, g.replaced, BridgeVendettaKills() > 0 ? "" : " (no Vendettas in this mode)");
+    }
     if (g.count) ToolkitSummary();
     if (g.count) BrainSummary(), ModesSummary();
     if (g.routeOrders) {
@@ -4000,6 +4240,12 @@ void SquadWork(void* thread, unsigned long now) {
         g.runAndStun = MatchIsRunAndStun();
         if (g.runAndStun) Log("squad: this match is a Run and Stun");
         g.deathmatch = MatchIsDeathmatch();
+        // Even teams: in a team mode one bot more, so that with the human both teams have as many players.
+        if (g.wanted > 0 && !g.deathmatch && SettingsNow().even && !LabOption("noeven") && (g.wanted + 1) % 2 != 0) {
+            const int was = g.wanted;
+            g.wanted = g.wanted < kMaxBots ? g.wanted + 1 : g.wanted - 1;
+            Log("squad: even teams: %d bot(s) instead of %d, %d players a team", g.wanted, was, (g.wanted + 1) / 2);
+        }
         {
             // A player's health comes back in this match (HEALTH REGENERATION on, and not hardcore aiming, as the
             // mode script asks): then a bot's does too.
@@ -4082,7 +4328,9 @@ void SquadWork(void* thread, unsigned long now) {
         if (open != g.openSeason) Log("squad: Payne Killer: %s", open ? "a special's place is free, everybody fights everybody" : "the specials are there, the others stand together");
         g.openSeason = open;
     }
+    BanterQuitAllowed(QuitAllowed());
     for (int i = 0; i < g.count; ++i) WorkOn(thread, g.members[i], now);
+    if (!g.md.coop) Vendettas(now);
     ToolkitMatchTick(thread, player, now);
     if (!g.md.coop) BrainTick(thread, now);  // (no teams of bots and opponents in co-op)
     ModesTick(thread, now);

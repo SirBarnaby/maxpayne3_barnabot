@@ -59,7 +59,26 @@ const char kFileText[] =
     "bursts = %s\r\n"
     "\r\n"
     "; Bots taunt with their voice after a kill: on or off.\r\n"
-    "taunts = %s\r\n";
+    "taunts = %s\r\n"
+    "\r\n"
+    "; Bots have moods (sore losers, grudges, hunting one opponent, leaving in a huff): on or off.\r\n"
+    "mood = %s\r\n"
+    "\r\n"
+    "; What kind of players the bots are: mixed (each its own way), plain, rushers, marksmen, flankers, anchors,\r\n"
+    "; brawlers or objective.\r\n"
+    "kinds = %s\r\n"
+    "\r\n"
+    "; In a team mode, one bot more or less so that both teams have as many players: on or off.\r\n"
+    "even = %s\r\n"
+    "\r\n"
+    "; The experience the game gives you in a match with bots: off, normal or scaled (by how good the bots are).\r\n"
+    "xp = %s\r\n"
+    "\r\n"
+    "; Bots come and go between matches and talk in the lobby: on or off.\r\n"
+    "lobby = %s\r\n"
+    "\r\n"
+    "; Bots declare Vendettas the way players do: on or off.\r\n"
+    "vendettas = %s\r\n";
 const char* const kSkillWords[kSkillChoices] = {"fugitive", "hardboiled", "deadonarrival", "hardcore", "oldschool", "newyorkminute", "mixed", "matchme"};
 // The words of earlier versions of this file.
 const struct {
@@ -69,6 +88,8 @@ const struct {
 const char* const kTemperWords[] = {"calm", "normal", "hot"};
 const char* const kToneWords[] = {"clean", "salty"};
 const char* const kFocusWords[] = {"low", "normal", "high"};
+const char* const kKindsWords[kKindsChoices] = {"mixed", "plain", "rushers", "marksmen", "flankers", "anchors", "brawlers", "objective"};
+const char* const kXpWords[] = {"off", "normal", "scaled"};
 const char* OnOff(bool on) { return on ? "on" : "off"; }
 
 wchar_t g_path[MAX_PATH] = L"";
@@ -80,11 +101,13 @@ bool g_looked = false;
 bool Write(const Settings& settings, DWORD how) {
     HANDLE file = CreateFileW(g_path, GENERIC_WRITE, 0, nullptr, how, FILE_ATTRIBUTE_NORMAL, nullptr);
     if (file == INVALID_HANDLE_VALUE) return false;
-    char text[4096];
+    char text[6144];
     const int length = snprintf(text, sizeof text, kFileText, settings.bots, kSkillWords[(int)settings.skill], OnOff(settings.chat),
                                 kTemperWords[(int)settings.temper], OnOff(settings.grenades), kToneWords[(int)settings.tone], OnOff(settings.teamwork),
                                 OnOff(settings.tricks), kFocusWords[(int)settings.focus], OnOff(settings.rogue), OnOff(settings.regulars),
-                                OnOff(settings.crews), OnOff(settings.bursts), OnOff(settings.taunts));
+                                OnOff(settings.crews), OnOff(settings.bursts), OnOff(settings.taunts), OnOff(settings.mood),
+                                kKindsWords[(int)settings.kinds], OnOff(settings.even), kXpWords[(int)settings.xp], OnOff(settings.lobby),
+                                OnOff(settings.vendettas));
     DWORD put = 0;
     WriteFile(file, text, (DWORD)length, &put, nullptr);
     CloseHandle(file);
@@ -161,12 +184,27 @@ void Read() {
     if (Value(text, "crews", value, sizeof value)) read.crews = strcmp(value, "off") != 0;
     if (Value(text, "bursts", value, sizeof value)) read.bursts = strcmp(value, "off") != 0;
     if (Value(text, "taunts", value, sizeof value)) read.taunts = strcmp(value, "off") != 0;
+    if (Value(text, "mood", value, sizeof value)) read.mood = strcmp(value, "off") != 0;
+    if (Value(text, "kinds", value, sizeof value)) {
+        for (int i = 0; i < kKindsChoices; ++i) {
+            if (!strcmp(value, kKindsWords[i])) read.kinds = (KindsChoice)i;
+        }
+    }
+    if (Value(text, "even", value, sizeof value)) read.even = strcmp(value, "off") != 0;
+    if (Value(text, "xp", value, sizeof value)) {
+        for (int i = 0; i < 3; ++i) {
+            if (!strcmp(value, kXpWords[i])) read.xp = (XpChoice)i;
+        }
+    }
+    if (Value(text, "lobby", value, sizeof value)) read.lobby = strcmp(value, "off") != 0;
+    if (Value(text, "vendettas", value, sizeof value)) read.vendettas = strcmp(value, "off") != 0;
     if (!g_looked || !(read == g_now)) {
         Log("settings: MP3Kex.ini asks for %d bot(s), skill %s, chat %s (%s), temper %s, grenades %s, teamwork %s, tricks %s, focus %s, rogue %s, "
-            "regulars %s, crews %s, bursts %s, taunts %s",
+            "regulars %s, crews %s, bursts %s, taunts %s, mood %s, kinds %s, even teams %s, xp %s, lobby %s, vendettas %s",
             read.bots, kSkillWords[(int)read.skill], OnOff(read.chat), kToneWords[(int)read.tone], kTemperWords[(int)read.temper], OnOff(read.grenades),
             OnOff(read.teamwork), OnOff(read.tricks), kFocusWords[(int)read.focus], OnOff(read.rogue), OnOff(read.regulars), OnOff(read.crews),
-            OnOff(read.bursts), OnOff(read.taunts));
+            OnOff(read.bursts), OnOff(read.taunts), OnOff(read.mood), kKindsWords[(int)read.kinds], OnOff(read.even), kXpWords[(int)read.xp],
+            OnOff(read.lobby), OnOff(read.vendettas));
     }
     g_now = read;
 }

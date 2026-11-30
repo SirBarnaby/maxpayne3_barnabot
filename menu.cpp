@@ -35,10 +35,12 @@ const int kRowItem = 0, kRowCombo = 4, kRowOption = 8;
 const int kPieceName = 4, kPieceNameRoom = 64, kItemText = 0xE0;
 const int kMostModes = 32;
 
-// The bot rows, in their order on the screen. In each game mode they are carried by the first nine of these hidden
-// options of the game that the mode has (Deathmatch: 6, 37, 19, 15, 5, 18, 22, 45, 46; Team Deathmatch: 37, 19, 12,
-// 15, ...; Gang Wars: 6, 37, 19, 12, 5, ...). The first four stand next to each other in the mode's list of options;
-// the fifth and sixth come after the game's own HEALTH row, the last three after its NAME TAGS row.
+// The bot rows. On the screen there are nine places for them: BOT COUNT, BOT DIFFICULTY, the page row BOT OPTIONS
+// and six rows of the page it shows (PLAY, CHARACTER, MATCH). In each game mode the nine places are carried by the
+// first nine of these hidden options of the game that the mode has (Deathmatch: 6, 37, 19, 15, 5, 18, 22, 45, 46;
+// Team Deathmatch: 37, 19, 12, 15, ...; Gang Wars: 6, 37, 19, 12, 5, ...). The first four stand next to each other in
+// the mode's list of options; the fifth and sixth come after the game's own HEALTH row, the last three after its NAME
+// TAGS row.
 // DEBUG_BLIPS, MP_BOT, JIP_ALLOWED, TEAMCHAT, TIMEOFDAY, BT_FRIENDLY_TRANSMIT, SHOOT_DODGE_MODE, FALLING_DAMAGE, SOCIALCLUB, XP_BONUSMULTIPLIER
 const int kCarriers[] = {6, 37, 19, 12, 15, 5, 18, 22, 45, 46};
 struct Row {
@@ -73,63 +75,146 @@ const char* FocusText(int choice, bool* raw) {
     *raw = true;
     return kWords[choice];
 }
-// (Every title begins with the word BOT: the owner's rule of 2026-11-30.)
+const char* PageText(int choice, bool* raw) {
+    static const char* const kWords[] = {"Play", "Character", "Match"};
+    *raw = true;
+    return kWords[choice];
+}
+// (The order of KindsChoice in settings.h.)
+const char* KindsText(int choice, bool* raw) {
+    static const char* const kWords[kKindsChoices] = {"Mixed", "Plain", "Rushers", "Marksmen", "Flankers", "Anchors", "Brawlers", "Objective"};
+    *raw = true;
+    return kWords[choice];
+}
+const char* XpText(int choice, bool* raw) {
+    static const char* const kWords[] = {"Off", "Normal", "By difficulty"};
+    *raw = true;
+    return kWords[choice];
+}
+// The rows: the three that are always there, then six per page. (Every title begins with the word BOT: the owner's
+// rule of 2026-11-30.)
+enum : int {
+    kRowCount_, kRowSkill, kRowPage,
+    kRowGrenades, kRowTeamwork, kRowTricks, kRowFocus, kRowBursts, kRowTaunts,
+    kRowChat, kRowTone, kRowMood, kRowTemper, kRowRogue, kRowVendettas,
+    kRowKinds, kRowEven, kRowXp, kRowRegulars, kRowCrews, kRowLobby,
+};
 const Row kRows[] = {
     {"BOT COUNT", 16, BotCountText},
     {"BOT DIFFICULTY", kSkillChoices, SkillText},
-    {"BOT CHAT", 2, OffOnText},
-    {"BOT TEMPER", 3, TemperText},
+    {"BOT OPTIONS", 3, PageText},
+    // Play
     {"BOT GRENADES", 2, OffOnText},
-    {"BOT CHAT TONE", 2, ToneText},
     {"BOT TEAMWORK", 2, OffOnText},
     {"BOT PRO TRICKS", 2, OffOnText},
     {"BOT ACTION FOCUS", 3, FocusText},
+    {"BOT BURSTS", 2, OffOnText},
+    {"BOT TAUNTS", 2, OffOnText},
+    // Character
+    {"BOT CHAT", 2, OffOnText},
+    {"BOT CHAT TONE", 2, ToneText},
+    {"BOT MOOD", 2, OffOnText},
+    {"BOT TEMPER", 3, TemperText},
+    {"BOT GOING ROGUE", 2, OffOnText},
+    {"BOT VENDETTAS", 2, OffOnText},
+    // Match
+    {"BOT KINDS", kKindsChoices, KindsText},
+    {"BOT EVEN TEAMS", 2, OffOnText},
+    {"BOT XP FOR YOU", 3, XpText},
+    {"BOT REGULARS", 2, OffOnText},
+    {"BOT CREWS", 2, OffOnText},
+    {"BOT LOBBY LIFE", 2, OffOnText},
 };
-const int kRowCount = 9, kRowsNeeded = 4;  // (a game mode with carriers for fewer rows still gets the first ones)
+const int kRowCount = sizeof kRows / sizeof kRows[0];
+const int kPlaces = 9, kFixedPlaces = 3, kPerPage = 6, kPages = 3, kRowsNeeded = 4;  // (a game mode with carriers for fewer places still gets the first ones)
+static_assert(kRowCount == kFixedPlaces + kPages * kPerPage, "every page has six rows");
+int g_page = 0;  // the page shown (not saved: the screen opens on the page it showed last in this game)
+
+// The row a place on the screen shows now.
+int RowAt(int place) { return place < kFixedPlaces ? place : kFixedPlaces + g_page * kPerPage + (place - kFixedPlaces); }
 
 std::atomic<NativeFn> g_gameWait{nullptr};
 bool g_on = false;       // plugin thread
 std::mutex g_lock;       // the work on the script thread against the switching off on the plugin thread
 DWORD g_lastWork = 0, g_workEveryMs = kWorkEveryMs;
 
-uint8_t* g_shown[kMostModes * kRowCount] = {};  // options whose "debug only" mark is off now
-int g_shownRow[kMostModes * kRowCount] = {};    // and the row each carries
+uint8_t* g_shown[kMostModes * kPlaces] = {};  // options whose "debug only" mark is off now
+int g_shownRow[kMostModes * kPlaces] = {};    // and the place each carries
 int g_shownCount = 0;
 uint8_t* g_table = nullptr;       // the table of rows last worked on
 bool g_rowOurs[kMostRows] = {};   // which of its rows were given a title and choices here
-int g_seen[kRowCount] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};  // the choice each row showed last
+int g_seen[kRowCount] = {};       // the choice each row showed last (-1: not shown yet; see SeenReset)
+int g_placeRow[kPlaces] = {};     // the row each place showed last (-1: none yet), so that a page change is no pick
+bool g_seenReset = false;
 // The game's own values of the carrying options in the match that is set up, as they were before the rows were touched.
 const uint8_t* g_keptMatch = nullptr;
-int32_t g_keptMode = -1, g_kept[kRowCount] = {};
+int32_t g_keptMode = -1, g_kept[kPlaces] = {};
 bool g_said = false, g_saidOdd = false;
+
+void SeenReset() {
+    if (g_seenReset) return;
+    g_seenReset = true;
+    for (int& seen : g_seen) seen = -1;
+    for (int& row : g_placeRow) row = -1;
+}
 
 int Wanted(int row) {
     const Settings& settings = SettingsNow();
     switch (row) {
-        case 0: return settings.bots;
-        case 1: return (int)settings.skill;
-        case 2: return (int)settings.chat;
-        case 3: return (int)settings.temper;
-        case 4: return (int)settings.grenades;
-        case 5: return (int)settings.tone;
-        case 6: return (int)settings.teamwork;
-        case 7: return (int)settings.tricks;
-        default: return (int)settings.focus;
+        case kRowCount_: return settings.bots;
+        case kRowSkill: return (int)settings.skill;
+        case kRowPage: return g_page;
+        case kRowGrenades: return (int)settings.grenades;
+        case kRowTeamwork: return (int)settings.teamwork;
+        case kRowTricks: return (int)settings.tricks;
+        case kRowFocus: return (int)settings.focus;
+        case kRowBursts: return (int)settings.bursts;
+        case kRowTaunts: return (int)settings.taunts;
+        case kRowChat: return (int)settings.chat;
+        case kRowTone: return (int)settings.tone;
+        case kRowMood: return (int)settings.mood;
+        case kRowTemper: return (int)settings.temper;
+        case kRowRogue: return (int)settings.rogue;
+        case kRowVendettas: return (int)settings.vendettas;
+        case kRowKinds: return (int)settings.kinds;
+        case kRowEven: return (int)settings.even;
+        case kRowXp: return (int)settings.xp;
+        case kRowRegulars: return (int)settings.regulars;
+        case kRowCrews: return (int)settings.crews;
+        default: return (int)settings.lobby;
     }
 }
 
 void Chosen(int row, int choice) {
+    if (row == kRowPage) {
+        bool raw = false;
+        g_page = choice;
+        Log("menu: BOT OPTIONS shows the page %s", PageText(choice, &raw));
+        return;
+    }
     Settings settings = SettingsNow();
+    const bool on = choice != 0;
     switch (row) {
-        case 0: settings.bots = choice; break;
-        case 1: settings.skill = (SkillChoice)choice; break;
-        case 2: settings.chat = choice != 0; break;
-        case 3: settings.temper = (TemperChoice)choice; break;
-        case 4: settings.grenades = choice != 0; break;
-        case 5: settings.tone = (ToneChoice)choice; break;
-        case 6: settings.teamwork = choice != 0; break;
-        case 7: settings.tricks = choice != 0; break;
-        default: settings.focus = (FocusChoice)choice; break;
+        case kRowCount_: settings.bots = choice; break;
+        case kRowSkill: settings.skill = (SkillChoice)choice; break;
+        case kRowGrenades: settings.grenades = on; break;
+        case kRowTeamwork: settings.teamwork = on; break;
+        case kRowTricks: settings.tricks = on; break;
+        case kRowFocus: settings.focus = (FocusChoice)choice; break;
+        case kRowBursts: settings.bursts = on; break;
+        case kRowTaunts: settings.taunts = on; break;
+        case kRowChat: settings.chat = on; break;
+        case kRowTone: settings.tone = (ToneChoice)choice; break;
+        case kRowMood: settings.mood = on; break;
+        case kRowTemper: settings.temper = (TemperChoice)choice; break;
+        case kRowRogue: settings.rogue = on; break;
+        case kRowVendettas: settings.vendettas = on; break;
+        case kRowKinds: settings.kinds = (KindsChoice)choice; break;
+        case kRowEven: settings.even = on; break;
+        case kRowXp: settings.xp = (XpChoice)choice; break;
+        case kRowRegulars: settings.regulars = on; break;
+        case kRowCrews: settings.crews = on; break;
+        default: settings.lobby = on; break;
     }
     SettingsSave(settings);
     Log("menu: %s set to choice %d in MATCH SETTINGS", kRows[row].title, choice);
@@ -148,8 +233,8 @@ int RowOfOption(const uint8_t* option) {
     return -1;
 }
 
-// The options that carry the rows in this game mode, in the mode's own order, and the place of each in the mode's
-// list (which is also the place of its value in a match). Returns how many (kRowsNeeded to kRowCount), or 0 for a
+// The options that carry the places in this game mode, in the mode's own order, and the place of each in the mode's
+// list (which is also the place of its value in a match). Returns how many (kRowsNeeded to kPlaces), or 0 for a
 // mode without bots.
 int Carriers(uint32_t manager, int mode, uint8_t** options, int* places) {
     int count = 0;
@@ -157,9 +242,9 @@ int Carriers(uint32_t manager, int mode, uint8_t** options, int* places) {
         int place = -1;
         uint8_t* option = ModeOption(manager, mode, id, &place);
         if (!option) continue;
-        int at = count < kRowCount ? count : kRowCount - 1;
-        if (count == kRowCount && place > places[at]) continue;  // (one too many: those that come first count)
-        if (count < kRowCount) ++count;
+        int at = count < kPlaces ? count : kPlaces - 1;
+        if (count == kPlaces && place > places[at]) continue;  // (one too many: those that come first count)
+        if (count < kPlaces) ++count;
         for (; at > 0 && places[at - 1] > place; --at) options[at] = options[at - 1], places[at] = places[at - 1];
         options[at] = option;
         places[at] = place;
@@ -182,11 +267,11 @@ void MarkOptions(uint32_t manager, bool show) {
     uint16_t modes = 0;
     if (!ReadMemory((const uint8_t*)(uintptr_t)manager + kManagerModeCount, &modes) || modes > kMostModes) return;
     int found = 0;
-    uint8_t* now[kMostModes * kRowCount] = {};
-    int nowRow[kMostModes * kRowCount] = {};
+    uint8_t* now[kMostModes * kPlaces] = {};
+    int nowRow[kMostModes * kPlaces] = {};
     for (int mode = 0; mode < modes; ++mode) {
-        uint8_t* options[kRowCount];
-        int places[kRowCount];
+        uint8_t* options[kPlaces];
+        int places[kPlaces];
         const int count = Carriers(manager, mode, options, places);
         for (int row = 0; row < count; ++row) {
             uint8_t flags = 0;
@@ -239,10 +324,10 @@ void KeepValues(uint32_t manager, uint32_t list) {
     if (!match || !ReadMemory(match + kMatchMode, &mode) || !ReadMemory(match + kMatchValueCount, &values)) return;
     const bool first = match != g_keptMatch || mode != g_keptMode;
     bool putBack = false;
-    uint8_t* options[kRowCount];
-    int places[kRowCount];
+    uint8_t* options[kPlaces];
+    int places[kPlaces];
     const int count = Carriers(manager, mode, options, places);
-    for (int i = 0; i < kRowCount; ++i) {
+    for (int i = 0; i < kPlaces; ++i) {
         int32_t value = 0;
         uint16_t choices = 0;
         if (first) g_kept[i] = -1;
@@ -297,6 +382,14 @@ bool TextIs(const uint8_t* at, const char* text) {
     return at && IsReadableMemory(at, size) && memcmp(at, text, size) == 0;
 }
 
+// True when `text` is the title of one of the bot rows (a place that showed another page's row shows its title).
+bool OurTitle(const uint8_t* text) {
+    for (const Row& row : kRows) {
+        if (TextIs(text, row.title)) return true;
+    }
+    return false;
+}
+
 // The title piece of a row: shown as written.
 void Title(uint8_t* piece, const uint8_t* option, const Row& row) {
     if (!piece) {
@@ -305,11 +398,12 @@ void Title(uint8_t* piece, const uint8_t* option, const Row& row) {
     }
     const char* key = (const char*)piece + kTextKey;
     if (piece[kTextRaw] == 1 && TextIs(piece + kTextKey, row.title)) return;
-    // The game wrote the option's own title there; anything else means the piece is not laid out as researched.
+    // The game wrote the option's own title there, or the place showed another row of ours; anything else means the
+    // piece is not laid out as researched.
     uint32_t gameTitle = 0;
-    if (!TextIs(piece + kTextKey, row.title) && (!ReadMemory(option + kOptionTitle, &gameTitle) || !gameTitle ||
-                                                !IsReadableMemory((const void*)(uintptr_t)gameTitle, 2) ||
-                                                strncmp(key, (const char*)(uintptr_t)gameTitle, kTextKeyRoom) != 0)) {
+    const bool ours = piece[kTextRaw] == 1 && OurTitle(piece + kTextKey);
+    if (!ours && (!ReadMemory(option + kOptionTitle, &gameTitle) || !gameTitle || !IsReadableMemory((const void*)(uintptr_t)gameTitle, 2) ||
+                  strncmp(key, (const char*)(uintptr_t)gameTitle, kTextKeyRoom) != 0)) {
         Odd("a row's title piece does not hold the option's title");
         return;
     }
@@ -331,8 +425,11 @@ const char* ChoiceText(const Row& row, int choice, char* number, size_t size, bo
     return number;
 }
 
-// The combo of a row: the row's own choices in place of the option's "No" and "Yes"; what the player picks is kept.
-void Choices(uint8_t* combo, int rowIndex) {
+// The combo of a place: the choices of the row it shows in place of the option's "No" and "Yes"; what the player
+// picks is kept. When the place showed another row before (the page changed), its choices are written anew and
+// nothing counts as picked.
+void Choices(uint8_t* combo, int place) {
+    const int rowIndex = RowAt(place);
     const Row& row = kRows[rowIndex];
     uint32_t items = 0;
     uint16_t count = 0;
@@ -342,7 +439,7 @@ void Choices(uint8_t* combo, int rowIndex) {
     char number[8];
     bool raw = false;
     const int last = row.choices - 1;
-    const bool ours = count == row.choices && items && ItemTextIs(items, 0, ChoiceText(row, 0, number, sizeof number, &raw)) &&
+    const bool ours = g_placeRow[place] == rowIndex && count == row.choices && items && ItemTextIs(items, 0, ChoiceText(row, 0, number, sizeof number, &raw)) &&
                       ItemTextIs(items, last, ChoiceText(row, last, number, sizeof number, &raw));
     const int wanted = Wanted(rowIndex);
     if (!ours) {
@@ -356,6 +453,7 @@ void Choices(uint8_t* combo, int rowIndex) {
         }
         ComboAsk(combo, wanted);
         g_seen[rowIndex] = wanted;
+        g_placeRow[place] = rowIndex;
         return;
     }
     if (!ReadMemory(combo + kComboShown, &shown) || !ReadMemory(combo + kComboAsked, &asked) || asked >= 0) return;
@@ -409,9 +507,11 @@ bool Rows() {
         g_table = nullptr;
         return false;
     }
+    SeenReset();
     if (table != g_table) {
         g_table = table;
         memset(g_rowOurs, 0, sizeof g_rowOurs);
+        for (int& row : g_placeRow) row = -1;  // (a new screen: its combos hold the game's choices)
     }
     for (int i = 0; i < kMostRows; ++i) {
         const uint8_t* row = table + kTableRows + i * kRowBytes;
@@ -426,7 +526,7 @@ bool Rows() {
             continue;
         }
         g_rowOurs[i] = true;
-        Title(RowTitle(item), (const uint8_t*)(uintptr_t)option, kRows[ours]);
+        Title(RowTitle(item), (const uint8_t*)(uintptr_t)option, kRows[RowAt(ours)]);
         Choices((uint8_t*)(uintptr_t)combo, ours);
         if (!g_said) {
             g_said = true;
@@ -491,7 +591,7 @@ void BotsLine(void* thread, bool hostLobby) {
     static const uint32_t kName = PieceNameHash("MPStatus.Gangs");
     // (Lab only for now, option "botsline": the line shows, but with the game's own "0 CREWS": what it draws comes
     // from neither of the two text stores written here.)
-    const int bots = hostLobby && LabOption("botsline") ? Wanted(0) : 0;
+    const int bots = hostLobby && LabOption("botsline") ? Wanted(kRowCount_) : 0;
     if (!bots && !g_line) return;
     uint8_t* piece = FindPiece(kName);
     if (!bots || !piece || !PieceIsKind(piece, kKindText) || !IsWritableMemory(piece, kWrittenFlags + 1)) {
@@ -766,6 +866,14 @@ void Work(void* thread, DWORD now) {
     g_workEveryMs = kWorkEveryMs;
     BotsLine(thread, hostLobby);
     LobbyRows(thread, hostLobby);
+    {
+        // Lobby life (banter.h): the bots of the next match come and go in the lobby's chat.
+        const char* names[16] = {};
+        const char* crew = "";
+        int count = 0, level = 0;
+        while (hostLobby && count < 15 && SquadRoster(count, &names[count], &level, &crew)) ++count;
+        BanterLobby(hostLobby, names, count, now);
+    }
     if (!hostLobby) return;
     KeepValues(manager, list);
     if (Rows() || g_listRows) g_workEveryMs = kWorkEveryMsOnScreen;

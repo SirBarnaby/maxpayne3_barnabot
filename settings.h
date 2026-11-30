@@ -16,6 +16,13 @@
 //   crews = on        on or off: some bots carry a crew tag
 //   bursts = on       on or off: bots play Bursts (the multiplayer streaks) with adrenaline from kills, as players do
 //   taunts = on       on or off: bots taunt with their voice after a kill (and, with tone salty, over a fallen opponent)
+//   mood = on         on or off: off keeps every bot even-tempered (no sore lines, grudges, hunts or leaving in a huff)
+//   kinds = mixed     mixed (each bot plays its own way), plain, rushers, marksmen, flankers, anchors, brawlers or objective
+//   even = on         on or off: in a team mode one bot more or less, so that both teams have as many players
+//   xp = scaled       off, normal or scaled: the experience the game gives you in a match with bots (scaled: by how
+//                     good the bots are)
+//   lobby = on        on or off: bots come and go between matches and talk in the lobby (hello, ready, goodbye)
+//   vendettas = on    on or off: bots declare Vendettas the way players do, and know when you declare one on them
 //
 // The file is written with these lines when it is missing, and read again when it changes, so a change counts from
 // the next match on. The bot rows of the game's MATCH SETTINGS screen (menu.h) write the same file.
@@ -29,6 +36,10 @@ const int kSkillChoices = 8;
 enum class TemperChoice { Calm, Normal, Hot };
 enum class ToneChoice { Clean, Salty };
 enum class FocusChoice { Low, Normal, High };
+// Each its own way, or everybody one way (the order of squad.cpp's personas these stand for is kept there).
+enum class KindsChoice { Mixed, Plain, Rushers, Marksmen, Flankers, Anchors, Brawlers, Objective };
+const int kKindsChoices = 8;
+enum class XpChoice { Off, Normal, Scaled };
 
 struct Settings {
     int bots = 3;
@@ -41,6 +52,11 @@ struct Settings {
     FocusChoice focus = FocusChoice::Normal;
     bool rogue = true, regulars = true, crews = true;
     bool bursts = true, taunts = true;
+    bool mood = true;
+    KindsChoice kinds = KindsChoice::Mixed;
+    bool even = true;
+    XpChoice xp = XpChoice::Scaled;
+    bool lobby = true, vendettas = true;
     bool operator==(const Settings&) const = default;
 };
 

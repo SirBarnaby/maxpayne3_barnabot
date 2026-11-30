@@ -31,12 +31,19 @@ const float kCalmStep = 0.03f;
 const float kSoreFrom = 0.45f, kHuntFrom = 0.75f;
 const unsigned long kGrudgeMs = 60000, kHuntMs = 25000;
 const int kHuntOneIn = 6;      // of the deaths above kHuntFrom
+// Leaving in a huff: from this temper, after dying to the same opponent again, with this many deaths in the match,
+// one time in this many (and one bot a match at most). The line comes at once, the bot goes a moment later.
+const float kQuitFrom = 0.85f;
+const int kQuitDeaths = 5, kQuitOneIn = 3;
+const unsigned long kQuitAfterMinMs = 1500, kQuitAfterSpanMs = 2500;
+// Declaring a Vendetta: from this temper or this grudge.
+const float kVendettaTemper = 0.3f, kVendettaGrudge = 0.6f;
 // The setting "temper" (calm, normal, hot): how much of each rise counts. Calm bots never get sore or hold a grudge.
 const float kTemperShare[] = {0.0f, 1.0f, 1.6f};
 const int kStreak = 3;
 
 // The lines. "%s" takes the other bot's name; lines with it are only used when the other is a bot.
-enum Kind { Hello, Kill, KillSore, Died, DiedSore, Again, Revenge, Streak, Bye, ByeSore, Rival, kKinds };
+enum Kind { Hello, Kill, KillSore, Died, DiedSore, Again, Revenge, Streak, Bye, ByeSore, Rival, Quit, VDeclared, VWon, VLost, VOnMe, kKinds };
 const char* const kLines[kKinds][8] = {
     {"hf", "gl all", "lets go", "evening", "o/", "ready", "this map again", "hello hello"},
     {"gg", "close one", "good fight", "nice try", "that was tight", "got you", "phew", "almost had me %s"},
@@ -49,8 +56,13 @@ const char* const kLines[kKinds][8] = {
     {"gg", "gg all", "good game", "one more?", "gg wp", "rematch", "that was fun", "good games"},
     {"whatever", "gg i guess", "bad map", "next one is mine", "not my day", "spawns were awful", "sure. gg.", "rematch. now."},
     {"you again", "round two", "i remember last time", "not today", "back for more?", "this time it's different", "oh good, it's you", "unfinished business"},
+    {"i'm done", "nope. bye", "this is pointless", "rigged. i'm out", "whatever, i'm out", "not playing this", "enjoy %s", "gl, i'm gone"},
+    {"vendetta.", "you're mine", "marked", "i'm coming for you", "vendetta on you %s", "%s. you and me.", "watch your back", "your turn"},
+    {"vendetta settled", "paid in full", "told you", "and that's that", "even now %s", "done.", "settled", "that's the one"},
+    {"not over", "next time", "fine. for now", "ugh", "lucky again", "this isn't done %s", "again?!", "whatever"},
+    {"bring it", "come get me", "good luck with that", "ok then", "sure %s", "try it", "waiting", "cute"},
 };
-const float kChance[kKinds] = {0.45f, 0.30f, 0.40f, 0.35f, 0.50f, 0.70f, 0.80f, 0.60f, 0.70f, 0.70f, 0.90f};
+const float kChance[kKinds] = {0.45f, 0.30f, 0.40f, 0.35f, 0.50f, 0.70f, 0.80f, 0.60f, 0.70f, 0.70f, 0.90f, 1.0f, 0.90f, 0.90f, 0.70f, 0.70f};
 const int kSaltOneIn = 4;  // tone "salty": a calm winner too uses a sore winner's line this often
 const unsigned long kTypingMinMs = 1200, kTypingSpanMs = 2800;
 const unsigned long kGapMs = 4500, kOwnGapMs = 12000, kStaleMs = 9000;
@@ -65,7 +77,8 @@ struct Mind {
     uint32_t lastKiller = kSlots;  // who killed it last
     uint32_t nemesis = kSlots;
     unsigned long nemesisUntil = 0, huntUntil = 0;
-    int streak = 0;
+    int streak = 0, deaths = 0;
+    unsigned long quitAt = 0;  // it has had enough and leaves then (0: it stays)
 };
 struct Waiting {
     unsigned long due;
@@ -79,6 +92,25 @@ int g_waitingCount = 0;
 unsigned long g_lastLine = 0;
 uint32_t g_dice = 0x9E3779B9u;
 bool g_saidOff = false;
+bool g_quitAllowed = false, g_quitDone = false;  // this match lets one bot leave in a huff; one has
+
+// Lobby life: the lines of the lobby wait here until they are due, then go to the chat like the others.
+const int kLobbyKept = 16, kLobbyBots = 16;
+struct LobbyLine {
+    unsigned long due;
+    char name[24], text[32];
+};
+LobbyLine g_lobbyLines[kLobbyKept];
+int g_lobbyLineCount = 0;
+bool g_lobbyShown = false;
+char g_lobbyNames[kLobbyBots][24] = {};  // the bots the lobby had at the last look
+int g_lobbyCount = 0;
+bool g_lobbyFirst = true;  // no lobby has been seen yet in this game
+const char* const kLobbyHello[] = {"hi", "hey all", "o/", "evening", "yo", "hello", "sup", "back"};
+const char* const kLobbyBye[] = {"gtg", "cya", "bye all", "that's me for tonight", "gn", "o/", "later", "brb food"};
+const char* const kLobbyReady[] = {"ready", "rdy", "r", "ready when you are", "go go", "let's go", "waiting on host", "ready up"};
+
+bool Moods() { return SettingsNow().mood && !LabOption("nomood"); }
 
 uint32_t Dice(uint32_t sides) {
     g_dice ^= g_dice << 13;
@@ -93,10 +125,10 @@ float Clamp(float v) { return v < 0 ? 0 : v > 1 ? 1 : v; }
 bool Salty() { return SettingsNow().tone == ToneChoice::Salty && !LabOption("clean"); }
 
 // A line of that kind, about `other` (a bot's name, or null for a person), to be said by `mind` after a moment.
-void Say(Mind& mind, Kind kind, const char* other, unsigned long now) {
+void Say(Mind& mind, Kind kind, const char* other, unsigned long now, bool sure = false) {
     if (!SettingsNow().chat || LabOption("nochat")) return;
-    if (g_waitingCount >= kMostWaiting || (mind.saidAt && now - mind.saidAt < kOwnGapMs)) return;
-    if (!Roll(kChance[kind] * (0.4f + mind.character->talkative))) return;
+    if (g_waitingCount >= kMostWaiting || (!sure && mind.saidAt && now - mind.saidAt < kOwnGapMs)) return;
+    if (!sure && !Roll(kChance[kind] * (0.4f + mind.character->talkative))) return;
     const char* line = nullptr;
     for (int tries = 0; tries < 8 && !line; ++tries) {
         const char* one = kLines[kind][Dice(8)];
@@ -135,7 +167,7 @@ void BanterJoined(uint32_t slot, const char* name, unsigned long now) {
 }
 
 void BanterRival(uint32_t slot, uint32_t person, unsigned long now) {
-    if (slot >= kSlots || person >= kSlots || !g_minds[slot].in) return;
+    if (slot >= kSlots || person >= kSlots || !g_minds[slot].in || !Moods()) return;
     Mind& mind = g_minds[slot];
     if (kTemperShare[(int)SettingsNow().temper] > 0) mind.nemesis = person, mind.nemesisUntil = now + 2 * kGrudgeMs;
     // (In place of its hello, should that still be waiting.)
@@ -152,30 +184,41 @@ void BanterSpawned(uint32_t slot, unsigned long now) {
 
 void BanterKill(uint32_t killer, const char* killerName, uint32_t victim, const char* victimName, unsigned long now) {
     if (killer >= kSlots || victim >= kSlots || killer == victim) return;
+    const bool moods = Moods();
     Mind& loser = g_minds[victim];
     if (loser.in) {
         Calm(loser, now);
         const bool again = loser.lastKiller == killer;
-        const float share = kTemperShare[(int)SettingsNow().temper];
+        const float share = moods ? kTemperShare[(int)SettingsNow().temper] : 0.0f;
         loser.temper = Clamp(loser.temper + (kPerDeath + (again ? kSameKillerAgain : 0) +
                                              (now - loser.spawnedAt < kSoonAfterSpawnMs ? kDiedSoonAfterSpawn : 0)) * (0.5f + loser.character->sore) * share);
         loser.lastKiller = killer;
         loser.streak = 0;
+        ++loser.deaths;
         if (share > 0 && Roll(0.3f + 0.7f * loser.character->grudge)) loser.nemesis = killer, loser.nemesisUntil = now + kGrudgeMs;
-        if (SettingsNow().rogue && loser.temper >= kHuntFrom && loser.nemesis == killer && Dice(kHuntOneIn) == 0) {
+        if (SettingsNow().rogue && share > 0 && loser.temper >= kHuntFrom && loser.nemesis == killer && Dice(kHuntOneIn) == 0) {
             loser.huntUntil = now + kHuntMs;
             Log("banter: %s has had enough and goes after slot %u for a while (temper %.2f)", loser.name, (unsigned)killer, loser.temper);
         }
-        Say(loser, again ? Again : loser.temper >= kSoreFrom && Salty() ? DiedSore : Died, killerName, now);
+        if (SettingsNow().rogue && share > 0 && g_quitAllowed && !g_quitDone && !LabOption("noquit") && again && loser.temper >= kQuitFrom &&
+            loser.deaths >= kQuitDeaths && (LabOption("quitnow") || Dice(kQuitOneIn) == 0)) {
+            g_quitDone = true;
+            loser.quitAt = now + kQuitAfterMinMs + Dice(kQuitAfterSpanMs);
+            Log("banter: %s has had enough of slot %u and leaves the match in a huff (temper %.2f, %d deaths)", loser.name, (unsigned)killer, loser.temper,
+                loser.deaths);
+            Say(loser, Quit, killerName, now, true);
+        } else {
+            Say(loser, again && moods ? Again : loser.temper >= kSoreFrom && Salty() ? DiedSore : Died, killerName, now);
+        }
     }
     Mind& winner = g_minds[killer];
     if (winner.in) {
         Calm(winner, now);
-        const bool revenge = winner.lastKiller == victim;
-        const bool sore = Salty() && (winner.temper >= kSoreFrom || Dice(kSaltOneIn) == 0);
+        const bool revenge = moods && winner.lastKiller == victim;
+        const bool sore = moods && Salty() && (winner.temper >= kSoreFrom || Dice(kSaltOneIn) == 0);
         winner.temper = Clamp(winner.temper + (revenge ? kPerRevenge : kPerKill));
         ++winner.streak;
-        if (revenge) winner.lastKiller = kSlots;
+        if (winner.lastKiller == victim) winner.lastKiller = kSlots;
         if (winner.nemesis == victim) winner.nemesis = kSlots, winner.huntUntil = 0;
         Say(winner, revenge ? Revenge : winner.streak >= kStreak && winner.streak % kStreak == 0 ? Streak : sore ? KillSore : Kill, victimName, now);
     }
@@ -185,9 +228,10 @@ void BanterMatchOver(unsigned long now) {
     for (Mind& mind : g_minds) {
         if (!mind.in) continue;
         mind.saidAt = 0;
-        Say(mind, mind.temper >= kSoreFrom && Salty() ? ByeSore : Bye, nullptr, now);
+        Say(mind, mind.temper >= kSoreFrom && Salty() && Moods() ? ByeSore : Bye, nullptr, now);
         mind = Mind{};
     }
+    g_quitAllowed = g_quitDone = false;
 }
 
 void BanterCallout(uint32_t slot, const char* text, bool team, unsigned long now) {
@@ -200,6 +244,16 @@ void BanterCallout(uint32_t slot, const char* text, bool team, unsigned long now
 }
 
 void BanterWork(unsigned long now) {
+    for (int i = 0; i < g_lobbyLineCount && g_waitingCount < kMostWaiting; ++i) {
+        const LobbyLine& line = g_lobbyLines[i];
+        if ((long)(now - line.due) < 0) continue;
+        Waiting& waiting = g_waiting[g_waitingCount++];
+        waiting.due = now;
+        snprintf(waiting.name, sizeof waiting.name, "%s", line.name);
+        snprintf(waiting.text, sizeof waiting.text, "%s", line.text);
+        waiting.team = false;
+        g_lobbyLines[i--] = g_lobbyLines[--g_lobbyLineCount];
+    }
     if (!g_waitingCount || now - g_lastLine < kGapMs) return;
     int first = 0;
     for (int i = 1; i < g_waitingCount; ++i) {
@@ -220,7 +274,7 @@ void BanterWork(unsigned long now) {
 
 Temper BanterTemper(uint32_t slot, unsigned long now) {
     Temper temper;
-    if (slot >= kSlots || !g_minds[slot].in) return temper;
+    if (slot >= kSlots || !g_minds[slot].in || !Moods()) return temper;
     Mind& mind = g_minds[slot];
     Calm(mind, now);
     if (mind.nemesis < kSlots && now >= mind.nemesisUntil) mind.nemesis = kSlots;
@@ -228,6 +282,86 @@ Temper BanterTemper(uint32_t slot, unsigned long now) {
     temper.hunting = mind.nemesis < kSlots && now < mind.huntUntil;
     temper.hurry = 1.0f + mind.temper;
     return temper;
+}
+
+void BanterVendetta(uint32_t slot, VendettaLine line, const char* other, unsigned long now) {
+    if (slot >= kSlots || !g_minds[slot].in) return;
+    Mind& mind = g_minds[slot];
+    static const Kind kKindOf[] = {VDeclared, VWon, VLost, VOnMe};
+    if (line == VendettaLine::Won) mind.temper = Clamp(mind.temper + kPerRevenge);
+    mind.saidAt = 0;
+    Say(mind, kKindOf[(int)line], other, now);
+}
+
+bool BanterWantsVendetta(uint32_t slot) {
+    if (slot >= kSlots || !g_minds[slot].in || !Moods() || kTemperShare[(int)SettingsNow().temper] <= 0) return false;
+    const Mind& mind = g_minds[slot];
+    return mind.temper >= kVendettaTemper || mind.character->grudge >= kVendettaGrudge;
+}
+
+void BanterQuitAllowed(bool allowed) { g_quitAllowed = allowed; }
+
+bool BanterQuits(uint32_t slot, unsigned long now) {
+    if (slot >= kSlots || !g_minds[slot].in || !g_minds[slot].quitAt || (long)(now - g_minds[slot].quitAt) < 0) return false;
+    g_minds[slot].quitAt = 0;
+    return true;
+}
+
+void BanterLeft(uint32_t slot) {
+    if (slot >= kSlots) return;
+    g_minds[slot] = Mind{};
+}
+
+namespace {
+void LobbySay(const char* name, const char* text, unsigned long due) {
+    if (g_lobbyLineCount >= kLobbyKept) return;
+    LobbyLine& line = g_lobbyLines[g_lobbyLineCount++];
+    line.due = due;
+    snprintf(line.name, sizeof line.name, "%s", name);
+    snprintf(line.text, sizeof line.text, "%s", text);
+}
+bool Among(const char* name, const char (*names)[24], int count) {
+    for (int i = 0; i < count; ++i) {
+        if (!strcmp(names[i], name)) return true;
+    }
+    return false;
+}
+}  // namespace
+
+void BanterLobby(bool hostLobby, const char* const* names, int count, unsigned long now) {
+    const bool on = hostLobby && SettingsNow().lobby && SettingsNow().chat && !LabOption("nochat") && !LabOption("nolobbylife");
+    if (!on) {
+        if (g_lobbyShown) g_lobbyLineCount = 0;  // (the match began: what was still to be said in the lobby is not)
+        g_lobbyShown = false;
+        return;
+    }
+    if (count > kLobbyBots) count = kLobbyBots;
+    const bool opened = !g_lobbyShown;
+    g_lobbyShown = true;
+    // Who came, who went (between matches the bots that are not regulars change; the count can change in MATCH
+    // SETTINGS while the lobby shows).
+    char now_[kLobbyBots][24] = {};
+    for (int i = 0; i < count; ++i) snprintf(now_[i], sizeof now_[i], "%s", names[i] ? names[i] : "");
+    int came = 0, went = 0;
+    for (int i = 0; i < g_lobbyCount; ++i) {
+        if (Among(g_lobbyNames[i], now_, count)) continue;
+        if (!g_lobbyFirst) LobbySay(g_lobbyNames[i], kLobbyBye[Dice(8)], now + 800 + Dice(5000)), ++went;
+    }
+    for (int i = 0; i < count; ++i) {
+        if (Among(now_[i], g_lobbyNames, g_lobbyCount)) continue;
+        // (When the lobby first opens in a game, some are there already and say nothing.)
+        if (!g_lobbyFirst || Dice(10) < 6) LobbySay(now_[i], kLobbyHello[Dice(8)], now + 1500 + Dice(9000)), ++came;
+    }
+    if (opened && count > 0) {
+        const int ready = 1 + (int)Dice(count < 3 ? (uint32_t)count : 3u);
+        for (int i = 0; i < ready; ++i) LobbySay(now_[Dice((uint32_t)count)], kLobbyReady[Dice(8)], now + 12000 + Dice(15000));
+    }
+    if (came || went || opened) {
+        Log("banter: lobby: %d bot(s) for the next match, %d came, %d went%s", count, came, went, opened ? " (the lobby opened)" : "");
+    }
+    memcpy(g_lobbyNames, now_, sizeof g_lobbyNames);
+    g_lobbyCount = count;
+    g_lobbyFirst = false;
 }
 
 }  // namespace kex

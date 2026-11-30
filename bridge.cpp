@@ -15,6 +15,7 @@
 #include "paths.h"
 #include "natives.h"
 #include "scripttick.h"
+#include "squad.h"
 
 namespace kex {
 
@@ -809,6 +810,36 @@ void KEX_NATIVE_CALL ToLobbyHandler(NativeCall* call) {
     if (game) game(call);
 }
 
+// The experience the mode script gives the human (sub_D1E6 of the versus script: with the player it is about, asked
+// for by its player number just before; without; and at a place). In a match with bots squad.cpp says how much of it
+// counts (settings "xp"); every award is logged there.
+const uint32_t kAddXpPlayer = 0xB956912A, kAddXp = 0x1C3663D9, kAddXpPos = 0xB7EB7A99;
+std::atomic<NativeFn> g_gameXpPlayer{nullptr}, g_gameXp{nullptr}, g_gameXpPos{nullptr};
+
+void Experience(NativeCall* call, uint32_t about, NativeFn game) {
+    if (call->argCount >= 2) {
+        char kind[32] = "?";
+        const char* text = (const char*)(uintptr_t)call->args[1];
+        if (text && IsReadableMemory(text, 24)) {
+            size_t n = 0;
+            for (; n < sizeof kind - 1 && n < 24 && text[n]; ++n) kind[n] = text[n] >= 32 && text[n] < 127 ? text[n] : '?';
+            kind[n] = 0;
+        }
+        const int asked = (int32_t)call->args[0];
+        const int given = SquadExperience(about, asked, kind);
+        if (asked > 0 && given <= 0) return;  // (none: the command gives nothing back)
+        call->args[0] = (uint32_t)given;
+    }
+    if (game) game(call);
+}
+void KEX_NATIVE_CALL XpPlayerHandler(NativeCall* call) {
+    const uint32_t about = g_lastNumberAsked;  // (the player number of that slot was asked for just before)
+    g_lastNumberAsked = kSlots;
+    Experience(call, about, g_gameXpPlayer.load());
+}
+void KEX_NATIVE_CALL XpHandler(NativeCall* call) { Experience(call, kSlots, g_gameXp.load()); }
+void KEX_NATIVE_CALL XpPosHandler(NativeCall* call) { Experience(call, kSlots, g_gameXpPos.load()); }
+
 struct Swap {
     uint32_t hash;
     NativeFn ours;
@@ -827,6 +858,9 @@ Swap g_swaps[] = {
     {kSevOnTimer, OnTimerHandler, &g_gameOnTimer, "the script's timed events"},
     {kReturnToTitlescreen, ToTitleHandler, &g_gameToTitle, "back to the title screen"},
     {kReturnToMpLobby, ToLobbyHandler, &g_gameToLobby, "back to the multiplayer lobby"},
+    {kAddXpPlayer, XpPlayerHandler, &g_gameXpPlayer, "experience about a player"},
+    {kAddXp, XpHandler, &g_gameXp, "experience"},
+    {kAddXpPos, XpPosHandler, &g_gameXpPos, "experience at a place"},
 };
 
 }  // namespace
@@ -1230,6 +1264,66 @@ const uint8_t* BridgeGlobal(int number) {
     if (!row0 || number < 0) return nullptr;
     const uint8_t* at = row0 - 4 + (number - Lay().global) * 4;
     return IsReadableMemory(at, 4) ? at : nullptr;
+}
+
+// A player who leaves: the game's "player left" event of the mode script with the slot's event id and where the
+// player was (the versus script's handler, sub_157DE: its mode's own leaving work, the slot's row set back). The body
+// is taken out of the world first, without a death.
+const uint32_t kSevOnAnyPedLeftNetgame = 0xABA66068;
+bool BridgeLeave(void* thread, uint32_t slot) {
+    if (!IsBot(slot) || g_leaving || !g_raise || g_layout != &kVersus) return false;
+    Bot& bot = g_bots[slot];
+    if (bot.bodyOwed || bot.swapping) return false;
+    const uint32_t handle = SlotHandle(slot);
+    float at[3] = {bot.spot[0], bot.spot[1], bot.spot[2]};
+    if (Call(thread, kDoesPedExist, handle).Bool()) {
+        CommandResult where = Call(thread, kGetPedCoords, handle);
+        at[0] = where.Float(0), at[1] = where.Float(1), at[2] = where.Float(2);
+        if (Call(thread, kIsPedDead, handle).Bool()) Call(thread, kDeletePedCorpse, handle);
+        else TakeOut(thread, handle);
+    }
+    CommandResult left = Call(thread, kSevOnAnyPedLeftNetgame);
+    const uint32_t eventId = left.ok ? left.slot[0] : 0;
+    if (!eventId) {
+        Log("bridge: the game gave no 'player left' event; '%s' stays in slot %u", bot.name, (unsigned)slot);
+        return false;
+    }
+    uint32_t args[4] = {handle, 0, 0, 0};
+    memcpy(&args[1], at, sizeof at);
+    g_raise(eventId, args, 4);
+    Log("bridge: bot '%s' left slot %u ('player left' raised, event 0x%X, at %.1f, %.1f, %.1f)", bot.name, (unsigned)slot, (unsigned)eventId, at[0], at[1], at[2]);
+    bot = Bot{};
+    return true;
+}
+
+// Vendettas, the versus script's own (each player's target in a table of two words per slot, the threshold of kills,
+// three events: declared, won, lost; see the notes in bridge.h).
+const int kVendettaTable = 3710, kVendettaDeclared = 3707, kVendettaWon = 3708, kVendettaLost = 3709, kVendettasOn = 3743, kVendettaKills = 3744;
+int BridgeVendettaKills() {
+    if (g_layout != &kVersus) return 0;
+    const uint8_t* on = BridgeGlobal(kVendettasOn);
+    const uint8_t* kills = BridgeGlobal(kVendettaKills);
+    if (!on || !kills || !Word(on)) return 0;
+    const int n = (int)Word(kills);
+    return n > 0 && n < 50 ? n : 0;
+}
+
+int BridgeVendettaOf(uint32_t slot) {
+    if (g_layout != &kVersus || slot >= kSlots) return -1;
+    const uint8_t* table = BridgeGlobal(kVendettaTable);
+    if (!table || !IsReadableMemory(table, 4 + kSlots * 8) || Word(table) != kSlots) return -1;
+    const int32_t target = (int32_t)Word(table + 4 + slot * 8);
+    return target >= 0 && target < (int32_t)kSlots ? target : -1;
+}
+
+bool BridgeVendettaEvent(VendettaEvent what, uint32_t holder, uint32_t target) {
+    if (g_layout != &kVersus || !g_raise || holder >= kSlots || target >= kSlots) return false;
+    const uint8_t* id = BridgeGlobal(what == VendettaEvent::Declared ? kVendettaDeclared : what == VendettaEvent::Won ? kVendettaWon : kVendettaLost);
+    if (!id || !Word(id)) return false;
+    // (The third word is how the deciding kill was made: 2 would be a melee kill.)
+    const uint32_t args[3] = {holder, target, 0};
+    g_raise(Word(id), args, 3);
+    return true;
 }
 
 bool BridgeBotScore(uint32_t slot, BotScore* out) {

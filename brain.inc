@@ -29,7 +29,7 @@ const uint32_t kClearPedTasks = 0xDE3316AB;      // (body) the gentle one: the b
 int StepOf(const Member& member) { return (int)(member.skill - kSkills); }
 
 bool Acts(const Member& member, Persona persona) {
-    return member.who->persona == persona && member.traits == &kTraits[(int)persona];
+    return PersonaOf(member) == persona;
 }
 
 // A match where teams play against each other (not Deathmatch, not Payne Killer's open season).

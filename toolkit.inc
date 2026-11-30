@@ -157,7 +157,7 @@ const uint32_t kItemLikes[][3] = {
 static_assert(sizeof kItemLikes / sizeof kItemLikes[0] == sizeof kTraits / sizeof kTraits[0], "item likes per persona");
 
 // The persona whose tastes a bot follows (lab word "plain" or a plain bot: none).
-Persona TasteOf(const Member& member) { return member.traits == &kTraits[0] ? Persona::Plain : member.who->persona; }
+Persona TasteOf(const Member& member) { return PersonaOf(member); }
 
 bool Salty() { return SettingsNow().tone == ToneChoice::Salty && !LabOption("clean"); }
 
