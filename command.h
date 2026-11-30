@@ -1,0 +1,44 @@
+// Max Payne 3 KEX: calling the game's script commands from the plugin.
+//
+// A command is called the way the game's own scripts call it: through the handler in the game's command table, with
+// the arguments in 4-byte slots. Calls are only valid on the game's script thread (see scripttick.h), and the
+// `thread` passed here is the script thread object the game handed to the command we are running inside.
+// Commands that take the address of a script variable are not supported here: the game encodes those addresses
+// relative to the script's own memory.
+#pragma once
+#include <cstdint>
+#include <cstring>
+
+namespace kex {
+
+struct CommandResult {
+    bool ok = false;  // false: the command is not in the game's table, nothing was called
+    uint32_t slot[4] = {};
+    int Int() const { return (int)slot[0]; }
+    bool Bool() const { return slot[0] != 0; }
+    float Float(int i = 0) const {
+        float v;
+        memcpy(&v, &slot[i], sizeof v);
+        return v;
+    }
+};
+
+// Calls the command with `count` argument slots. A command that is not registered is logged once and skipped.
+CommandResult CallCommand(void* thread, uint32_t hash, const uint32_t* slots, int count);
+
+inline uint32_t CommandSlot(float v) {
+    uint32_t bits;
+    memcpy(&bits, &v, sizeof bits);
+    return bits;
+}
+inline uint32_t CommandSlot(int v) { return (uint32_t)v; }
+inline uint32_t CommandSlot(uint32_t v) { return v; }
+inline uint32_t CommandSlot(bool v) { return v ? 1u : 0u; }
+
+template <typename... Args>
+CommandResult Call(void* thread, uint32_t hash, Args... args) {
+    const uint32_t slots[] = {CommandSlot(args)..., 0u};
+    return CallCommand(thread, hash, slots, (int)sizeof...(args));
+}
+
+}  // namespace kex

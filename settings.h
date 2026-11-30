@@ -1,0 +1,52 @@
+// Max Payne 3 KEX: the player's settings for bot matches, from the file "MP3Kex.ini" next to the plugin.
+//
+//   bots = 3          how many bots join a LAN match (0 to 15)
+//   skill = mixed     fugitive, hardboiled, deadonarrival, hardcore, oldschool, newyorkminute (rising), or mixed
+//                     (one after the other); the old words novice, normal and expert are still read
+//   chat = on         on or off: the bots write in the game's text chat
+//   temper = normal   calm, normal or hot: how easily a bot gets sore and goes after the one who keeps killing it
+//   grenades = on     on or off: each bot has one grenade a life and throws it at opponents it cannot shoot
+//   tone = salty      clean or salty: how the bots talk in the chat
+//   teamwork = on     on or off: bots of a team work in pairs and come to each other's fights
+//   tricks = on       on or off: the two best kinds of bot use what strong players use (following a grenade in, ...)
+//   focus = normal    low, normal or high: how strongly bots without an opponent are drawn to where the fighting is
+//   rogue = on        on or off: a bot that has had enough may hunt one opponent, or leave the match in a huff
+//   regulars = on     on or off: most bots are the same ones every match, the others change
+//   crews = on        on or off: some bots carry a crew tag
+//
+// The file is written with these lines when it is missing, and read again when it changes, so a change counts from
+// the next match on. The bot rows of the game's MATCH SETTINGS screen (menu.h) write the same file.
+#pragma once
+
+namespace kex {
+
+// Rising; the names are the ones the game gives its own difficulty levels and arcade modes.
+enum class SkillChoice { Fugitive, HardBoiled, DeadOnArrival, Hardcore, OldSchool, NewYorkMinute, Mixed };
+const int kSkillChoices = 7;
+enum class TemperChoice { Calm, Normal, Hot };
+enum class ToneChoice { Clean, Salty };
+enum class FocusChoice { Low, Normal, High };
+
+struct Settings {
+    int bots = 3;
+    SkillChoice skill = SkillChoice::DeadOnArrival;
+    bool chat = true;
+    TemperChoice temper = TemperChoice::Normal;
+    bool grenades = true;
+    ToneChoice tone = ToneChoice::Salty;
+    bool teamwork = true, tricks = true;
+    FocusChoice focus = FocusChoice::Normal;
+    bool rogue = true, regulars = true, crews = true;
+    bool operator==(const Settings&) const = default;
+};
+
+// Call once, with the logic library's module handle.
+void SettingsInit(void* module);
+
+// The settings as the file has them now (looked at again at most twice a second).
+const Settings& SettingsNow();
+
+// Writes the file with these settings. Same thread as SettingsNow.
+void SettingsSave(const Settings& settings);
+
+}  // namespace kex

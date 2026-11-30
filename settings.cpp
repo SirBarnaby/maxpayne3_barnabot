@@ -1,0 +1,192 @@
+#include "settings.h"
+
+#include <windows.h>
+
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <cwchar>
+
+#include "log.h"
+
+namespace kex {
+
+namespace {
+const int kMostBots = 15;
+const DWORD kLookEveryMs = 500;
+const char kFileText[] =
+    "; Max Payne 3 KEX: bots for LAN matches. A change counts from the next match on.\r\n"
+    "; The bot rows of the LAN lobby's MATCH SETTINGS screen write this file too.\r\n"
+    "\r\n"
+    "; How many bots join a LAN match: 0 to 15.\r\n"
+    "bots = %d\r\n"
+    "\r\n"
+    "; How good they are, from easy to hard: fugitive, hardboiled, deadonarrival, hardcore, oldschool,\r\n"
+    "; newyorkminute, or mixed (some of each).\r\n"
+    "skill = %s\r\n"
+    "\r\n"
+    "; The bots write in the game's text chat: on or off.\r\n"
+    "chat = %s\r\n"
+    "\r\n"
+    "; How easily a bot gets sore and goes after the one who keeps killing it: calm, normal or hot.\r\n"
+    "temper = %s\r\n"
+    "\r\n"
+    "; Some bots carry a grenade and throw it at opponents behind cover or standing together: on or off.\r\n"
+    "grenades = %s\r\n"
+    "\r\n"
+    "; How the bots talk in the chat: clean or salty (about the play, never about the person).\r\n"
+    "tone = %s\r\n"
+    "\r\n"
+    "; Bots of a team work in pairs and come to each other's fights: on or off.\r\n"
+    "teamwork = %s\r\n"
+    "\r\n"
+    "; The two best kinds of bot use the tricks of strong players: on or off.\r\n"
+    "tricks = %s\r\n"
+    "\r\n"
+    "; How strongly bots without an opponent are drawn to where the fighting is: low, normal or high.\r\n"
+    "focus = %s\r\n"
+    "\r\n"
+    "; A bot that has had enough may hunt one opponent across the map, and one a match may leave in a huff: on or off.\r\n"
+    "rogue = %s\r\n"
+    "\r\n"
+    "; Most bots are the same ones every match and remember how it went against you; the others change: on or off.\r\n"
+    "regulars = %s\r\n"
+    "\r\n"
+    "; Some bots carry a crew tag: on or off.\r\n"
+    "crews = %s\r\n";
+const char* const kSkillWords[kSkillChoices] = {"fugitive", "hardboiled", "deadonarrival", "hardcore", "oldschool", "newyorkminute", "mixed"};
+// The words of earlier versions of this file.
+const struct {
+    const char* word;
+    SkillChoice skill;
+} kOldSkillWords[] = {{"novice", SkillChoice::Fugitive}, {"normal", SkillChoice::DeadOnArrival}, {"expert", SkillChoice::OldSchool}};
+const char* const kTemperWords[] = {"calm", "normal", "hot"};
+const char* const kToneWords[] = {"clean", "salty"};
+const char* const kFocusWords[] = {"low", "normal", "high"};
+const char* OnOff(bool on) { return on ? "on" : "off"; }
+
+wchar_t g_path[MAX_PATH] = L"";
+Settings g_now;
+FILETIME g_written{};
+DWORD g_lastLook = 0;
+bool g_looked = false;
+
+bool Write(const Settings& settings, DWORD how) {
+    HANDLE file = CreateFileW(g_path, GENERIC_WRITE, 0, nullptr, how, FILE_ATTRIBUTE_NORMAL, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;
+    char text[4096];
+    const int length = snprintf(text, sizeof text, kFileText, settings.bots, kSkillWords[(int)settings.skill], OnOff(settings.chat),
+                                kTemperWords[(int)settings.temper], OnOff(settings.grenades), kToneWords[(int)settings.tone], OnOff(settings.teamwork),
+                                OnOff(settings.tricks), kFocusWords[(int)settings.focus], OnOff(settings.rogue), OnOff(settings.regulars),
+                                OnOff(settings.crews));
+    DWORD put = 0;
+    WriteFile(file, text, (DWORD)length, &put, nullptr);
+    CloseHandle(file);
+    return true;
+}
+
+// The value of "name = value" in the text, lower case and without the spaces, hyphens and underscores inside it
+// ("Hard-Boiled" reads as "hardboiled"), or false.
+bool Value(const char* text, const char* name, char* out, size_t size) {
+    const size_t nameLen = strlen(name);
+    for (const char* line = text; line && *line; line = strchr(line, '\n')) {
+        while (*line == '\n' || *line == '\r' || *line == ' ' || *line == '\t') ++line;
+        if (_strnicmp(line, name, nameLen) != 0) continue;
+        const char* p = line + nameLen;
+        while (*p == ' ' || *p == '\t') ++p;
+        if (*p != '=') continue;
+        ++p;
+        while (*p == ' ' || *p == '\t') ++p;
+        size_t n = 0;
+        for (; n + 1 < size; ++p) {
+            if (*p == ' ' || *p == '\t' || *p == '-' || *p == '_') continue;
+            if (!((*p >= 'a' && *p <= 'z') || (*p >= 'A' && *p <= 'Z') || (*p >= '0' && *p <= '9'))) break;
+            out[n++] = (char)(*p >= 'A' && *p <= 'Z' ? *p - 'A' + 'a' : *p);
+        }
+        out[n] = 0;
+        return n > 0;
+    }
+    return false;
+}
+
+void Read() {
+    HANDLE file = CreateFileW(g_path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (file == INVALID_HANDLE_VALUE) {
+        g_now = Settings{};
+        if (Write(g_now, CREATE_NEW)) Log("settings: wrote a fresh MP3Kex.ini");
+        return;
+    }
+    char text[8192] = {};
+    DWORD got = 0;
+    ReadFile(file, text, sizeof text - 1, &got, nullptr);
+    CloseHandle(file);
+
+    Settings read;
+    char value[24];
+    if (Value(text, "bots", value, sizeof value)) {
+        int bots = atoi(value);
+        read.bots = bots < 0 ? 0 : bots > kMostBots ? kMostBots : bots;
+    }
+    if (Value(text, "skill", value, sizeof value)) {
+        for (int i = 0; i < kSkillChoices; ++i) {
+            if (!strcmp(value, kSkillWords[i])) read.skill = (SkillChoice)i;
+        }
+        for (const auto& old : kOldSkillWords) {
+            if (!strcmp(value, old.word)) read.skill = old.skill;
+        }
+    }
+    if (Value(text, "chat", value, sizeof value)) read.chat = strcmp(value, "off") != 0;
+    if (Value(text, "temper", value, sizeof value)) {
+        for (int i = 0; i < 3; ++i) {
+            if (!strcmp(value, kTemperWords[i])) read.temper = (TemperChoice)i;
+        }
+    }
+    if (Value(text, "grenades", value, sizeof value)) read.grenades = strcmp(value, "off") != 0;
+    if (Value(text, "tone", value, sizeof value)) read.tone = strcmp(value, "clean") ? ToneChoice::Salty : ToneChoice::Clean;
+    if (Value(text, "teamwork", value, sizeof value)) read.teamwork = strcmp(value, "off") != 0;
+    if (Value(text, "tricks", value, sizeof value)) read.tricks = strcmp(value, "off") != 0;
+    if (Value(text, "focus", value, sizeof value)) {
+        for (int i = 0; i < 3; ++i) {
+            if (!strcmp(value, kFocusWords[i])) read.focus = (FocusChoice)i;
+        }
+    }
+    if (Value(text, "rogue", value, sizeof value)) read.rogue = strcmp(value, "off") != 0;
+    if (Value(text, "regulars", value, sizeof value)) read.regulars = strcmp(value, "off") != 0;
+    if (Value(text, "crews", value, sizeof value)) read.crews = strcmp(value, "off") != 0;
+    if (!g_looked || !(read == g_now)) {
+        Log("settings: MP3Kex.ini asks for %d bot(s), skill %s, chat %s (%s), temper %s, grenades %s, teamwork %s, tricks %s, focus %s, rogue %s, "
+            "regulars %s, crews %s",
+            read.bots, kSkillWords[(int)read.skill], OnOff(read.chat), kToneWords[(int)read.tone], kTemperWords[(int)read.temper], OnOff(read.grenades),
+            OnOff(read.teamwork), OnOff(read.tricks), kFocusWords[(int)read.focus], OnOff(read.rogue), OnOff(read.regulars), OnOff(read.crews));
+    }
+    g_now = read;
+}
+}  // namespace
+
+void SettingsInit(void* module) {
+    DWORD len = GetModuleFileNameW((HMODULE)module, g_path, MAX_PATH);
+    while (len > 0 && g_path[len - 1] != L'\\') --len;
+    swprintf(g_path + len, MAX_PATH - len, L"MP3Kex.ini");
+    g_looked = false;
+}
+
+const Settings& SettingsNow() {
+    const DWORD now = GetTickCount();
+    if (!g_path[0] || (g_looked && now - g_lastLook < kLookEveryMs)) return g_now;
+    g_lastLook = now;
+    WIN32_FILE_ATTRIBUTE_DATA data{};
+    const bool there = GetFileAttributesExW(g_path, GetFileExInfoStandard, &data) != 0;
+    if (!g_looked || !there || CompareFileTime(&data.ftLastWriteTime, &g_written) != 0) {
+        g_written = data.ftLastWriteTime;
+        Read();
+        g_looked = true;
+    }
+    return g_now;
+}
+
+void SettingsSave(const Settings& settings) {
+    if (!g_path[0] || !Write(settings, CREATE_ALWAYS)) return;
+    g_looked = false;  // read back at the next look, which also writes the log line
+}
+
+}  // namespace kex

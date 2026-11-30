@@ -1,0 +1,16 @@
+#!/bin/bash
+# Builds MP3Kex.asi (32-bit Windows plugin) and its logic library MP3KexLogic.dll with the MinGW cross compiler: apt install g++-mingw-w64-i686-posix
+# CXX and STRIP can be overridden, for example to make a 64-bit build for a test under Wine.
+set -euo pipefail
+cd "$(dirname "$0")"
+OUT="${1:-build}"
+CXX="${CXX:-i686-w64-mingw32-g++}"
+STRIP="${STRIP:-i686-w64-mingw32-strip}"
+mkdir -p "$OUT"
+FLAGS="-std=c++20 -O2 -Wall -Wextra -Werror -shared -static"
+"$CXX" $FLAGS -o "$OUT/MP3Kex.asi" main.cpp log.cpp exeinfo.cpp netwatch.cpp pattern.cpp gamecode.cpp session.cpp lobby.cpp solo.cpp \
+  quiet.cpp rotate.cpp natives.cpp scripttick.cpp logichost.cpp crashlog.cpp lab.cpp ghost.cpp frameshot.cpp framegrab.cpp profileguard.cpp \
+  -lbcrypt -lshell32 -liphlpapi -lws2_32 -lole32 -ldxguid -ldwmapi -Wl,--kill-at
+"$CXX" $FLAGS -o "$OUT/MP3KexLogic.dll" logicmain.cpp body.cpp board.cpp bridge.cpp looks.cpp gangwars.cpp command.cpp squad.cpp settings.cpp walkmap.cpp peek.cpp uitick.cpp menu.cpp unlock.cpp chat.cpp banter.cpp profileguard.cpp gamedata.cpp pattern.cpp -lgdi32 -lshell32 -Wl,--kill-at
+"$STRIP" "$OUT/MP3Kex.asi" "$OUT/MP3KexLogic.dll"
+ls -la "$OUT/MP3Kex.asi" "$OUT/MP3KexLogic.dll"

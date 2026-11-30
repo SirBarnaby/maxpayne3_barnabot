@@ -1,0 +1,1103 @@
+#include "bridge.h"
+
+#include <windows.h>
+
+#include <atomic>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+
+#include "command.h"
+#include "gamecode.h"
+#include "gamedata.h"
+#include "lab.h"
+#include "log.h"
+#include "paths.h"
+#include "natives.h"
+#include "scripttick.h"
+
+namespace kex {
+
+namespace {
+
+const uint32_t kSevPlayerIsValidSlot = 0x0D6E3E53, kSevPlayerSlotToIndex = 0x18E183E8, kGetPlayerName = 0x406B4B20,
+               kSevResurrectPlayer = 0xC0AC4551, kSevMapPlayerPed = 0x2E6A11AD, kSevCreatePed = 0xF9F0D9BB,
+               kSevOnAnyPedJoinedNetgame = 0x04C3C6D6, kSevInduceEvent = 0xF7669E49, kSevInduceEventArgs = 0xF69FEF47,
+               kDoesPedExist = 0xF7C8D072, kIsPedDead = 0xF990EBB2, kDeletePedCorpse = 0x85F66883,
+               kGetPedHealth = 0x0ECC91AC, kGetPedCoords = 0x9E3ED6AF,
+               kHudScoreboardKillDeath = 0x61D1AF52, kHudScoreboardShow = 0xF068DFC8, kUiSet = 0xA2A179B2;
+// The "KILLED BY" panel of the dead screen: the killer's name as a network player's name tag, and the plain text
+// piece next to it that the game's spectator script uses when a mode gives the name as text.
+const uint32_t kDeadNameTag = 0xC3378C96, kDeadNameText = 0xFCFCBC6C;  // "DeadVendetta.Name.gnPlayer", "DeadVendetta.Name"
+// UI_SET(property, 2, kind, piece, kind, value): the properties and value kinds used here.
+const uint32_t kUiVisible = 0, kUiPlayerNumber = 21, kUiInt = 513, kUiBool = 257;
+
+const uint32_t kSlots = 16;
+const int kScoresGlobal = 6004;  // the mode script's score per player (in the script the game runs)
+// The mode scripts' player table: 16 rows of 55 script words (measured in the running game: the scripts on disk
+// say 52, the game runs a newer one). Offsets of the fields used here, in bytes.
+const int kRowBytes = 55 * 4;
+// (The running script has a three-word position after the spawn point field, so the event fields sit 12 bytes
+// later than in the scripts on disk.)
+const int kActive = 0, kAlive = 8, kJoinState = 32, kRespawnState = 36, kStreamState = 44, kPed = 72, kName = 76, kTeam = 124, kDeaths = 136, kKills = 140,
+          kAssists = 148,
+          kSpawnPoint = 160, kSpawnPlace = 164, kDiedEvent = 188, kRespawnEvent = 192, kStreamEvent = 204;
+const int kNameBytes = 32;
+// A bot only counts while its match's mode script is running its event loop. Longer silence than this: the match is
+// gone, and a new match must not start with yesterday's bots in its slots.
+const unsigned long kStaleMs = 60000;  // (a mode script can wait 13 to 24 s inside one event: Payne Killer's change of specials)
+const unsigned long kStaleInLobbyMs = 3000;
+const unsigned long kNoteStaleMs = 10000;  // the note for the next load of this library (BridgeKeepNote)
+const unsigned long kRespawnAfterMs = 5000, kRespawnRetryMs = 12000;
+const int kRespawnTries = 3;
+const unsigned long kLostBodyMs = 2000;  // alive for the script and no body for this long: the body is made again
+// A fighter's health runs from 200 (unhurt) down to 100; below that it is dying. A new body stands within a few
+// metres of the spawn spot it was made at.
+const int kHurtHealth = 100;
+const float kAtSpot = 6.0f;
+
+struct Bot {
+    bool in = false;
+    uint32_t model = 0;
+    uint32_t modelBefore = 0;  // the body it had before another was asked for (BridgeSetBody); 0 = none was
+    char name[kNameBytes] = {};
+    bool respawnAsked = false, streamAnswered = false, noTableLogged = false;
+    unsigned long askedAt = 0;  // on the caller's "dead for" clock
+    // The mode script has brought the bot back to life at this spot, and the new body is still to be made.
+    bool bodyOwed = false;
+    float spot[3] = {}, heading = 0;
+    int bodyTries = 0;
+    int tries = 0, lives = 0;
+};
+
+Bot g_bots[kSlots];                  // script thread only
+const uint8_t* g_table = nullptr;    // row 0 of the player table, script thread only
+const uint8_t* g_notTables[4] = {};  // name buffers already found not to be in a player table
+int g_notTableNext = 0;
+int g_answers = 0;                   // "valid slot" answers given for bots, for the log
+
+std::atomic<bool> g_on{false};
+std::atomic<NativeFn> g_gameValid{nullptr}, g_gameIndex{nullptr}, g_gameName{nullptr}, g_gameResurrect{nullptr},
+    g_gameMap{nullptr}, g_gameShowBoard{nullptr}, g_gameUiSet{nullptr};
+uint32_t g_lastNumberAsked = kSlots;  // the slot of the last "player number of this slot" question; script thread only
+uint32_t g_deadKiller = kSlots;       // the slot whose player number the dead screen's name tag was given
+
+// Two functions of the game, taken from the code of its own command SEV_INDUCE_EVENT_ARGS: the one that turns a
+// script's pointer argument into a real address, and the one that raises an event with arguments.
+#if defined(_WIN32) && !defined(_WIN64)
+using ResolveFn = uint8_t*(__fastcall*)(uint32_t* argumentSlot, uint32_t unused, void* thread);
+using RaiseFn = void(__cdecl*)(uint32_t eventId, const uint32_t* args, uint32_t count);
+#else
+using ResolveFn = uint8_t* (*)(uint32_t*, uint32_t, void*);
+using RaiseFn = void (*)(uint32_t, const uint32_t*, uint32_t);
+#endif
+ResolveFn g_resolve = nullptr;
+RaiseFn g_raise = nullptr;
+
+const uint8_t* CallTarget(const uint8_t* call) {
+    int32_t rel = 0;
+    memcpy(&rel, call + 1, sizeof rel);
+    return call + 5 + rel;
+}
+
+bool FindGameFunctions() {
+    static bool unexpected = false;
+    if (g_raise) return true;
+    if (unexpected) return false;
+    auto handler = (const uint8_t*)NativeHandler(kSevInduceEventArgs);
+    if (!handler || !IsGameMemory(handler, 42)) return false;
+    PatternResult match = FindPattern(
+        handler, handler + 42,
+        "56 8B 74 24 08 8B 46 0C 57 8B 38 8D 48 04 8B 06 50 E8 ? ? ? ? 8B 4E 0C 8B 51 08 52 50 57 E8 ? ? ? ? 83 C4 0C 5F 5E C3");
+    if (match.first != handler) {
+        unexpected = true;
+        Log("bridge: the game's event command does not look as expected; the bridge stays off");
+        return false;
+    }
+    const uint8_t* resolve = CallTarget(handler + 17);
+    const uint8_t* raise = CallTarget(handler + 31);
+    if (!IsGameMemory(resolve, 16) || !IsGameMemory(raise, 16)) return false;
+    g_resolve = (ResolveFn)resolve;
+    g_raise = (RaiseFn)raise;
+    return true;
+}
+
+uint32_t Word(const uint8_t* at) {
+    uint32_t v = 0;
+    memcpy(&v, at, sizeof v);
+    return v;
+}
+
+uint32_t SlotHandle(uint32_t slot) { return 0x80000000u | (slot + 1); }
+
+// The script word before row 0 is the row count, and a row's "fighter" field holds the handle of its slot once the
+// script has set the row up (zero before that). At least one row must be set up.
+bool LooksLikeTable(const uint8_t* row0) {
+    if (!IsReadableMemory(row0 - 4, 4 + kSlots * kRowBytes)) return false;
+    if (Word(row0 - 4) != kSlots) return false;
+    int setUp = 0;
+    for (uint32_t i = 0; i < kSlots; ++i) {
+        uint32_t ped = Word(row0 + i * kRowBytes + kPed);
+        if (ped == SlotHandle(i)) ++setUp;
+        else if (ped != 0) return false;
+    }
+    return setUp > 0;
+}
+
+// Lab aid: where the table is, kept in the game process's environment, so a freshly loaded build of this library
+// knows it in the middle of a match (the script only asks for a name, which is how the table is found, at a join).
+const char kTableNote[] = "KEX_PLAYER_TABLE";
+
+void NoteTable() {
+    char text[20];
+    snprintf(text, sizeof text, "%p", (const void*)g_table);
+    _putenv_s(kTableNote, text);
+}
+
+void RecallTable() {
+    static bool tried = false;
+    if (g_table || tried) return;
+    tried = true;
+    const char* text = getenv(kTableNote);
+    if (!text) return;
+    auto row0 = (const uint8_t*)(uintptr_t)strtoull(text, nullptr, 16);
+    if (!row0 || !LooksLikeTable(row0)) return;
+    g_table = row0;
+    Log("bridge: the player table is where the last build of this library found it");
+}
+
+// Lab aid, like the table note: which slots hold bots, so a freshly loaded build of this library carries on with the
+// bots of a running match instead of bringing them in a second time. The note says when it was written and is only
+// believed while it is fresh (it is not erased: this library is stopped, and forgets its bots, right before the next
+// build is loaded).
+const char kBotsNote[] = "KEX_BOTS";
+
+const uint8_t* Row(uint32_t slot) {
+    RecallTable();
+    if (!g_table || slot >= kSlots || !LooksLikeTable(g_table)) return nullptr;
+    return g_table + slot * kRowBytes;
+}
+
+// The slot whose name field `buffer` is, or -1. Learns where the table is on the way. `tagged` is the script's own
+// form of the pointer, for the log.
+int SlotOfNameBuffer(const uint8_t* buffer, uint32_t tagged) {
+    if (g_table) {
+        ptrdiff_t off = buffer - g_table - kName;
+        if (off >= 0 && off < (ptrdiff_t)(kSlots * kRowBytes) && off % kRowBytes == 0) return (int)(off / kRowBytes);
+    }
+    for (const uint8_t* seen : g_notTables) {
+        if (seen == buffer) return -1;
+    }
+    for (uint32_t slot = 0; slot < kSlots; ++slot) {
+        const uint8_t* row0 = buffer - kName - slot * kRowBytes;
+        if (!LooksLikeTable(row0)) continue;
+        if (row0 != g_table) {
+            Log("bridge: found the mode script's player table (it asked for the name of slot %u, script pointer 0x%08X)",
+                (unsigned)slot, (unsigned)tagged);
+        }
+        g_table = row0;
+        NoteTable();
+        return (int)slot;
+    }
+    g_notTables[g_notTableNext] = buffer;
+    g_notTableNext = (g_notTableNext + 1) % 4;
+    static int logged = 0;
+    if (logged < 8 && IsReadableMemory(buffer - kName - 4, kName + 4)) {
+        ++logged;
+        const uint8_t* next = buffer - kName + kRowBytes;
+        bool more = IsReadableMemory(next, 2 * kRowBytes);
+        Log("bridge: a name was asked into %p (script pointer 0x%08X), not a player table row: words before it %X %X %X ... %X; "
+            "the next two rows would hold %X and %X",
+            buffer, (unsigned)tagged, (unsigned)Word(buffer - kName - 4), (unsigned)Word(buffer - kName),
+            (unsigned)Word(buffer - kName + 4), (unsigned)Word(buffer - 4), more ? (unsigned)Word(next + kPed) : 0xBAD,
+            more ? (unsigned)Word(next + kRowBytes + kPed) : 0xBAD);
+    }
+    return -1;
+}
+
+// The mode's rule for "may this player come in now": a script function kept in a global. Run and Stun and Last Man
+// Standing let nobody in once the match is set up, and a bot arrives a few seconds after the host, so it would watch
+// the whole match. When a bot still waits after the game has started, the game's own rule (in once the game has
+// started) stands in for the mode's; the mode's rule is put back when no bot waits any more.
+const int kJoinRuleGlobal = 2618;
+const uint32_t kOwnJoinRule = 0x75FF, kScriptCodeMost = 0x100000;
+uint32_t g_modeJoinRule = 0;  // the mode's rule while the game's own stands in, 0 = it does not
+const int kGameStartedGlobal = 196;  // (what the game's own rule answers with)
+const unsigned long kRefusedMs = 2000;
+unsigned long g_refusedSince = 0;  // since when a bot has waited although the game has started, 0 = none does
+
+void KeepJoinRule() {
+    auto rule = (uint8_t*)BridgeGlobal(kJoinRuleGlobal);
+    const uint8_t* started = BridgeGlobal(kGameStartedGlobal);
+    if (!rule || !IsWritableMemory(rule, 4) || !started || !IsReadableMemory(started, 4)) return;
+    bool waiting = false;
+    for (uint32_t slot = 1; slot < kSlots; ++slot) {
+        const uint8_t* row = g_bots[slot].in ? Row(slot) : nullptr;
+        waiting = waiting || (row && Word(row + kActive) && Word(row + kJoinState) != 0);
+    }
+    // The mode's own rule goes first: it may do more than answer (Run and Stun's puts the one who waits among the
+    // runners and then says no; Time Attack's sets their clock and says yes). Only a bot that still waits a while
+    // after the game has started was refused.
+    const unsigned long tick = GetTickCount();
+    if (!waiting || !Word(started)) g_refusedSince = 0;
+    else if (!g_refusedSince) g_refusedSince = tick;
+    const bool refused = g_refusedSince && tick - g_refusedSince >= kRefusedMs;
+    const uint32_t now = Word(rule);
+    if (refused && !g_modeJoinRule && now && now != kOwnJoinRule && now < kScriptCodeMost) {
+        g_modeJoinRule = now;
+        WriteMemory(rule, kOwnJoinRule);
+        Log("bridge: this mode lets nobody in after its start (rule 0x%X); the game's own rule stands in until the bots are in", (unsigned)now);
+    } else if (!waiting && g_modeJoinRule) {
+        if (now == kOwnJoinRule) WriteMemory(rule, g_modeJoinRule);
+        Log("bridge: the bots are in; the mode's own rule for joining is back (0x%X)", (unsigned)g_modeJoinRule);
+        g_modeJoinRule = 0;
+    }
+}
+
+// True from the moment the game is told to take the player out of the match until the bots are forgotten: no body
+// is made or ordered about any more.
+bool g_leaving = false;
+bool g_quitAsked = false;  // the bodies were taken out for the pause menu's "quit?" question (BridgeWatchSession)
+
+void ForgetBots(const char* why) {
+    g_leaving = g_quitAsked = false;
+    g_modeJoinRule = 0;
+    g_refusedSince = 0;
+    bool any = false;
+    for (Bot& bot : g_bots) {
+        any = any || bot.in;
+        bot = Bot{};
+    }
+    if (any) Log("bridge: all bots forgotten (%s)", why);
+    g_table = nullptr;
+    g_answers = 0;
+}
+
+// True when `slot` holds a bot of a match that is still running.
+bool IsBot(uint32_t slot) {
+    if (slot >= kSlots || !g_bots[slot].in) return false;
+    const unsigned long quiet = ScriptTickQuietMs();
+    if (quiet > kStaleMs || (quiet > kStaleInLobbyMs && GameLobbyState() > 0)) {
+        ForgetBots("the mode script has stopped");
+        return false;
+    }
+    return true;
+}
+
+// The game writes a command's result where its first argument was, so every handler here reads its arguments
+// before it passes the call on.
+void KEX_NATIVE_CALL ValidSlotHandler(NativeCall* call) {
+    uint32_t slot = call->argCount >= 1 ? call->args[0] : kSlots;
+    NativeFn game = g_gameValid.load();
+    if (game) game(call);
+    if (call->results[0] || !IsBot(slot)) return;
+    call->results[0] = 1;
+    if (++g_answers <= 3) Log("bridge: told the mode script that slot %u is in use (answer %d)", (unsigned)slot, g_answers);
+}
+
+void KEX_NATIVE_CALL SlotToIndexHandler(NativeCall* call) {
+    uint32_t slot = call->argCount >= 1 ? call->args[0] : kSlots;
+    g_lastNumberAsked = slot;
+    NativeFn game = g_gameIndex.load();
+    if (game) game(call);
+    static uint32_t logged = 0;  // one bit per slot
+    if (slot < kSlots && !(logged & (1u << slot)) && (slot == 0 || g_bots[slot].in)) {
+        logged |= 1u << slot;
+        Log("bridge: the game's player number for slot %u is %d", (unsigned)slot, (int)call->results[0]);
+    }
+}
+
+// The dead screen. The game's spectator script asks for the killer's player number, gives it to the name tag and
+// shows the tag. A bot is no network player, so its tag would stay empty: the tag is kept hidden then, and the plain
+// text piece beside it shows the bot's name (it is a piece that shows text as written).
+void KEX_NATIVE_CALL UiSetHandler(NativeCall* call) {
+    NativeFn game = g_gameUiSet.load();
+    if (call->argCount < 6 || call->args[3] != kDeadNameTag || call->args[1] != 2) {
+        if (game) game(call);
+        return;
+    }
+    const uint32_t property = call->args[0];
+    if (property == kUiPlayerNumber) g_deadKiller = g_lastNumberAsked;
+    const bool byBot = property == kUiVisible && call->args[5] == 1 && IsBot(g_deadKiller) && !LabOption("nokillername");
+    if (byBot) call->args[5] = 0;
+    if (game) game(call);
+    if (!byBot || !game) return;
+    uint8_t* text = FindPiece(kDeadNameText);
+    if (!text || !PieceIsKind(text, kKindText)) return;
+    PieceSetText(text, g_bots[g_deadKiller].name);
+    uint32_t show[6] = {kUiVisible, 2, kUiInt, kDeadNameText, kUiBool, 1};
+    NativeCall shown{call->thread, show, 6, show};
+    game(&shown);
+    static int said = 0;
+    if (said++ < 3) Log("bridge: the dead screen names the bot '%s' as the killer", g_bots[g_deadKiller].name);
+}
+
+void KEX_NATIVE_CALL NameHandler(NativeCall* call) {
+    uint32_t size = call->argCount >= 3 ? call->args[0] : 0, tagged = call->argCount >= 3 ? call->args[1] : 0;
+    const uint8_t* buffer = size && g_resolve ? g_resolve(&call->args[1], 0, call->thread) : nullptr;
+    NativeFn game = g_gameName.load();
+    if (game) game(call);
+    if (!buffer) return;
+    int slot = SlotOfNameBuffer(buffer, tagged);
+    if (slot < 0 || !IsBot((uint32_t)slot)) return;
+    uint32_t room = size < (uint32_t)kNameBytes ? size : (uint32_t)kNameBytes;
+    if (room == 0 || !IsWritableMemory(buffer, room)) return;
+    auto out = (char*)buffer;
+    strncpy(out, g_bots[slot].name, room - 1);
+    out[room - 1] = 0;
+    Log("bridge: gave slot %d the name '%s'", slot, g_bots[slot].name);
+}
+
+float SlotFloat(uint32_t bits) {
+    float v;
+    memcpy(&v, &bits, sizeof v);
+    return v;
+}
+
+// A body is owed and the old one is still alive after this many tries (about two seconds): it is ended.
+const int kOldBodyTries = 8;
+const int kFullHealth = 200;
+const uint32_t kSetPedHealth = 0x0A325D05, kIsPedInjured = 0x2530A087, kReviveInjuredPed = 0x14D3E6E3, kSetPedCoordsNoOffset = 0x293C3D75;
+
+// True when the slot's body is the new one the mode script asked for: alive, unhurt and at the spawn spot. (The old
+// body can read as "exists and is not dead" for a moment while the game removes it.)
+bool HasNewBody(void* thread, uint32_t handle, const Bot& bot) {
+    if (!Call(thread, kDoesPedExist, handle).Bool() || Call(thread, kIsPedDead, handle).Bool()) return false;
+    if (Call(thread, kGetPedHealth, handle).Int() <= kHurtHealth) return false;
+    CommandResult at = Call(thread, kGetPedCoords, handle);
+    const float dx = at.Float(0) - bot.spot[0], dy = at.Float(1) - bot.spot[1], dz = at.Float(2) - bot.spot[2];
+    return dx * dx + dy * dy + dz * dz < kAtSpot * kAtSpot;
+}
+
+// A dead body the game has not turned into a corpse is not removed by DELETE_PED_CORPSE: that command removes corpses
+// and bodies that carry a corpse number (seen: a bot stayed down for the rest of the match while another kept
+// shooting at its body). After this many tries (about a second) the body is given its own event id as that number
+// (one field of the body), and the game's command then removes it its own way.
+const int kStuckBodyTries = 4;
+const uint32_t kPedOfHandle = 0x1A27F0;  // the game's "fighter with this event id", checked by its bytes before use
+const char kPedOfHandleBytes[] = "8B 44 24 04 85 C0 79 4A 55 56 8B 35 ?? ?? ?? ?? 57 8B 7E 08 25 FF FF FF 7F 33 ED 33";
+const int kPedEventId = 0x394, kPedCorpseNumber = 0x12AC;
+const int kOtherBodyTries = 24;  // tries (about 6 s) before a body that was asked for (BridgeSetBody) is given up
+
+// The game's object of the body with this handle, or null: the game's own lookup, and the object must carry the
+// handle's event id.
+uint8_t* PedOfHandle(uint32_t handle) {
+    typedef uint8_t*(__cdecl * PedOfHandleFn)(uint32_t);
+    const uint8_t* find = CheckedCode(kPedOfHandle, kPedOfHandleBytes);
+    uint8_t* ped = find ? ((PedOfHandleFn)find)(handle) : nullptr;
+    uint32_t id = 0;
+    return ped && IsWritableMemory(ped + kPedCorpseNumber, 4) && ReadMemory(ped + kPedEventId, &id) && id == (handle & 0x7FFFFFFFu) ? ped : nullptr;
+}
+
+// Lab: true while a file of this name lies beside the library (a switch that can be set during a run).
+bool LabFile(const wchar_t* name) {
+    wchar_t path[MAX_PATH];
+    LogicFile(name, path);
+    return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+}
+
+void MarkStuckBody(uint32_t slot, uint32_t handle) {
+    if (LabFile(L"MP3Kex.nomark")) return;  // (lab: to see what a match is like without this step)
+    uint8_t* ped = PedOfHandle(handle);
+    uint32_t number = 0;
+    const bool known = ped && ReadMemory(ped + kPedCorpseNumber, &number);
+    if (known && !number) WriteMemory(ped + kPedCorpseNumber, handle & 0x7FFFFFFFu);
+    Log("bridge: slot %u's dead body is still there: %s", (unsigned)slot,
+        !known ? "it could not be found the checked way, left alone" : number ? "it carries a corpse number already" : "marked as a corpse for the game to remove");
+}
+
+// Makes the body the mode script asked for. The game does not create a body under an event id that still has one,
+// so a corpse that is still lying there is removed first; that can take a moment, hence the tries.
+void MakeOwedBody(void* thread, uint32_t slot) {
+    if (g_leaving) return;
+    Bot& bot = g_bots[slot];
+    const uint32_t handle = SlotHandle(slot);
+    ++bot.bodyTries;
+    if (!HasNewBody(thread, handle, bot)) {
+        const bool exists = Call(thread, kDoesPedExist, handle).Bool();
+        if (exists && Call(thread, kIsPedDead, handle).Bool()) {
+            // (Lab option "stuckbody": on the second try already, to see the step work.)
+            if (bot.bodyTries % (LabOption("stuckbody") ? 2 : kStuckBodyTries) == 0) MarkStuckBody(slot, handle);
+            Call(thread, kDeletePedCorpse, handle);
+        } else if (exists && bot.bodyTries >= kOldBodyTries) {
+            // The old body is still alive: shot down but not dead. (The game's "last man standing" lets a fighter lie
+            // wounded for most of a minute, and get up again when it shoots its attacker.) The mode script has
+            // counted the death and chosen where the bot comes back, so the old body ends here. Should it not die,
+            // it is healed and moved to that spot, and is the new body.
+            if (bot.bodyTries == kOldBodyTries) {
+                Log("bridge: slot %u's old body is still alive (health %d, wounded %d); ending it", (unsigned)slot,
+                    Call(thread, kGetPedHealth, handle).Int(), (int)Call(thread, kIsPedInjured, handle).Bool());
+            }
+            if (bot.bodyTries < 3 * kOldBodyTries) {
+                Call(thread, kSetPedHealth, handle, 0, 0);
+            } else {
+                Call(thread, kReviveInjuredPed, handle);
+                Call(thread, kSetPedHealth, handle, kFullHealth, 0);
+                Call(thread, kSetPedCoordsNoOffset, handle, bot.spot[0], bot.spot[1], bot.spot[2] + 1.0f);
+                if (bot.bodyTries == 3 * kOldBodyTries) Log("bridge: slot %u's old body did not die; it was healed and moved to the spawn spot", (unsigned)slot);
+            }
+        }
+        if (!Call(thread, kDoesPedExist, handle).Bool()) {
+            if (bot.modelBefore && bot.bodyTries >= kOtherBodyTries) {
+                Log("bridge: the game did not make slot %u's other body 0x%08X; back to 0x%08X", (unsigned)slot, (unsigned)bot.model, (unsigned)bot.modelBefore);
+                bot.model = bot.modelBefore;
+                bot.modelBefore = 0;
+            }
+            Call(thread, kSevCreatePed, handle, bot.model, bot.spot[0], bot.spot[1], bot.spot[2], bot.heading, false, false);
+        }
+    }
+    const bool made = HasNewBody(thread, handle, bot);
+    if (made) bot.bodyOwed = false, bot.modelBefore = 0;
+    if (made || bot.bodyTries == 1 || bot.bodyTries % 20 == 0) {
+        Log("bridge: slot %u's new body at (%.1f, %.1f, %.1f): %s (try %d)", (unsigned)slot, bot.spot[0], bot.spot[1], bot.spot[2],
+            made ? "created" : "not yet", bot.bodyTries);
+    }
+}
+
+void KEX_NATIVE_CALL ResurrectHandler(NativeCall* call) {
+    uint32_t handle = call->argCount >= 5 ? call->args[0] : 0;
+    uint32_t slot = (handle & 0x7FFFFFFFu) - 1;
+    if (!(handle & 0x80000000u) || !IsBot(slot)) {
+        NativeFn game = g_gameResurrect.load();
+        if (game) game(call);
+        return;
+    }
+    // For a player on another computer the game only moves the body here and that computer brings it back to life.
+    // A bot has no other computer, so its body is made again at the spot the mode script chose.
+    Bot& bot = g_bots[slot];
+    float x = SlotFloat(call->args[1]), y = SlotFloat(call->args[2]), z = SlotFloat(call->args[3]), heading = SlotFloat(call->args[4]);
+    ++bot.lives;
+    bot.respawnAsked = bot.streamAnswered = false;
+    bot.tries = 0;
+    bot.bodyOwed = true;
+    bot.bodyTries = 0;
+    bot.spot[0] = x, bot.spot[1] = y, bot.spot[2] = z, bot.heading = heading;
+    Log("bridge: the mode script brings slot %u back at (%.1f, %.1f, %.1f), facing %.0f (life %d)", (unsigned)slot, x, y, z, heading,
+        bot.lives);
+    MakeOwedBody(call->thread, slot);
+}
+
+void KEX_NATIVE_CALL MapPedHandler(NativeCall* call) {
+    uint32_t slot = call->argCount >= 2 ? call->args[0] : kSlots, handle = call->argCount >= 2 ? call->args[1] : 0;
+    NativeFn game = g_gameMap.load();
+    if (game) game(call);
+    static int logged = 0;
+    if (slot < kSlots && logged < 8) {
+        ++logged;
+        Log("bridge: the mode script asked the game for the body of slot %u (handle 0x%X): %s", (unsigned)slot, (unsigned)handle,
+            call->results[0] ? "found" : "none");
+    }
+}
+
+// Lab aid (option "board"): where the game's scoreboard keeps its rows, read from the code of the game's own
+// "set a row's kills and deaths" command. Read-only.
+void LogBoard() {
+    auto handler = (const uint8_t*)NativeHandler(kHudScoreboardKillDeath);
+    if (!handler || !IsGameMemory(handler, 23) || handler[18] != 0xE8) {
+        Log("board: the scoreboard command does not look as expected");
+        return;
+    }
+    const uint8_t* setter = CallTarget(handler + 18);
+    if (!IsGameMemory(setter, 10) || setter[0] != 0xB9 || setter[5] != 0xE8) {
+        Log("board: the scoreboard setter does not look as expected");
+        return;
+    }
+    auto ref = (const uint8_t*)(uintptr_t)Word(setter + 1);
+    const uint8_t* image = handler - 0x4FF0B0;
+    if (!IsReadableMemory(ref, 16)) {
+        Log("board: reference %p cannot be read", ref);
+        return;
+    }
+    Log("board: reference at image+0x%X holds %08X %08X %08X %08X", (unsigned)(ref - image), (unsigned)Word(ref), (unsigned)Word(ref + 4),
+        (unsigned)Word(ref + 8), (unsigned)Word(ref + 12));
+    static bool once = false;
+    if (once) return;
+    once = true;
+    const uint8_t* found = nullptr;
+    auto holder = (const uint8_t*)(uintptr_t)Word(ref + 12);
+    if (!holder || !IsReadableMemory(holder, 0x400)) return;
+    Log("board: holder %p words %08X %08X %08X %08X %08X %08X %08X %08X", holder, (unsigned)Word(holder), (unsigned)Word(holder + 4),
+        (unsigned)Word(holder + 8), (unsigned)Word(holder + 12), (unsigned)Word(holder + 16), (unsigned)Word(holder + 20),
+        (unsigned)Word(holder + 24), (unsigned)Word(holder + 28));
+    // The scoreboard is somewhere under the holder: look two levels deep for an object with the scoreboard's method table.
+    for (int a = 0; a < 0x400 && !found; a += 4) {
+        auto first = (const uint8_t*)(uintptr_t)Word(holder + a);
+        if (!first || ((uintptr_t)first & 3) || !IsReadableMemory(first, 0x6B0)) continue;
+        if ((const uint8_t*)(uintptr_t)Word(first) - image == 0xE293FC) {
+            found = first;
+            Log("board: scoreboard at [holder+0x%X]", a);
+            break;
+        }
+        for (int b = 0; b < 0x200; b += 4) {
+            auto second = (const uint8_t*)(uintptr_t)Word(first + b);
+            if (!second || ((uintptr_t)second & 3) || !IsReadableMemory(second, 0x6B0)) continue;
+            if ((const uint8_t*)(uintptr_t)Word(second) - image == 0xE293FC) {
+                found = second;
+                Log("board: scoreboard at [[holder+0x%X]+0x%X]", a, b);
+                break;
+            }
+        }
+    }
+    if (!found) {
+        Log("board: no scoreboard object found under the holder");
+        return;
+    }
+    const uint8_t* object = found;
+    Log("board: scoreboard object %p: shown %u, dirty %u, kind %d, side %u", object, (unsigned)object[0xF4], (unsigned)object[0x1C1],
+        (int)Word(object + 0x1C4), (unsigned)Word(object + 0x6A8));
+    for (uint32_t index = 0; index < kSlots; ++index) {
+        const uint8_t* row = object + 0x3E8 + index * 0x28;
+        if (!row[0] && !Word(row + 4) && !Word(row + 0x14)) continue;
+        Log("board: row %u: flags %02X place %d words %X %X %X %X %X %X %X %X %X", (unsigned)index, (unsigned)row[0], (int)(int8_t)row[1],
+            (unsigned)Word(row + 4), (unsigned)Word(row + 8), (unsigned)Word(row + 12), (unsigned)Word(row + 16), (unsigned)Word(row + 20),
+            (unsigned)Word(row + 24), (unsigned)Word(row + 28), (unsigned)Word(row + 32), (unsigned)Word(row + 36));
+    }
+}
+
+// Lab aid (option "showboard"): the mode script shows the scoreboard only while its key is held; this keeps it shown.
+void KEX_NATIVE_CALL ShowBoardHandler(NativeCall* call) {
+    if (call->argCount >= 1 && LabOption("showboard")) call->args[0] = 1;
+    NativeFn game = g_gameShowBoard.load();
+    if (game) game(call);
+}
+
+// Lab aid (option "clock2" to "clock8"): the mode script's clock runs that many times faster and its timed events
+// (round ends, fuses, waits) come that many times sooner, so that a whole match can be tested in a few minutes.
+// The game itself runs at its own pace.
+const uint32_t kGetNetworkTimer = 0xF733052C;
+const uint32_t kSevOnTimer = 0x02FFAB17;   // SEV_ON_TIMER(ms): an event that fires after that time
+std::atomic<NativeFn> g_gameTimer{nullptr};
+std::atomic<NativeFn> g_gameOnTimer{nullptr};
+std::atomic<int> g_clockFor{0};  // lab: the factor for now (BridgeClockFor), 0 = the one of the launch option or file
+uint32_t ClockFactor() {
+    static int factor = -1;
+    const int forNow = g_clockFor.load();
+    if (forNow >= 1) return (uint32_t)forNow;
+    if (factor < 0) {
+        factor = 1;
+        for (int n = 8; n >= 2 && factor == 1; --n) {
+            char word[12];
+            snprintf(word, sizeof word, "clock%d", n);
+            if (LabOption(word)) factor = n;
+        }
+        // (A file MP3Kex.clock with one digit beside the library overrules the launch option at the next library load.)
+        wchar_t path[MAX_PATH];
+        LogicFile(L"MP3Kex.clock", path);
+        if (FILE* file = _wfopen(path, L"rb")) {
+            const int digit = fgetc(file) - '0';
+            fclose(file);
+            if (digit >= 1 && digit <= 8) factor = digit;
+        }
+        if (factor > 1) Log("bridge: lab: the mode script's clock and timed events run %d times faster", factor);
+    }
+    return (uint32_t)factor;
+}
+void KEX_NATIVE_CALL TimerHandler(NativeCall* call) {
+    static uint32_t since = 0, base = 0, shown = 0, last = 1;
+    static bool used = false;
+    NativeFn game = g_gameTimer.load();
+    if (game) game(call);
+    const uint32_t factor = ClockFactor();
+    if (factor > 1) used = true;
+    if (!used) return;
+    const uint32_t real = call->results[0];
+    if (!since) since = base = shown = real, last = factor;
+    // (Never back: a session's clock that starts again, or a factor that changes, goes on from what was last shown.)
+    if (real < since || factor != last) base = shown, since = real, last = factor;
+    shown = base + (real - since) * factor;
+    call->results[0] = shown;
+}
+void KEX_NATIVE_CALL OnTimerHandler(NativeCall* call) {
+    const uint32_t factor = ClockFactor();
+    if (factor > 1 && call->argCount >= 1 && (int32_t)call->args[0] > 0) {
+        const uint32_t sooner = call->args[0] / factor;
+        call->args[0] = sooner ? sooner : 1;
+    }
+    NativeFn game = g_gameOnTimer.load();
+    if (game) game(call);
+}
+
+// Lab diagnostic: the ragdoll part of every slot's body, as the game will take it apart when the match is cleared.
+// (Layout from the game's own code that clears a body: body +0x17C0 = its ragdoll piece, that +0x64 = the piece's
+// cache entry, that +0xE8 = the piece simulated now, its word +8 = number in the physics level; the level's table at
+// +0x50 has 32 bytes a number, +0x1C the piece, that +4 its shape record, that +0xC the shape.) Only reads.
+const uint32_t kLevelUse = 0x902D84;  // code that holds the physics level's address
+const char kLevelUseBytes[] = "6A 00 8D 4E 20 E8 ?? ?? ?? ?? 8B 0D ?? ?? ?? ?? 85 C9 74 12 8B 86 E8 00 00 00 0F B7";
+// The game's pool of bodies (from its own lookup, kPedOfHandle): +0 the bodies, +4 one byte each (0x80: free), +8 how
+// many, +0xC bytes a body.
+int LogRagdolls(const char* when, bool all) {
+    const uint8_t* use = CheckedCode(kLevelUse, kLevelUseBytes);
+    const uint8_t* find = CheckedCode(kPedOfHandle, kPedOfHandleBytes);
+    const uint8_t *level = nullptr, *pool = nullptr;
+    uint32_t holder = 0, table = 0, bodies = 0, marks = 0, each = 0;  // (addresses in the code are the ones the game uses)
+    int32_t size = 0;
+    if (!use || !ReadMemory(use + 12, &holder) || !ReadMemory((const uint8_t*)(uintptr_t)holder, &level) || !level || !ReadMemory(level + 0x50, &table)) return -1;
+    if (!find || !ReadMemory(find + 12, &holder) || !ReadMemory((const uint8_t*)(uintptr_t)holder, &pool) || !pool) return -1;
+    if (!ReadMemory(pool, &bodies) || !ReadMemory(pool + 4, &marks) || !ReadMemory(pool + 8, &size) || !ReadMemory(pool + 12, &each) || size <= 0 || size > 4096) return -1;
+    int odd = 0, used = 0, simulated = 0;
+    for (int i = 0; i < size; ++i) {
+        uint8_t mark = 0x80;
+        const uint8_t* ped = (const uint8_t*)(uintptr_t)(bodies + (uint32_t)i * each);
+        if (!ReadMemory((const uint8_t*)(uintptr_t)marks + i, &mark) || (mark & 0x80)) continue;
+        uint32_t piece = 0, entry = 0, live = 0, shown = 0, shapes = 0, shape = 0, corpse = 0, id = 0, flags = 0;
+        uint16_t own = 0xFFFF, number = 0xFFFF;
+        if (!ReadMemory(ped + 0x17C0, &piece)) continue;
+        ++used;
+        ReadMemory(ped + kPedCorpseNumber, &corpse), ReadMemory(ped + kPedEventId, &id), ReadMemory(ped + 0x24, &flags);
+        if (piece) ReadMemory((const uint8_t*)(uintptr_t)piece + 8, &own), ReadMemory((const uint8_t*)(uintptr_t)piece + 0x64, &entry);
+        if (entry) ReadMemory((const uint8_t*)(uintptr_t)entry + 0xE8, &live);
+        if (live) ReadMemory((const uint8_t*)(uintptr_t)live + 8, &number);
+        const bool placed = live && number != 0xFFFF && ReadMemory((const uint8_t*)(uintptr_t)table + number * 32u + 0x1C, &shown);
+        shown &= ~0xFu;
+        if (placed) ++simulated;
+        if (placed && shown) ReadMemory((const uint8_t*)(uintptr_t)shown + 4, &shapes);
+        if (shapes) ReadMemory((const uint8_t*)(uintptr_t)shapes + 0xC, &shape);
+        const bool bad = placed && (!shown || !shapes || !shape);
+        if (bad) ++odd;
+        if (bad || all) {
+            Log("bridge: ragdoll check (%s): body %d at %p event id %X flags %08X corpse number %X piece %08X (%X) cache entry %08X simulated %08X (%X); the level has %08X there, shapes %08X, shape %08X%s",
+                when, i, (const void*)ped, (unsigned)id, (unsigned)flags, (unsigned)corpse, (unsigned)piece, (unsigned)own, (unsigned)entry, (unsigned)live, (unsigned)number,
+                (unsigned)shown, (unsigned)shapes, (unsigned)shape, bad ? "  <-- BAD" : placed && shown != live ? "  (another piece)" : "");
+        }
+    }
+    static int lastUsed = -1;
+    if (all || odd || used != lastUsed) Log("bridge: ragdoll check (%s): %d of %d places in the game's pool of bodies are in use, %d with a ragdoll cache entry in the physics level, %d bad", when, used, (int)size, simulated, odd);
+    lastUsed = used;
+    return odd;
+}
+
+// When the player leaves a match that is still running, the game clears the whole match at once. A bot's body is not
+// a player's body to the game, so it is still standing in the world when the game has already let go of what the
+// body is made of, and taking it apart then crashed the game (seen with 15 bots, minutes into a match). So the bots'
+// bodies are taken out first, the way a dead one is before its bot comes back (MarkStuckBody): out of the physics
+// world and off the game's list, left for the game to delete.
+void ClearBotBodies(void* thread) {
+    if (LabFile(L"MP3Kex.noclear")) return;  // (lab: to see the old behaviour)
+    g_leaving = true;
+    int cleared = 0;
+    for (uint32_t slot = 1; slot < kSlots; ++slot) {
+        if (!g_bots[slot].in) continue;
+        const uint32_t handle = SlotHandle(slot);
+        uint8_t* ped = PedOfHandle(handle);
+        uint32_t number = 0;
+        if (!ped || !Call(thread, kDoesPedExist, handle).Bool() || !ReadMemory(ped + kPedCorpseNumber, &number)) continue;
+        if (!number) WriteMemory(ped + kPedCorpseNumber, handle & 0x7FFFFFFFu);
+        Call(thread, kDeletePedCorpse, handle);
+        ++cleared;
+    }
+    Log("bridge: the player leaves the match: %d bot body(ies) taken out of the world first", cleared);
+}
+
+// The mode script sends the player out of a match by itself in a few cases (its "Idle_Checker" does so for a player
+// who touched nothing for some minutes). The log says so, with the script's reason, before the game does it.
+const uint32_t kReturnToTitlescreen = 0xB52B5F2D, kReturnToMpLobby = 0x782A6A92;
+std::atomic<NativeFn> g_gameToTitle{nullptr};
+std::atomic<NativeFn> g_gameToLobby{nullptr};
+void LogLeave(NativeCall* call, const char* where) {
+    char reason[24] = "?";
+    const char* text = call->argCount >= 1 ? (const char*)(uintptr_t)call->args[0] : nullptr;
+    if (text && IsReadableMemory(text, sizeof reason)) {
+        size_t n = 0;
+        for (; n + 1 < sizeof reason && text[n] >= 0x20 && text[n] < 0x7F; ++n) reason[n] = text[n];
+        if (n) reason[n] = 0;
+    }
+    Log("bridge: the mode script sends the player back to the %s (reason '%s')", where, reason);
+    if (LabFile(L"MP3Kex.ragcheck")) LogRagdolls("before the match is cleared", true);
+    ClearBotBodies(call->thread);
+}
+void KEX_NATIVE_CALL ToTitleHandler(NativeCall* call) {
+    LogLeave(call, "title screen");
+    NativeFn game = g_gameToTitle.load();
+    if (game) game(call);
+}
+void KEX_NATIVE_CALL ToLobbyHandler(NativeCall* call) {
+    LogLeave(call, "multiplayer lobby");
+    NativeFn game = g_gameToLobby.load();
+    if (game) game(call);
+}
+
+struct Swap {
+    uint32_t hash;
+    NativeFn ours;
+    std::atomic<NativeFn>* game;
+    const char* what;
+};
+Swap g_swaps[] = {
+    {kSevPlayerIsValidSlot, ValidSlotHandler, &g_gameValid, "slot in use"},
+    {kSevPlayerSlotToIndex, SlotToIndexHandler, &g_gameIndex, "slot to player number"},
+    {kGetPlayerName, NameHandler, &g_gameName, "player name"},
+    {kSevResurrectPlayer, ResurrectHandler, &g_gameResurrect, "bring back to life"},
+    {kSevMapPlayerPed, MapPedHandler, &g_gameMap, "body of a slot"},
+    {kHudScoreboardShow, ShowBoardHandler, &g_gameShowBoard, "show the scoreboard"},
+    {kUiSet, UiSetHandler, &g_gameUiSet, "menu property"},
+    {kGetNetworkTimer, TimerHandler, &g_gameTimer, "the script's clock"},
+    {kSevOnTimer, OnTimerHandler, &g_gameOnTimer, "the script's timed events"},
+    {kReturnToTitlescreen, ToTitleHandler, &g_gameToTitle, "back to the title screen"},
+    {kReturnToMpLobby, ToLobbyHandler, &g_gameToLobby, "back to the multiplayer lobby"},
+};
+
+}  // namespace
+
+void BridgeHandlers(bool on) {
+    if (on == g_on.load()) return;
+    if (on && !FindGameFunctions()) return;
+    int done = 0;
+    for (Swap& swap : g_swaps) {
+        NativeFn inTable = NativeHandler(swap.hash);
+        if (on) {
+            if (!inTable || inTable == swap.ours) continue;
+            swap.game->store(inTable);
+            if (NativeSetHandler(swap.hash, swap.ours)) ++done;
+        } else if (inTable == swap.ours && NativeSetHandler(swap.hash, swap.game->load())) {
+            ++done;
+        }
+    }
+    g_on.store(on);
+    Log("bridge: %s (%d of %d command handlers %s)", on ? "on" : "off", done, (int)(sizeof g_swaps / sizeof g_swaps[0]),
+        on ? "swapped in" : "put back");
+}
+
+// The game counts how long the player has touched nothing, and its mode script sends an idle player out of the
+// match. In a hidden lab game the real keyboard and mouse are ignored, so the player there always counts as idle:
+// a file MP3Kex.noidle beside the library (lab only) starts that count again every few seconds. The count is logged
+// once a minute either way.
+void BridgeWatchIdle(void* thread) {
+    const uint32_t kGetGameIdleTimer = 0x069FBFDC, kResetGameIdleTimer = 0xB8B2853A;
+    const unsigned long now = GetTickCount();
+    static unsigned long loggedAt = 0;
+    const int idleMs = Call(thread, kGetGameIdleTimer).Int();
+    if (LabFile(L"MP3Kex.ragcheck")) LogRagdolls("status", false);
+    const bool keep = LabFile(L"MP3Kex.noidle");
+    if (keep) Call(thread, kResetGameIdleTimer);
+    if (now - loggedAt >= 60000) {
+        loggedAt = now;
+        Log("bridge: the game has counted %d s without a key or mouse use by the player%s", idleMs / 1000,
+            keep ? "; lab: the count is started again (MP3Kex.noidle)" : "");
+    }
+}
+
+bool BridgeLeaving() { return g_leaving; }
+
+void BridgeClockFor(int factor) {
+    if (g_clockFor.exchange(factor) != factor) Log("bridge: lab: the mode script's clock runs %s", factor >= 1 ? factor == 1 ? "at its own pace for now" : "at another pace for now" : "as set at the start again");
+}
+
+bool LabFileThere(const wchar_t* name) { return LabFile(name); }
+
+// Leaving through the pause menu does not pass the mode script's own leave commands: the menu's own code takes the
+// player out, the mode script stops in that same moment, and no script runs again before the game clears the match
+// (seen 2026-11-29: no WAIT of any script between the session's 9 and 0). The last moment a script still runs is while
+// the pause menu shows its "quit?" question, which the game holds for half a second at least before it takes the
+// answer. So the bots' bodies are taken out when the question comes up. Should the player say no, the bots get
+// bodies again a few seconds later (the bridge's step for a bot that is alive without a body).
+//
+// The session's own number is watched as well (7 in a match; 8, 9, 10 within a second while the player is taken out;
+// a match that ends by itself goes 8 and then 5), for any way out that still lets a script run.
+void BridgeWatchSession(void* thread) {
+    const uint32_t kSessionAt = 0x1A1296C;  // exe offset of the pointer to the session
+    // (The question is the game's warning screen, "MS_WarningScreen". The piece exists as long as the pause menu is
+    // open; its "shown" property is 1 only with the QUIT box up: 0 in the pause menu, seen 2026-11-29. The story
+    // pause menu's question is the one IS_QUIT_CONFIRMING knows. Any other warning over a running match is taken
+    // the same way.)
+    const uint32_t kIsQuitConfirming = 0xDBA589AE, kUiDoesFrameExistHash = 0x32852FD0, kUiGet = 0x09608938, kWarningScreen = 0x9034E21F;
+    const int32_t kSessionInMatch = 7, kSessionLeaving = 9, kSessionLeft = 10;
+    const unsigned long kStaysAfterMs = 3000;
+    static int32_t seen = -1;
+    static unsigned long calmSince = 0;
+    const uint8_t* session = nullptr;
+    int32_t state = -1;
+    if (!ReadMemory((const uint8_t*)GetModuleHandleW(nullptr) + kSessionAt, &session) || !session || !ReadMemory(session, &state)) return;
+    bool any = false;
+    for (uint32_t slot = 1; slot < kSlots && !any; ++slot) any = g_bots[slot].in;
+    if (!any) {
+        seen = state;
+        return;
+    }
+    const bool asked = state == kSessionInMatch &&
+                       ((Call(thread, kUiDoesFrameExistHash, kWarningScreen).Bool() && Call(thread, kUiGet, kUiVisible, 1, kUiInt, kWarningScreen).Bool()) ||
+                        Call(thread, kIsQuitConfirming).Bool());
+    if (asked && !g_leaving) {
+        Log("bridge: the game asks the player whether to quit the match (its warning screen is up)");
+        g_quitAsked = true;
+        calmSince = 0;
+        ClearBotBodies(thread);
+    } else if (g_quitAsked && g_leaving) {
+        const unsigned long now = GetTickCount();
+        if (asked || state != kSessionInMatch) {
+            calmSince = 0;
+        } else if (!calmSince) {
+            calmSince = now ? now : 1;
+        } else if (now - calmSince >= kStaysAfterMs) {
+            g_quitAsked = g_leaving = false;
+            Log("bridge: the player stays in the match; the bots get their bodies back");
+        }
+    }
+    if (state == seen) return;
+    seen = state;
+    if ((state != kSessionLeaving && state != kSessionLeft) || g_leaving) return;
+    Log("bridge: the session says %d: the player is leaving the match", (int)state);
+    if (LabFile(L"MP3Kex.ragcheck")) LogRagdolls("the session is leaving", true);
+    ClearBotBodies(thread);
+}
+
+bool BridgeRaise(uint32_t eventId, const uint32_t* args, uint32_t count) {
+    if (!g_on.load() || !eventId || count > 8 || !FindGameFunctions()) return false;
+    g_raise(eventId, args, count);
+    return true;
+}
+
+void BridgeSetBody(uint32_t slot, uint32_t model) {
+    if (!IsBot(slot) || !model || model == g_bots[slot].model) return;
+    g_bots[slot].modelBefore = g_bots[slot].model;
+    g_bots[slot].model = model;
+}
+
+uint8_t* BridgeBody(uint32_t slot) {
+    return IsBot(slot) ? PedOfHandle(SlotHandle(slot)) : nullptr;
+}
+
+uint32_t BridgeJoin(void* thread, uint32_t slot, uint32_t model, float x, float y, float z, float heading, const char* name) {
+    if (!g_on.load() || !g_raise || slot == 0 || slot >= kSlots) {
+        Log("bridge: cannot bring a bot in (bridge %s, slot %u)", g_on.load() ? "on" : "off", (unsigned)slot);
+        return 0;
+    }
+    const uint8_t* row = Row(slot);
+    if (!row) Log("bridge: the player table has not been found yet; joining anyway");
+    else if (Word(row + kActive)) Log("bridge: slot %u is already active in the mode script", (unsigned)slot);
+
+    const uint32_t handle = SlotHandle(slot);
+    Call(thread, kSevCreatePed, handle, model, x, y, z, heading, false, false);
+    if (!Call(thread, kDoesPedExist, handle).Bool()) {
+        Log("bridge: the game did not create the bot's body");
+        return 0;
+    }
+    Bot& bot = g_bots[slot];
+    bot = Bot{};
+    bot.in = true;
+    bot.model = model;
+    bot.lives = 1;
+    strncpy(bot.name, name, sizeof bot.name - 1);
+
+    CommandResult joined = Call(thread, kSevOnAnyPedJoinedNetgame);
+    uint32_t eventId = joined.ok ? joined.slot[0] : 0;
+    if (!eventId) {
+        Log("bridge: the game gave no 'player joined' event; the bot stays a plain fighter");
+        return handle;
+    }
+    const uint32_t args[1] = {slot};
+    g_raise(eventId, args, 1);
+    Log("bridge: bot '%s' body created (handle 0x%X) and 'player joined' raised for slot %u (event 0x%X)", bot.name,
+        (unsigned)handle, (unsigned)slot, (unsigned)eventId);
+    return handle;
+}
+
+void BridgeRespawnStep(void* thread, uint32_t slot, unsigned long deadForMs) {
+    if (!IsBot(slot) || !g_raise) return;
+    Bot& bot = g_bots[slot];
+    if (bot.bodyOwed) {
+        MakeOwedBody(thread, slot);
+        return;
+    }
+    const uint8_t* row = Row(slot);
+    if (!row) {
+        if (!bot.noTableLogged) Log("bridge: slot %u cannot respawn: the mode script's player table has not been found", (unsigned)slot);
+        bot.noTableLogged = true;
+        return;
+    }
+    if (deadForMs >= kLostBodyMs && Word(row + kAlive) && !Word(row + kRespawnState) && !Call(thread, kDoesPedExist, SlotHandle(slot)).Bool()) {
+        // The mode script holds the bot for alive, but it has no body (seen once: a body made right after its corpse
+        // was removed went away again). The script would never bring it back, so the body is made again at the
+        // spot the script chose last, which it keeps in the row behind the spawn point.
+        float spot[3] = {};
+        memcpy(spot, row + kSpawnPlace, sizeof spot);
+        if (spot[0] || spot[1] || spot[2]) memcpy(bot.spot, spot, sizeof spot);
+        if (!bot.spot[0] && !bot.spot[1] && !bot.spot[2]) return;
+        Log("bridge: the mode script holds slot %u for alive, but it has no body; making it again at (%.1f, %.1f, %.1f)", (unsigned)slot,
+            bot.spot[0], bot.spot[1], bot.spot[2]);
+        bot.respawnAsked = bot.streamAnswered = false;
+        bot.tries = 0;
+        bot.bodyOwed = true;
+        bot.bodyTries = 0;
+        MakeOwedBody(thread, slot);
+        return;
+    }
+    if (bot.respawnAsked && !bot.streamAnswered && Word(row + kStreamState) == 1) {
+        // The script has chosen a spawn point and waits for the player's computer to say the place is loaded.
+        uint32_t eventId = Word(row + kStreamEvent);
+        Log("bridge: slot %u has a spawn point; answering 'loaded' (event 0x%X)", (unsigned)slot, (unsigned)eventId);
+        if (eventId) Call(thread, kSevInduceEvent, eventId);
+        bot.streamAnswered = true;
+        return;
+    }
+    bool retry = bot.respawnAsked && deadForMs - bot.askedAt >= kRespawnRetryMs;
+    if (retry) {
+        Log("bridge: slot %u is still dead %lu s after its respawn was asked", (unsigned)slot, (deadForMs - bot.askedAt) / 1000);
+        BridgeLogRows();
+        bot.respawnAsked = bot.streamAnswered = false;
+    }
+    if (bot.respawnAsked || deadForMs < kRespawnAfterMs || bot.tries >= kRespawnTries) return;
+    uint32_t eventId = Word(row + kRespawnEvent);
+    ++bot.tries;
+    bot.respawnAsked = true;
+    bot.askedAt = deadForMs;
+    if (!eventId) {
+        Log("bridge: slot %u has no respawn event in the player table (try %d)", (unsigned)slot, bot.tries);
+        return;
+    }
+    // What a player's computer sends when the player asks to respawn: no spawn point of its own, no heading, and
+    // "no request number", so the host's script picks the spawn point by its rules.
+    const uint32_t args[3] = {0, 0, 0xFFFFFFFFu};
+    g_raise(eventId, args, 3);
+    Log("bridge: asked the mode script to respawn slot %u (event 0x%X, try %d)", (unsigned)slot, (unsigned)eventId, bot.tries);
+}
+
+void BridgeMatchOver() { ForgetBots("the match is over"); }
+
+void BridgeWhileScriptWaits(void* thread, unsigned long quietMs) {
+    KeepJoinRule();
+    static bool logged = false, answered[kSlots] = {};
+    const unsigned long kWaitsMs = 1500;
+    if (quietMs < kWaitsMs || GameLobbyState() != 0) {
+        logged = false;
+        for (bool& one : answered) one = false;
+        return;
+    }
+    bool any = false;
+    for (uint32_t slot = 1; slot < kSlots; ++slot) any = any || g_bots[slot].in;
+    if (!any || !g_table || !LooksLikeTable(g_table)) return;
+    if (!logged) {
+        logged = true;
+        Log("bridge: the mode script waits inside an event (quiet for %lu ms); the rows now:", quietMs);
+        BridgeLogRows();
+    }
+    for (uint32_t slot = 1; slot < kSlots; ++slot) {
+        if (!g_bots[slot].in || answered[slot]) continue;
+        const uint8_t* row = g_table + slot * kRowBytes;
+        if (Word(row + kStreamState) != 1) continue;
+        const uint32_t eventId = Word(row + kStreamEvent);
+        answered[slot] = true;
+        Log("bridge: slot %u is asked whether its place is loaded while the script waits; answering (event 0x%X)", (unsigned)slot, (unsigned)eventId);
+        if (eventId) Call(thread, kSevInduceEvent, eventId);
+    }
+}
+
+
+void BridgeKeepNote(unsigned long now) {
+    char text[16 + kSlots * (kNameBytes + 16)];
+    int at = snprintf(text, sizeof text, "%lu", now);
+    for (uint32_t slot = 1; slot < kSlots; ++slot) {
+        const Bot& bot = g_bots[slot];
+        if (bot.in) at += snprintf(text + at, sizeof text - at, "|%u,%08X,%s", (unsigned)slot, (unsigned)bot.model, bot.name);
+    }
+    _putenv_s(kBotsNote, text);
+}
+
+int BridgeRecallBots(unsigned long now) {
+    const char* text = getenv(kBotsNote);
+    if (!text || !*text) return 0;
+    char* at = nullptr;
+    const unsigned long written = strtoul(text, &at, 10);
+    if (now - written > kNoteStaleMs) return 0;
+    int count = 0;
+    while (*at == '|') {
+        const uint32_t slot = strtoul(at + 1, &at, 10);
+        if (*at != ',') break;
+        const uint32_t model = strtoul(at + 1, &at, 16);
+        if (*at != ',') break;
+        const char* name = at + 1;
+        const size_t length = strcspn(name, "|");
+        if (slot == 0 || slot >= kSlots || length == 0 || length >= (size_t)kNameBytes) break;
+        Bot& bot = g_bots[slot];
+        bot = Bot{};
+        bot.in = true;
+        bot.model = model;
+        bot.lives = 1;
+        memcpy(bot.name, name, length);
+        ++count;
+        at = (char*)name + length;
+    }
+    if (count) Log("bridge: carrying on with %d bot(s) that the last build of this library brought in", count);
+    return count;
+}
+
+const char* BridgeBotName(uint32_t slot) { return slot < kSlots && g_bots[slot].in ? g_bots[slot].name : nullptr; }
+
+bool BridgeSlot(uint32_t slot, SlotInfo* out) {
+    const uint8_t* row = Row(slot);
+    if (!row) return false;
+    out->active = Word(row + kActive) != 0;
+    out->bot = g_bots[slot].in;
+    out->bodyOwed = g_bots[slot].in && g_bots[slot].bodyOwed;
+    out->alive = Word(row + kAlive) != 0;
+    out->joinState = Word(row + kJoinState);
+    out->team = (int)Word(row + kTeam);
+    out->kills = (int)Word(row + kKills);
+    out->deaths = (int)Word(row + kDeaths);
+    return true;
+}
+
+uint32_t BridgeSlotHandle(uint32_t slot) { return SlotHandle(slot); }
+
+const uint8_t* BridgeGlobal(int number) {
+    // (The player table is a count word, then the rows.)
+    const uint8_t* row0 = Row(0);
+    if (!row0 || number < 0) return nullptr;
+    const uint8_t* at = row0 - 4 + (number - kPlayerTableGlobal) * 4;
+    return IsReadableMemory(at, 4) ? at : nullptr;
+}
+
+bool BridgeBotScore(uint32_t slot, BotScore* out) {
+    if (slot >= kSlots || !g_bots[slot].in) return false;
+    const uint8_t* row = Row(slot);
+    if (!row || !Word(row + kActive)) return false;
+    out->name = g_bots[slot].name;
+    out->kills = (int)Word(row + kKills);
+    out->deaths = (int)Word(row + kDeaths);
+    out->assists = (int)Word(row + kAssists);
+    // The mode script's score list: a count of 16, then one number per slot.
+    const uint8_t* scores = BridgeGlobal(kScoresGlobal);
+    out->points = scores && IsReadableMemory(scores, (2 + slot) * 4) && Word(scores) == kSlots ? (int)Word(scores + 4 + slot * 4) : 0;
+    out->alive = Word(row + kAlive) != 0;
+    out->team = (int)Word(row + kTeam);
+    return true;
+}
+
+void BridgeLogRows() {
+    if (LabOption("board")) LogBoard();
+    if (!g_table) return;
+    if (!LooksLikeTable(g_table)) {
+        Log("bridge: the player table is gone");
+        g_table = nullptr;
+        return;
+    }
+    for (uint32_t slot = 0; slot < kSlots; ++slot) {
+        const uint8_t* row = g_table + slot * kRowBytes;
+        if (!Word(row + kActive) && !g_bots[slot].in) continue;
+        // Only a bot's name is written down: a human's name is nobody's business here.
+        char name[kNameBytes] = "(human)";
+        if (g_bots[slot].in) {
+            memcpy(name, row + kName, sizeof name - 1);
+            name[sizeof name - 1] = 0;
+            for (char& c : name) {
+                if (c && (c < 32 || c > 126)) c = '?';
+            }
+        }
+        Log("bridge: slot %u: active %u alive %u join-state %u respawn-state %u stream-state %u team %d kills %d deaths %d spawn point 0x%X "
+            "events died 0x%X respawn 0x%X stream 0x%X name '%s'",
+            (unsigned)slot, (unsigned)Word(row + kActive), (unsigned)Word(row + kAlive), (unsigned)Word(row + kJoinState),
+            (unsigned)Word(row + kRespawnState),
+            (unsigned)Word(row + kStreamState), (int)Word(row + kTeam), (int)Word(row + kKills), (int)Word(row + kDeaths), (unsigned)Word(row + kSpawnPoint),
+            (unsigned)Word(row + kDiedEvent), (unsigned)Word(row + kRespawnEvent), (unsigned)Word(row + kStreamEvent), name);
+        if (!LabOption("dump")) continue;
+        // Every word of the row except the name (words 19 to 26), to work out the row's layout.
+        char line[700];
+        int used = 0;
+        for (int word = 0; word < kRowBytes / 4; ++word) {
+            if (word >= kName / 4 && word < (kName + kNameBytes) / 4) continue;
+            used += snprintf(line + used, sizeof line - used, " %d:%X", word, (unsigned)Word(row + word * 4));
+        }
+        Log("bridge: slot %u words:%s", (unsigned)slot, line);
+    }
+}
+
+}  // namespace kex

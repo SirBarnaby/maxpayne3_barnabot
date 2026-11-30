@@ -1,0 +1,633 @@
+#include "menu.h"
+
+#include <windows.h>
+
+#include <atomic>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+
+#include "banter.h"
+#include "bridge.h"
+#include "gamecode.h"
+#include "gamedata.h"
+#include "lab.h"
+#include "log.h"
+#include "natives.h"
+#include "peek.h"
+#include "scripttick.h"
+#include "settings.h"
+#include "squad.h"
+#include "unlock.h"
+
+namespace kex {
+
+namespace {
+
+const uint32_t kWait = 0x7715C03B;  // the script command WAIT
+const DWORD kWorkEveryMs = 100, kWorkEveryMsOnScreen = 15;
+const DWORD kMatchOverQuietMs = 3000, kMatchGoneQuietMs = 60000;
+// The MATCH SETTINGS screen: its table of rows. A row is four words: the list item, the combo, the option, a mark.
+const int kTableRows = 0x170, kRowBytes = 0x10, kMostRows = 24;
+const int kRowItem = 0, kRowCombo = 4, kRowOption = 8;
+// A list item: its name, and the text piece inside it that shows the row's title (named "<item>:Text").
+const int kPieceName = 4, kPieceNameRoom = 64, kItemText = 0xE0;
+const int kMostModes = 32;
+
+// The bot rows, in their order on the screen. In each game mode they are carried by the first nine of these hidden
+// options of the game that the mode has (Deathmatch: 6, 37, 19, 15, 5, 18, 22, 45, 46; Team Deathmatch: 37, 19, 12,
+// 15, ...; Gang Wars: 6, 37, 19, 12, 5, ...). The first four stand next to each other in the mode's list of options;
+// the fifth and sixth come after the game's own HEALTH row, the last three after its NAME TAGS row.
+// DEBUG_BLIPS, MP_BOT, JIP_ALLOWED, TEAMCHAT, TIMEOFDAY, BT_FRIENDLY_TRANSMIT, SHOOT_DODGE_MODE, FALLING_DAMAGE, SOCIALCLUB, XP_BONUSMULTIPLIER
+const int kCarriers[] = {6, 37, 19, 12, 15, 5, 18, 22, 45, 46};
+struct Row {
+    const char* title;
+    int choices;
+    // A choice's text: a key of the game's text table, or (`raw`) text shown as written; null: the number itself.
+    const char* (*text)(int choice, bool* raw);
+};
+const char* BotCountText(int choice, bool*) { return choice == 0 ? "MO_NONE" : nullptr; }
+// (The order of SkillChoice in settings.h: rising, then mixed.)
+const char* SkillText(int choice, bool* raw) {
+    static const char* const kWords[kSkillChoices] = {"Fugitive", "Hard-Boiled", "Dead on Arrival", "Hardcore", "Old School", "New York Minute", "Mixed"};
+    *raw = true;
+    return kWords[choice];
+}
+// (Written out, not the game's "Off"/"On" keys: the row's own choices must be told from those of the game's option.)
+const char* OffOnText(int choice, bool* raw) {
+    *raw = true;
+    return choice ? "On" : "Off";
+}
+const char* TemperText(int choice, bool* raw) {
+    static const char* const kWords[] = {"Calm", "Normal", "Hot-headed"};
+    *raw = true;
+    return kWords[choice];
+}
+const char* ToneText(int choice, bool* raw) {
+    *raw = true;
+    return choice ? "Salty" : "Clean";
+}
+const char* FocusText(int choice, bool* raw) {
+    static const char* const kWords[] = {"Low", "Normal", "High"};
+    *raw = true;
+    return kWords[choice];
+}
+// (Every title begins with the word BOT: the owner's rule of 2026-11-30.)
+const Row kRows[] = {
+    {"BOT COUNT", 16, BotCountText},
+    {"BOT DIFFICULTY", kSkillChoices, SkillText},
+    {"BOT CHAT", 2, OffOnText},
+    {"BOT TEMPER", 3, TemperText},
+    {"BOT GRENADES", 2, OffOnText},
+    {"BOT CHAT TONE", 2, ToneText},
+    {"BOT TEAMWORK", 2, OffOnText},
+    {"BOT PRO TRICKS", 2, OffOnText},
+    {"BOT ACTION FOCUS", 3, FocusText},
+};
+const int kRowCount = 9, kRowsNeeded = 4;  // (a game mode with carriers for fewer rows still gets the first ones)
+
+std::atomic<NativeFn> g_gameWait{nullptr};
+bool g_on = false;       // plugin thread
+std::mutex g_lock;       // the work on the script thread against the switching off on the plugin thread
+DWORD g_lastWork = 0, g_workEveryMs = kWorkEveryMs;
+
+uint8_t* g_shown[kMostModes * kRowCount] = {};  // options whose "debug only" mark is off now
+int g_shownRow[kMostModes * kRowCount] = {};    // and the row each carries
+int g_shownCount = 0;
+uint8_t* g_table = nullptr;       // the table of rows last worked on
+bool g_rowOurs[kMostRows] = {};   // which of its rows were given a title and choices here
+int g_seen[kRowCount] = {-1, -1, -1, -1, -1, -1, -1, -1, -1};  // the choice each row showed last
+// The game's own values of the carrying options in the match that is set up, as they were before the rows were touched.
+const uint8_t* g_keptMatch = nullptr;
+int32_t g_keptMode = -1, g_kept[kRowCount] = {};
+bool g_said = false, g_saidOdd = false;
+
+int Wanted(int row) {
+    const Settings& settings = SettingsNow();
+    switch (row) {
+        case 0: return settings.bots;
+        case 1: return (int)settings.skill;
+        case 2: return (int)settings.chat;
+        case 3: return (int)settings.temper;
+        case 4: return (int)settings.grenades;
+        case 5: return (int)settings.tone;
+        case 6: return (int)settings.teamwork;
+        case 7: return (int)settings.tricks;
+        default: return (int)settings.focus;
+    }
+}
+
+void Chosen(int row, int choice) {
+    Settings settings = SettingsNow();
+    switch (row) {
+        case 0: settings.bots = choice; break;
+        case 1: settings.skill = (SkillChoice)choice; break;
+        case 2: settings.chat = choice != 0; break;
+        case 3: settings.temper = (TemperChoice)choice; break;
+        case 4: settings.grenades = choice != 0; break;
+        case 5: settings.tone = (ToneChoice)choice; break;
+        case 6: settings.teamwork = choice != 0; break;
+        case 7: settings.tricks = choice != 0; break;
+        default: settings.focus = (FocusChoice)choice; break;
+    }
+    SettingsSave(settings);
+    Log("menu: %s set to choice %d in MATCH SETTINGS", kRows[row].title, choice);
+}
+
+void Odd(const char* what) {
+    if (g_saidOdd) return;
+    g_saidOdd = true;
+    Log("menu: %s; the bot rows are left alone", what);
+}
+
+int RowOfOption(const uint8_t* option) {
+    for (int i = 0; i < g_shownCount; ++i) {
+        if (g_shown[i] == option) return g_shownRow[i];
+    }
+    return -1;
+}
+
+// The options that carry the rows in this game mode, in the mode's own order, and the place of each in the mode's
+// list (which is also the place of its value in a match). Returns how many (kRowsNeeded to kRowCount), or 0 for a
+// mode without bots.
+int Carriers(uint32_t manager, int mode, uint8_t** options, int* places) {
+    int count = 0;
+    for (int id : kCarriers) {
+        int place = -1;
+        uint8_t* option = ModeOption(manager, mode, id, &place);
+        if (!option) continue;
+        int at = count < kRowCount ? count : kRowCount - 1;
+        if (count == kRowCount && place > places[at]) continue;  // (one too many: those that come first count)
+        if (count < kRowCount) ++count;
+        for (; at > 0 && places[at - 1] > place; --at) options[at] = options[at - 1], places[at] = places[at - 1];
+        options[at] = option;
+        places[at] = place;
+    }
+    return count >= kRowsNeeded ? count : 0;
+}
+
+// The "debug only" mark of the bot options, in every game mode: off in the host lobby of a LAN game, else on.
+void MarkOptions(uint32_t manager, bool show) {
+    if (!show) {
+        for (int i = 0; i < g_shownCount; ++i) {
+            uint8_t flags = 0;
+            uint8_t* option = g_shown[i];
+            if (ReadMemory(option + kOptionRenderFlags, &flags)) WriteMemory(option + kOptionRenderFlags, (uint8_t)(flags | kRenderDebugOnly));
+        }
+        if (g_shownCount) Log("menu: the bot options are marked debug only again (%d places)", g_shownCount);
+        g_shownCount = 0;
+        return;
+    }
+    uint16_t modes = 0;
+    if (!ReadMemory((const uint8_t*)(uintptr_t)manager + kManagerModeCount, &modes) || modes > kMostModes) return;
+    int found = 0;
+    uint8_t* now[kMostModes * kRowCount] = {};
+    int nowRow[kMostModes * kRowCount] = {};
+    for (int mode = 0; mode < modes; ++mode) {
+        uint8_t* options[kRowCount];
+        int places[kRowCount];
+        const int count = Carriers(manager, mode, options, places);
+        for (int row = 0; row < count; ++row) {
+            uint8_t flags = 0;
+            if (!ReadMemory(options[row] + kOptionRenderFlags, &flags)) continue;
+            if ((flags & kRenderDebugOnly) && !WriteMemory(options[row] + kOptionRenderFlags, (uint8_t)(flags & ~kRenderDebugOnly))) continue;
+            nowRow[found] = row;
+            now[found++] = options[row];
+        }
+    }
+    if (found != g_shownCount) Log("menu: the bot options are shown in MATCH SETTINGS (%d places in %d game modes)", found, (int)modes);
+    memcpy(g_shown, now, sizeof(uint8_t*) * found);
+    memcpy(g_shownRow, nowRow, sizeof(int) * found);
+    g_shownCount = found;
+}
+
+// The game works out how many players a list's match takes from the choices the match holds: every choice of an
+// option carries the fewest and the most players it allows. A pick in a bot row is a choice its carrying option does
+// not have, so the game read those two numbers from past the option's choices (seen in the owner's game: "needs 205
+// to 0 players", and with at most 0 players the lobby shows no LAUNCH GAME). Once the match's values are the game's
+// own again, its count is run again (the game's own function, checked byte by byte).
+const uint32_t kListRecount = 0x8741B0;
+const char kListRecountBytes[] = "83 EC 08 53 56 8B F1 8B 9E 88 00 00 00 69 DB 98 00 00 00 03 5E 2C 57 8B CB C7 46 38";
+const int kListMaxPlayers = 0x3C, kMostPlayers = 16;
+#if defined(_WIN32) && !defined(_WIN64)
+using ListRecountFn = void(__thiscall*)(uint8_t* self);
+#else
+using ListRecountFn = void (*)(uint8_t*);
+#endif
+
+void Recount(uint32_t list, bool valuesPutBack) {
+    uint8_t* at = (uint8_t*)(uintptr_t)list;
+    int32_t fewest = 0, most = 0;
+    if (!ReadMemory(at + kListMinPlayers, &fewest) || !ReadMemory(at + kListMaxPlayers, &most)) return;
+    const bool sound = fewest >= 1 && fewest <= kMostPlayers && most >= 1 && most <= kMostPlayers && fewest <= most;
+    if (sound && !valuesPutBack) return;
+    const uint8_t* recount = CheckedCode(kListRecount, kListRecountBytes);
+    if (!recount) return;
+    ((ListRecountFn)recount)(at);
+    int32_t fewestNow = 0, mostNow = 0;
+    ReadMemory(at + kListMinPlayers, &fewestNow);
+    ReadMemory(at + kListMaxPlayers, &mostNow);
+    if (!sound) Log("menu: the game had counted %d to %d players for this match from a bot row's pick; counted again: %d to %d", (int)fewest, (int)most, (int)fewestNow, (int)mostNow);
+}
+
+// The game's own values of the carrying options stay as they were in the match that is set up: what the rows show is the
+// plugin's, and a pick there must not reach the game (some of the options are ones the game's scripts read).
+void KeepValues(uint32_t manager, uint32_t list) {
+    uint8_t* match = ListCurrentMatch(list);
+    int32_t mode = 0, values = 0;
+    if (!match || !ReadMemory(match + kMatchMode, &mode) || !ReadMemory(match + kMatchValueCount, &values)) return;
+    const bool first = match != g_keptMatch || mode != g_keptMode;
+    bool putBack = false;
+    uint8_t* options[kRowCount];
+    int places[kRowCount];
+    const int count = Carriers(manager, mode, options, places);
+    for (int i = 0; i < kRowCount; ++i) {
+        int32_t value = 0;
+        uint16_t choices = 0;
+        if (first) g_kept[i] = -1;
+        if (i >= count || places[i] >= values) continue;
+        const uint8_t* option = options[i];
+        uint8_t* at = match + kMatchValues + places[i] * 4;
+        if (!ReadMemory(at, &value)) continue;
+        if (first) {
+            // (A value that is no choice of the game's own option: its default.)
+            int32_t usual = 0;
+            const bool sound = ReadMemory(option + kOptionChoiceCount, &choices) && value >= 0 && value < choices;
+            g_kept[i] = sound ? value : ReadMemory(option + kOptionDefault, &usual) ? usual : 0;
+        }
+        if (g_kept[i] >= 0 && value != g_kept[i] && WriteMemory(at, g_kept[i])) putBack = true;
+    }
+    g_keptMatch = match;
+    g_keptMode = mode;
+    Recount(list, putBack);
+}
+
+// The LAN lists are lists of fixed matches, and the game stores no MATCH SETTINGS pick in such a list. While the one
+// hosted match is set up the mark is taken off, so the game's own rows (map, variant, duration...) count; it is put
+// back when the lobby is left. A pick can ask for more players than one (the list's count, worked out by the game
+// from the picks): held at 1 as for the game modes.
+uint8_t* g_openedList = nullptr;
+
+void OpenList(uint32_t list, bool hostLobby) {
+    uint8_t* at = hostLobby ? (uint8_t*)(uintptr_t)list : nullptr;
+    if (g_openedList && g_openedList != at) {
+        uint8_t fixed = 1;
+        if (ReadMemory(g_openedList + kListFixed, &fixed) && fixed == 0) WriteMemory(g_openedList + kListFixed, uint8_t{1});
+        Log("menu: the hosted list is a list of fixed matches again");
+        g_openedList = nullptr;
+    }
+    if (!at) return;
+    uint8_t fixed = 0;
+    int32_t needed = 0;
+    if (!g_openedList && ReadMemory(at + kListFixed, &fixed) && fixed == 1 && WriteMemory(at + kListFixed, uint8_t{0})) {
+        g_openedList = at;
+        Log("menu: the hosted match takes the picks of MATCH SETTINGS (its list was marked as fixed)");
+    }
+    if (g_openedList && ReadMemory(at + kListMinPlayers, &needed) && needed > 1 && WriteMemory(at + kListMinPlayers, int32_t{1})) {
+        // (While MATCH SETTINGS is open the game works the count out again and again: said once per count.)
+        static int32_t said = 0;
+        if (needed != said) Log("menu: the picked settings ask for %d players; held at 1", (int)needed);
+        said = needed;
+    }
+}
+
+bool TextIs(const uint8_t* at, const char* text) {
+    const size_t size = strlen(text) + 1;
+    return at && IsReadableMemory(at, size) && memcmp(at, text, size) == 0;
+}
+
+// The title piece of a row: shown as written.
+void Title(uint8_t* piece, const uint8_t* option, const Row& row) {
+    if (!piece) {
+        Odd("a row's list item has no title text piece where it was researched");
+        return;
+    }
+    const char* key = (const char*)piece + kTextKey;
+    if (piece[kTextRaw] == 1 && TextIs(piece + kTextKey, row.title)) return;
+    // The game wrote the option's own title there; anything else means the piece is not laid out as researched.
+    uint32_t gameTitle = 0;
+    if (!TextIs(piece + kTextKey, row.title) && (!ReadMemory(option + kOptionTitle, &gameTitle) || !gameTitle ||
+                                                !IsReadableMemory((const void*)(uintptr_t)gameTitle, 2) ||
+                                                strncmp(key, (const char*)(uintptr_t)gameTitle, kTextKeyRoom) != 0)) {
+        Odd("a row's title piece does not hold the option's title");
+        return;
+    }
+    piece[kTextRaw] = 1;
+    PieceSetText(piece, row.title);
+}
+
+bool ItemTextIs(uint32_t items, int index, const char* text) {
+    uint32_t at = 0;
+    return ReadMemory((const uint8_t*)(uintptr_t)(items + index * kComboItemBytes + kComboItemText), &at) && TextIs((const uint8_t*)(uintptr_t)at, text);
+}
+
+const char* ChoiceText(const Row& row, int choice, char* number, size_t size, bool* raw) {
+    *raw = false;
+    const char* text = row.text(choice, raw);
+    if (text) return text;
+    *raw = true;
+    snprintf(number, size, "%d", choice);
+    return number;
+}
+
+// The combo of a row: the row's own choices in place of the option's "No" and "Yes"; what the player picks is kept.
+void Choices(uint8_t* combo, int rowIndex) {
+    const Row& row = kRows[rowIndex];
+    uint32_t items = 0;
+    uint16_t count = 0;
+    int32_t shown = 0, asked = -1;
+    if (!combo || !IsWritableMemory(combo, kComboAsked + 4)) return;
+    if (!ReadMemory(combo + kComboItems, &items) || !ReadMemory(combo + kComboItemCount, &count)) return;
+    char number[8];
+    bool raw = false;
+    const int last = row.choices - 1;
+    const bool ours = count == row.choices && items && ItemTextIs(items, 0, ChoiceText(row, 0, number, sizeof number, &raw)) &&
+                      ItemTextIs(items, last, ChoiceText(row, last, number, sizeof number, &raw));
+    const int wanted = Wanted(rowIndex);
+    if (!ours) {
+        if (!ComboClear(combo)) {
+            Odd("the game's code for a row's choices does not look as expected");
+            return;
+        }
+        for (int choice = 0; choice < row.choices; ++choice) {
+            const char* text = ChoiceText(row, choice, number, sizeof number, &raw);
+            if (!ComboAdd(combo, text, raw)) return;
+        }
+        ComboAsk(combo, wanted);
+        g_seen[rowIndex] = wanted;
+        return;
+    }
+    if (!ReadMemory(combo + kComboShown, &shown) || !ReadMemory(combo + kComboAsked, &asked) || asked >= 0) return;
+    if (shown < 0 || shown >= row.choices) return;
+    if (shown != g_seen[rowIndex]) {
+        g_seen[rowIndex] = shown;
+        if (shown != wanted) Chosen(rowIndex, shown);
+    } else if (shown != wanted) {  // the file was changed by hand
+        ComboAsk(combo, wanted);
+        g_seen[rowIndex] = wanted;
+    }
+}
+
+// A row that carried a bot option before and now carries another one: its pieces show keys of the text table again.
+void GiveRowBack(uint8_t* title, uint8_t* combo) {
+    if (title && IsWritableMemory(title, kTextRaw + 1) && title[kTextRaw] == 1) {
+        char key[kTextKeyRoom];
+        memcpy(key, title + kTextKey, sizeof key);
+        key[sizeof key - 1] = 0;
+        title[kTextRaw] = 0;
+        PieceSetText(title, key);
+    }
+    uint32_t items = 0, text = 0;
+    uint16_t count = 0;
+    int32_t shown = 0;
+    if (!combo || !IsWritableMemory(combo, kComboAsked + 4)) return;
+    if (!ReadMemory(combo + kComboItems, &items) || !ReadMemory(combo + kComboItemCount, &count) || !ReadMemory(combo + kComboShown, &shown)) return;
+    for (int i = 0; items && i < count; ++i) WriteMemory((uint8_t*)(uintptr_t)(items + i * kComboItemBytes + kComboItemRaw), uint8_t{0});
+    if (ReadMemory(combo + kComboText, &text) && text) WriteMemory((uint8_t*)(uintptr_t)text + kTextRaw, uint8_t{0});
+    if (count) ComboAsk(combo, shown);
+}
+
+// The text piece that shows the title of a row's list item, or null when the item is not laid out as researched.
+uint8_t* RowTitle(uint32_t item) {
+    uint32_t text = 0;
+    if (!item || !ReadMemory((const uint8_t*)(uintptr_t)item + kItemText, &text) || !text) return nullptr;
+    uint8_t* piece = (uint8_t*)(uintptr_t)text;
+    const char* itemName = (const char*)(uintptr_t)item + kPieceName;
+    if (!IsReadableMemory(itemName, kPieceNameRoom) || !IsWritableMemory(piece, kTextRaw + 1)) return nullptr;
+    const size_t size = strnlen(itemName, kPieceNameRoom - 6);
+    const char* name = (const char*)piece + kPieceName;
+    if (strncmp(name, itemName, size) != 0 || strcmp(name + size, ":Text") != 0) return nullptr;
+    return PieceIsKind(piece, kKindText) ? piece : nullptr;
+}
+
+// True when the MATCH SETTINGS screen is there.
+bool Rows() {
+    static const uint32_t kTableName = PieceNameHash("MP_OptionsTable");
+    uint8_t* table = FindPiece(kTableName);
+    if (!table || !IsReadableMemory(table, kTableRows + kMostRows * kRowBytes)) {
+        g_table = nullptr;
+        return false;
+    }
+    if (table != g_table) {
+        g_table = table;
+        memset(g_rowOurs, 0, sizeof g_rowOurs);
+    }
+    for (int i = 0; i < kMostRows; ++i) {
+        const uint8_t* row = table + kTableRows + i * kRowBytes;
+        uint32_t item = 0, combo = 0, option = 0;
+        memcpy(&item, row + kRowItem, 4);
+        memcpy(&combo, row + kRowCombo, 4);
+        memcpy(&option, row + kRowOption, 4);
+        const int ours = option && IsReadableMemory((const void*)(uintptr_t)option, kOptionBytes) ? RowOfOption((const uint8_t*)(uintptr_t)option) : -1;
+        if (ours < 0) {
+            if (g_rowOurs[i]) GiveRowBack(RowTitle(item), (uint8_t*)(uintptr_t)combo);
+            g_rowOurs[i] = false;
+            continue;
+        }
+        g_rowOurs[i] = true;
+        Title(RowTitle(item), (const uint8_t*)(uintptr_t)option, kRows[ours]);
+        Choices((uint8_t*)(uintptr_t)combo, ours);
+        if (!g_said) {
+            g_said = true;
+            Log("menu: MATCH SETTINGS has the bot rows (script thread %lu)", GetCurrentThreadId());
+        }
+    }
+    return true;
+}
+
+// The host lobby's heading says "PRIVATE MATCH" for any single match; in a LAN game it says "LAN", followed by the
+// number of bots the match will have (the player list draws no rows for them) and, while the unlock code is on
+// (unlock.h), by a notice of that. Anything after "LAN" is text shown as written.
+void Heading() {
+    static const uint32_t kHeadingName = PieceNameHash("MP_Custom.Header");
+    static const char kOurs[] = "LAN - ";
+    uint8_t* heading = FindPiece(kHeadingName);
+    if (!heading || !IsWritableMemory(heading, kTextRaw + 1) || !PieceIsKind(heading, kKindText)) return;
+    const char* shown = (const char*)heading + kTextKey;
+    const bool written = heading[kTextRaw] == 1 && IsReadableMemory(shown, kTextKeyRoom) && strncmp(shown, kOurs, sizeof kOurs - 1) == 0;
+    const bool ours = written || (heading[kTextRaw] == 0 && (TextIs(heading + kTextKey, "MO_PRIVATEMATCH") || TextIs(heading + kTextKey, "MO_LAN")));
+    if (!ours) return;
+    char wanted[80] = "";
+    const int bots = SettingsNow().bots;
+    if (bots > 0) snprintf(wanted, sizeof wanted, "%s%d BOT%s", kOurs, bots, bots == 1 ? "" : "S");
+    if (UnlockIsOn()) snprintf(wanted + strlen(wanted), sizeof wanted - strlen(wanted), "%sALL UNLOCKED, NOT SAVED", wanted[0] ? " - " : kOurs);
+    if (wanted[0]) {
+        if (written && TextIs(heading + kTextKey, wanted)) return;
+        heading[kTextRaw] = 1;
+        PieceSetText(heading, wanted);
+    } else if (written || !TextIs(heading + kTextKey, "MO_LAN")) {
+        heading[kTextRaw] = 0;
+        PieceSetText(heading, "MO_LAN");
+    }
+}
+
+// The lobby's status lines (top right): "1 PLAYER" and, hidden without crews, a count of crews. The crew line is
+// shown with the number of bots while the hosted match has bots. (The player list itself does not draw rows for
+// slots without a player, and its code lies in the protected part.) The game keeps the line's text "as written" in
+// a store of its own, with a setter of its own (researched build): the plain set-text does not reach it.
+const uint32_t kSetWritten = 0x61E8B0;
+const char kSetWrittenBytes[] = "56 57 8B 7C 24 0C 8B F1 85 FF 74 2A 80 3F 00 74 25 33 C0 8D 8E EC 01 00 00 66 89 41";
+const int kWrittenText = 0x1EC, kWrittenFlags = 0x248, kWrittenFlag = 0x04, kLineShowEntry = 0x140 / 4;
+#if defined(_WIN32) && !defined(_WIN64)
+using SetWrittenFn = void(__thiscall*)(uint8_t* self, const char* text, int flag);
+using LineShowFn = void(__thiscall*)(uint8_t* self, int shown);
+#else
+using SetWrittenFn = void (*)(uint8_t*, const char*, int);
+using LineShowFn = void (*)(uint8_t*, int);
+#endif
+uint8_t* g_line = nullptr;  // the piece that shows our line now
+int g_lineWrites = 0;
+
+void LineShow(uint8_t* piece, bool shown) {
+    uint32_t table = 0, method = 0;
+    if (!ReadMemory(piece, &table) || !ReadMemory((const uint8_t*)(uintptr_t)table + kLineShowEntry * 4, &method) ||
+        !IsGameMemory((const uint8_t*)(uintptr_t)method, 16)) {
+        return;
+    }
+    ((LineShowFn)(uintptr_t)method)(piece, shown);
+}
+
+void BotsLine(bool hostLobby) {
+    static const uint32_t kName = PieceNameHash("MPStatus.Gangs");
+    // (Lab only for now, option "botsline": the line shows, but with the game's own "0 CREWS": what it draws comes
+    // from neither of the two text stores written here.)
+    const int bots = hostLobby && LabOption("botsline") ? Wanted(0) : 0;
+    if (!bots && !g_line) return;
+    uint8_t* piece = FindPiece(kName);
+    if (!bots || !piece || !PieceIsKind(piece, kKindText) || !IsWritableMemory(piece, kWrittenFlags + 1)) {
+        // (Hidden again as the game had it; the game writes its own text when it shows the line.)
+        if (piece && piece == g_line) LineShow(piece, false);
+        g_line = nullptr;
+        return;
+    }
+    char text[24];
+    snprintf(text, sizeof text, bots == 1 ? "1 BOT" : "%d BOTS", bots);
+    uint32_t shown = 0;
+    const bool same = ReadMemory(piece + kWrittenText, &shown) && shown && IsReadableMemory((const void*)(uintptr_t)shown, sizeof text) &&
+                      !strcmp((const char*)(uintptr_t)shown, text);
+    if (same && piece == g_line) return;
+    const uint8_t* set = CheckedCode(kSetWritten, kSetWrittenBytes);
+    if (!set) return;
+    if (!same) ((SetWrittenFn)set)(piece, text, (piece[kWrittenFlags] & kWrittenFlag) != 0);
+    if (piece != g_line) {
+        LineShow(piece, true);
+        g_lineWrites = 0;
+        Log("menu: the lobby's status shows '%s' under the player count", text);
+    } else if (++g_lineWrites == 20) {
+        Log("menu: the game keeps writing its own text on the lobby's crew line; '%s' was put back 20 times", text);
+    }
+    g_line = piece;
+}
+
+// The bots in the lobby's player list. The list (its code lies in the protected part and is not read) hides the rows
+// of player slots nobody has; here the rows after the human's are shown again at every look and filled in with the
+// bots that will play: name and level in the row's own text, the crew tag in its tag piece.
+// (Lab only for now, option "lobbyrows": whether the game leaves such a row on the screen is not known yet.)
+int g_listRows = 0;
+void LobbyRows(bool hostLobby) {
+    const bool on = hostLobby && LabOption("lobbyrows");
+    if (!on && !g_listRows) return;
+    int shown = 0;
+    for (int row = 1; row <= 15; ++row) {
+        const char* name = nullptr;
+        const char* crew = "";
+        int level = 0;
+        const bool bot = on && SquadRoster(row - 1, &name, &level, &crew);
+        if (!bot && row > g_listRows) break;
+        char piece[40];
+        snprintf(piece, sizeof piece, "MP_PList.Name.%d", row);
+        uint8_t* item = FindPiece(PieceNameHash(piece));
+        if (!item) continue;
+        uint8_t* text = RowTitle((uint32_t)(uintptr_t)item);
+        snprintf(piece, sizeof piece, "MP_PList.ClanTag.%d", row);
+        uint8_t* tag = FindPiece(PieceNameHash(piece));
+        if (!bot) {  // (a row shown here earlier: as the game had it)
+            LineShow(item, false);
+            continue;
+        }
+        char line[48];
+        snprintf(line, sizeof line, "%s  (%d)", name, level);
+        if (text && !(text[kTextRaw] == 1 && TextIs(text + kTextKey, line))) {
+            text[kTextRaw] = 1;
+            PieceSetText(text, line);
+        }
+        if (tag && PieceIsKind(tag, kKindText) && IsWritableMemory(tag, kTextRaw + 1) && !(tag[kTextRaw] == 1 && TextIs(tag + kTextKey, crew))) {
+            tag[kTextRaw] = 1;
+            PieceSetText(tag, crew);
+        }
+        LineShow(item, true);
+        if (tag && crew[0]) LineShow(tag, true);
+        ++shown;
+    }
+    if (shown != g_listRows) Log("menu: %d bot row(s) kept shown in the lobby's player list", shown);
+    g_listRows = shown;
+}
+
+void Work(DWORD now) {
+    std::unique_lock<std::mutex> lock(g_lock, std::try_to_lock);
+    if (!lock.owns_lock()) return;
+    // Lab aid: between matches no mode script runs, so the peek file is done here.
+    if (ScriptTickQuietMs() >= 1000) PeekWork(nullptr, now);
+    // The bots' chat lines (banter.h); a few seconds after the mode script stopped, the match is over for them.
+    // (A quiet script alone does not say so: see LobbySeen.)
+    LobbySeen();
+    const DWORD quiet = ScriptTickQuietMs();
+    if ((quiet >= kMatchOverQuietMs && GameLobbyState() > 0) || quiet >= kMatchGoneQuietMs) BanterMatchOver(now);
+    BanterWork(now);
+    const uint32_t manager = GameModeManager(), lobby = GameLobby();
+    uint32_t list = 0;
+    uint16_t matches = 0;
+    // The host lobby with the match settings: the lobby's chosen list holds one match (see solo.cpp of the plugin).
+    const bool hostLobby = manager && lobby && ReadMemory((const uint8_t*)(uintptr_t)lobby + kLobbyList, &list) && list &&
+                           ReadMemory((const uint8_t*)(uintptr_t)list + kListMatchCount, &matches) && matches == 1;
+    MarkOptions(manager, hostLobby);
+    OpenList(list, hostLobby);
+    g_workEveryMs = kWorkEveryMs;
+    BotsLine(hostLobby);
+    LobbyRows(hostLobby);
+    if (!hostLobby) return;
+    KeepValues(manager, list);
+    if (Rows()) g_workEveryMs = kWorkEveryMsOnScreen;
+    Heading();
+}
+
+void KEX_NATIVE_CALL WaitThenWork(NativeCall* call) {
+    NativeFn game = g_gameWait.load();
+    if (game) game(call);
+    const DWORD now = GetTickCount();
+    UnlockWork(call->thread, now);
+    BridgeWhileScriptWaits(call->thread, ScriptTickQuietMs());
+    BridgeWatchSession(call->thread);
+    if (now - g_lastWork < g_workEveryMs) return;
+    g_lastWork = now;
+    Work(now);
+}
+
+}  // namespace
+
+void MenuHandlers(bool on) {
+    if (on == g_on) return;
+    NativeFn inTable = NativeHandler(kWait);
+    if (on) {
+        static bool saidMissing = false;
+        if (!inTable && !saidMissing) {
+            saidMissing = true;
+            Log("menu: the game has no WAIT command registered (yet); no menu work until it has");
+        }
+        if (LabOption("nomenu") || !inTable || inTable == WaitThenWork) return;
+        g_gameWait.store(inTable);
+        if (!NativeSetHandler(kWait, WaitThenWork)) return;
+        g_on = true;
+        Log("menu: on (the scripts' WAIT command now also runs the menu work)");
+        return;
+    }
+    if (inTable == WaitThenWork) NativeSetHandler(kWait, g_gameWait.load());
+    std::lock_guard<std::mutex> lock(g_lock);
+    MarkOptions(0, false);
+    OpenList(0, false);
+    g_line = nullptr;
+    g_on = false;
+    Log("menu: off (the game's own WAIT handler is back)");
+}
+
+}  // namespace kex

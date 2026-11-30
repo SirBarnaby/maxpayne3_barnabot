@@ -1,0 +1,3595 @@
+#include "squad.h"
+#include "settings.h"
+
+#include <cmath>
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+
+#include "banter.h"
+#include "bridge.h"
+#include "command.h"
+#include "gamecode.h"
+#include "gamedata.h"
+#include "gangwars.h"
+#include "lab.h"
+#include "log.h"
+#include "looks.h"
+#include "natives.h"
+#include "paths.h"
+#include "pattern.h"
+#include "walkmap.h"
+
+namespace kex {
+
+namespace {
+
+const uint32_t kSetGameplayCamRelativeHeading = 0x20C6217C, kSetGameplayCamRelativePitch = 0x6381B963, kWatchFace = 100;
+const uint32_t kGetNetworkPlayerXp = 0xF8BC3984, kGetPlayerRank = 0x0302394F;
+const uint32_t kNetworkGetGameMode = 0x542F6097, kLobbyGetOptionValue = 0xFD0AF1D4;  // (game mode, option id): the match's own settings
+const uint32_t kSpawnGrenade = 0x34E8E337, kGrenade = 0xE973717C;  // (body, weapon, x, y, z, fuse seconds): the mode script's own way to make a live grenade
+const uint32_t kTaskGoToCoordWhileAimingAtPed = 0x19E32C2E, kSetPedShootRate = 0xFB301746;
+const uint32_t kTaskCombatMoveToCoverCoords = 0xC219CD65, kIsPedInCover = 0x972C5A8B;  // (body, x, y, z, the opponent)
+const uint32_t kIsPedShooting = 0xE7C3405E;
+const uint32_t kTaskGoToCoordWhileShooting = 0x424FED42;  // (body, x, y, z, number, float, float, opponent, yes/no)
+// How a fighter fires: its own pattern (on/off), shots in a burst (from, to), seconds between two shots and between
+// two bursts (from, to), and "every shot goes where it aims" (on/off). All plain setters of the fighter's AI record.
+const uint32_t kSetPedDucking = 0xB90353D7, kReloadPedWeapons = 0x9E1C4C76;  // (body, on), (body)
+const uint32_t kTaskAimGunAtPed = 0x3B4CA777;                               // (body, opponent, ms, yes/no)
+const uint32_t kOverridePedFiringPatternCustom = 0xD622F7DE, kSetPedCustomFiringPatternShotsPerBurst = 0x91ACB728,
+               kSetPedCustomFiringPatternTimeBetweenShots = 0x86B5FF2B, kSetPedCustomFiringPatternTimeBetweenBursts = 0x8572A5F9,
+               kSetPedPerfectAccuracyOverride = 0x136BA027;
+const uint32_t kSetPedEnableDistanceInaccuracy = 0xB6B77BAC, kSetPedEnableSpawnInaccuracy = 0x305CA230;  // (body, on, how much), (body, on)
+const uint32_t kGetPlayerId = 0x1CC648EA, kGetPlayerPed = 0x6E31E993, kDoesPedExist = 0xF7C8D072, kIsPedDead = 0xF990EBB2,
+               kGetPedModel = 0x25F5E8E1, kGetPedCoords = 0x9E3ED6AF, kGetPedHeading = 0xD8D707C6, kGetOffsetFromPed = 0xAD515B68,
+               kGetPedHealth = 0x0ECC91AC, kGiveWeaponToPedHand = 0xD2103032, kGiveWeaponToPedHolster = 0x865E839A, kTaskCombatPed = 0xCB0D8932,
+               kSevPlayerIsValidSlot = 0x0D6E3E53, kSetPedRelationshipGroup = 0x859990D1, kSetRelationshipBetweenRelGroups = 0xDB37D46E, kSetPedCombatMovement = 0x12E62F9E,
+               kSetPedCombatRange = 0x8818A959, kSetPedSeeingRange = 0x4BD72FE8, kHasPedClearLosToPed = 0xED49888E,
+               kTaskAttackMoveWhileAimingAtPed = 0x1AD378CB, kIsPedInjured = 0x2530A087,
+               kSetLoadCollisionForPedFlag = 0x887E7D88, kIsPedWaitingForWorldCollision = 0x28BCF200, kRequestCollisionAtCoord = 0xCD9805E7, kGetPedSpeed = 0xBB824586, kTaskFollowNavMeshToCoord = 0xFE4A10D9,
+               kRegisterTarget = 0x50A95442, kSetPedCombatRangeMin = 0xFF2BE6DE, kSetPedCombatRangeMax = 0x7DC35B63,
+               kSetPedPathCanDropFromHeight = 0x394B7AC9, kSetPedPathCanUseClimbovers = 0xB7B7D442,
+               kSetPedCombatAttributes = 0x81D64248, kTaskMeleeLite = 0x91BAB133, kTaskShootAtPed = 0xE878CC20,
+               kAddAmmoToPed = 0x7F0580C7, kTaskGoStraightToCoord = 0x80A9E7A7, kSetPedAiTemplate = 0x740A036E,
+               kGetIndexOfCurrentLevel = 0x6F203C6E, kIsPedInWater = 0x2A7FBBDF, kTaskJumpForward = 0x3F5D4488, kTaskJump = 0x0356E3CE, kSetPedCoordsNoOffset = 0x293C3D75, kSetPedHeading = 0xE9288F19, kSetPedDiesWhenInjured = 0xE94E24D4, kRemoveAllPedWeapons = 0xA44CE817, kRequestWeapon = 0xA9D5ADEC, kHasWeaponLoaded = 0x4132E42F, kGetWeaponFromHand = 0xF5A9F0F9, kGetWeaponType = 0x706A4B6F,
+               kIsPedInAir = 0xD0060B64, kHasPedClearLosToSphere = 0x07D2C95F, kIsPedInCombat = 0xFE027CB5,
+               kIsPedInMeleeCombat = 0xFD7814A5, kIsPedFleeing = 0x85D813C6, kIsPedRagdoll = 0xC833BBE1, kIsPedGettingUp = 0x320813E6,
+               kSetBlockingOfNonTemporaryEvents = 0xDFE34E4A, kReviveInjuredPed = 0x14D3E6E3, kSetPedHealth = 0x0A325D05,
+               kClearPedTasksImmediately = 0xBC045625;
+
+// Lab aid: the last orders given to each bot's body, written to the log when a bot stands although it was sent
+// somewhere.
+struct OrderNote {
+    unsigned long at;
+    uint32_t hash;
+    float x, y, z;
+};
+const int kOrderNotes = 10, kNotedSlots = 16;
+OrderNote g_orders[kNotedSlots][kOrderNotes];
+int g_orderCount[kNotedSlots];
+unsigned long g_orderNow = 0;
+
+const char* OrderName(uint32_t hash) {
+    switch (hash) {
+        case kTaskCombatPed: return "fight";
+        case kTaskAttackMoveWhileAimingAtPed: return "attack move";
+        case kTaskFollowNavMeshToCoord: return "nav route";
+        case kTaskMeleeLite: return "strike";
+        case kTaskShootAtPed: return "shoot";
+        case kTaskGoStraightToCoord: return "straight";
+        case kTaskJumpForward: return "jump";
+        case kTaskJump: return "climb";
+        case kClearPedTasksImmediately: return "clear";
+        default: return nullptr;
+    }
+}
+
+void NoteOrder(uint32_t hash, const uint32_t* slots, int count) {
+    if (!OrderName(hash) || count < 1 || !(slots[0] & 0x80000000u)) return;
+    const uint32_t slot = (slots[0] & 0xFFu) - 1;
+    if (slot >= (uint32_t)kNotedSlots) return;
+    OrderNote& note = g_orders[slot][g_orderCount[slot]++ % kOrderNotes];
+    note.at = g_orderNow;
+    note.hash = hash;
+    const bool place = count >= 4 && hash != kTaskMeleeLite && hash != kTaskShootAtPed && hash != kTaskCombatPed;
+    note.x = place ? CommandResult{true, {slots[1]}}.Float() : 0;
+    note.y = place ? CommandResult{true, {slots[2]}}.Float() : 0;
+    note.z = place ? CommandResult{true, {slots[3]}}.Float() : 0;
+}
+
+void LogOrders(uint32_t slot, unsigned long now) {
+    if (slot >= (uint32_t)kNotedSlots) return;
+    char text[512] = "";
+    size_t used = 0;
+    const int count = g_orderCount[slot] < kOrderNotes ? g_orderCount[slot] : kOrderNotes;
+    for (int i = count; i > 0 && used < sizeof text - 64; --i) {
+        const OrderNote& note = g_orders[slot][(g_orderCount[slot] - i) % kOrderNotes];
+        used += (size_t)snprintf(text + used, sizeof text - used, " %s -%.1f s (%.1f, %.1f, %.1f);", OrderName(note.hash), (now - note.at) / 1000.0f, note.x, note.y, note.z);
+    }
+    Log("squad: ... its last orders:%s", text);
+}
+
+// Was the body's last order a straight walk to this very spot, given less than `withinMs` ago? Giving the same order
+// again makes the body start its walk anew, and a body that is asked again every half second (a route planned again
+// because the opponent it leads to keeps moving) never gets going.
+bool JustSentStraightTo(uint32_t slot, float x, float y, float z, unsigned long now, unsigned long withinMs) {
+    if (slot >= (uint32_t)kNotedSlots || !g_orderCount[slot]) return false;
+    const OrderNote& note = g_orders[slot][(g_orderCount[slot] - 1) % kOrderNotes];
+    return note.hash == kTaskGoStraightToCoord && now - note.at < withinMs && std::fabs(note.x - x) < 0.05f && std::fabs(note.y - y) < 0.05f &&
+           std::fabs(note.z - z) < 0.05f;
+}
+
+template <typename... Args>
+CommandResult NotedCall(void* thread, uint32_t hash, Args... args) {
+    const uint32_t slots[] = {CommandSlot(args)..., 0u};
+    NoteOrder(hash, slots, (int)sizeof...(args));
+    return CallCommand(thread, hash, slots, (int)sizeof...(args));
+}
+#define Call NotedCall
+
+// What bots carry: weapons of the game's multiplayer. `range` is the fighting range the game's own bot script gives
+// the weapon's class (game). The other two are for the bot's own decisions: inside which distance it stands and
+// shoots when the line of fire is clear, and how far from an opponent in the open its attack move stops (the co-op
+// scripts pass 15 m there, which suits the start weapon).
+struct Weapon {
+    const char* name;  // the game's own name for it, without "WEAPON_"
+    uint32_t hash;
+    float range, shootWithin, stopShort;
+};
+const Weapon kWeapons[] = {
+    {"SMG_MAC10", 0xD6CA055B, 40, 22, 15},  // what the mode scripts hand a player; also for when another is not loaded
+    {"SMG_MP5", 0x5818A173, 40, 22, 15},
+    {"RIFLE_AK47", 0xBFF084B9, 50, 32, 22},
+    {"SHOTGUN_MOSSBERG590", 0xF5F785A7, 20, 12, 8},
+    {"SMG_UZI", 0x4731AEA4, 40, 22, 15},
+    {"RIFLE_FAL", 0x4DFE88CD, 50, 32, 22},
+    {"SHOTGUN_BENELLIM3", 0x19E69EBD, 20, 12, 8},
+    {"PISTOL_DEAGLE", 0x1B38D183, 30, 18, 12},
+    {"RIFLE_G36K", 0x036DE6A2, 50, 32, 22},
+    {"PISTOL_PT92", 0x040DE373, 30, 18, 12},
+    {"SMG_PM12", 0xAC4A0D35, 40, 22, 15},
+    {"RIFLE_RUG30", 0x2B351E15, 50, 32, 22},
+    {"SHOTGUN_SPAS15", 0xF4F9FED1, 20, 12, 8},
+    {"PISTOL_COLT1911", 0xCC9B512F, 30, 18, 12},
+    {"MG_RPD", 0xF964263C, 60, 32, 22},
+};
+const int kStartAmmo = 300;
+
+// The mode scripts give the fighter of the player in slot N the relationship group 8 + N and make all those groups
+// enemies of each other (in a free-for-all). A body made again after a death has to be put back into its group.
+const int kFirstPlayerGroup = 8;
+// In a team mode the mode script uses one group per team instead: 24 + team.
+const int kFirstTeamGroup = 24;
+// Payne Killer (a Deathmatch variant): everybody starts on team 0, the two "specials" (Max and Passos) are team 1.
+// While a special's place is free the mode script lets team 0 fight among itself (who kills becomes special);
+// with both places taken, team 0 stands together against the two. The mode script keeps the specials in a table
+// among its globals: a count, then per special 10 words (the first is Max, the second Passos). In the script the
+// game runs it is global 6074 (read from the script; older builds on disk have other numbers and 9 words), so the
+// table is checked by its shape there and looked for after the player table when it is not.
+const int kSpecialCount = 2, kSpecialWords = 10, kSpecialInUse = 0, kSpecialPlayer = 1, kSpecialState = 3, kSpecialNeeds = 4, kSpecialLook = 5,
+          kSpecialStep = 6;
+const uint32_t kSpecialActive = 2, kSpecialStates = 4, kSpecialSteps = 10;
+const int kSpecialsGlobal = 6074, kGlobalsFrom = kPlayerTableGlobal + 1 + 16 * 55, kGlobalsTo = 12000;
+// What the mode script puts into a special's hands, when the special is the player at this PC (so not for bots).
+const uint32_t kMaxWeapon = 0xD6CA055B, kPassosWeapon = 0x130E6DFC;
+const int kMaxAmmo = 90, kPassosAmmo = 200;
+const int kHate = 2;  // (game: the relationship between opposing groups)
+// How the game's fighter AI moves in a fight (0 stays put, 1 defends, 2 advances) and the range it likes (0 near).
+const int kAdvance = 2, kNearRange = 0;
+const float kSeeingRange = 120.0f;
+
+const uint32_t kSlots = 16;
+const int kMaxBots = 15;
+// The player's fighter exists from the first seconds of the opening camera. Bots come in during it, one at a time:
+// the mode script's join code takes a moment for each.
+const unsigned long kFirstJoinAfterMs = 2000, kJoinEveryMs = 1500, kJoinAnywayMs = 20000;
+const float kPlacedFar = 3.0f;  // the human counts as set on its first place when it is this far from where it stood at first
+// A new body needs a moment in the world before it can hold a weapon.
+const unsigned long kArmAfterMs = 2000;
+const unsigned long kThinkEveryMs = 500, kChaseAgainMs = 3000, kReportEveryMs = 5000;
+// How a bot decides follows the game's own multiplayer test bot script (mp_bot): it explores the map from spawn
+// point to spawn point, attacks an opponent it can see within 50 m or senses within 10 m, and after exploring for a
+// while goes for the nearest opponent wherever they are. The numbers marked (game) are that script's.
+const float kSeeWithin = 50.0f, kSenseWithin = 10.0f;                 // (game)
+const unsigned long kExploreBeforeHuntMs = 5500, kExploreLegMs = 8000;  // (game)
+// Gang Wars territories: the mode script's table (final build's number; entries of kTerritoryBytes after the count
+// word), and how bots go for them.
+const int kTerritoriesGlobal = 3980, kTerritoryCount = 8, kTerritoryBytes = 264;
+const int kTerritoryThere = 0, kTerritoryNode = 8, kTerritoryOn = 12, kTerritoryInside = 44, kTerritoryOwner = 132, kTerritoryBlip = 156;
+const uint32_t kGetBlipCoords = 0xEF6FF47B;
+const int kTerritoryCrowd = 3;        // bots of a team beyond this many stay around a territory, not in it
+const float kTerritoryRing = 6.0f;
+const float kTerritoryHold = 2.0f, kGoalFightWithin = 18.0f;   // stands this near its middle; opponents nearer than this come first
+const float kWorkFightWithin = 10.0f;                          // on its way to plant or defuse: only opponents this near, in sight
+const float kCarrierFightWithin = 6.0f;                        // with a bag on its back only opponents this near, in sight
+const float kGoalHeight = 2.0f;                                // a goal this much higher or lower is on another floor
+const unsigned long kGoalLeaveMs = 20000;                      // a goal the bot cannot get to is left alone this long
+const int kGoalFails = 3;                                      // after getting nowhere this often on the way
+// Gang Wars' grab round: a bag is carried as this weapon in holster 3, taken from the ground within kBagReach and
+// handed in inside the team's drop-off (the territory whose number the mode script keeps per team), which the
+// script hears as "interaction succeeded" with its item's id.
+const int kDropOffsGlobal = 5793, kDropOffItemBase = 20, kBagHolster = 3, kMaxBags = 8;
+const uint32_t kBagWeapon = 0x6FCCD38B;
+const uint32_t kGetWeaponFromHolster = 0x4F1AB270, kRemoveWeaponFromPed = 0x9C37F220, kOnInteractionSucceeded = 0xFAF50A5C;
+const float kBagReach = 1.2f, kDropOffEdge = 0.5f;
+const float kSameBag = 1.5f;  // a bag this near where the bot was going is the bag it was after
+enum : int { kGoalBag = 100, kGoalDropOff = 200, kGoalBomb = 300, kGoalGuard = 400, kGoalBackOff = 500, kGoalLoot = 600, kGoalPartner = 700, kGoalHold = 800 };  // goal numbers: below 100 a territory, then a bag, the drop-off, a bomb site, the player to guard
+// Gang Wars: the kind of round that is on (the mode script's record of the present round; the kinds are its numbers).
+const int kMissionGlobal = 5530, kMissionKind = 12;
+const int kRoundGlobal = 5535;  // +4 the round's number from 0, +8 how many rounds
+enum : int { kMissionBomb = 1, kMissionGrab = 12, kMissionGrabLast = 14 };
+// Gang Wars' bomb round: two sites (entries of kBombBytes after the count word), the attackers' tries left, who
+// attacks and who defends. Planting and defusing reach the script as "interaction succeeded" with the site's item id
+// (defusing: kBombDefuse more); a bot stands at the site as long as a player would be busy there.
+const int kBombTriesGlobal = 5864, kBombsGlobal = 5865, kBombCount = 2, kBombBytes = 24, kBombSiteNode = 4, kBombArmed = 8;
+const int kAttackTeamGlobal = 5791, kDefendTeamGlobal = 5792, kBombItemBase = 20, kBombDefuse = 2;
+const float kBombReach = 2.0f, kBombGuard = 6.0f;
+const unsigned long kBombToldMs = 1500;  // after a plant or defuse was told to the mode script, nobody tells it another for this long
+const unsigned long kPlantMs = 3500, kDefuseMs = 5000;
+const float kReached = 2.0f;                                           // (game)
+const float kCombatRangeMin = 5.0f;                                    // (game)
+const int kCombatAttributeOfBots = 8192;                               // (game)
+const uint32_t kFiringPattern = 0xF0B711FF;                            // (game)
+// With a clear line of fire inside its weapon's shooting distance a bot stands and shoots in bursts; otherwise it
+// closes in, gun up (the game's "attack move" task). That task stops some way from its goal: the weapon's distance
+// for a target in the open; a target behind a wall has to be approached much closer.
+const float kStopShortBlocked = 3.0f;
+// How good a bot is: six steps, in the order of SkillChoice (settings.h). The aim comes from the game's own AI
+// templates, the ones its co-op mode gives its novice, normal and expert enemies. On top of that, by step:
+//  - how long the bot takes to react to an opponent it can shoot, how long it shoots at a time, and how long it
+//    waits after that when it does not use the time to move;
+//  - how it moves in a shoot-out (FightMove): of 100 bursts, after how many it moves on, how far, and what it has
+//    learned: to keep the distance that suits its weapon, to turn round when it is hit on the move, and to step out
+//    of the opponent's sight when it is hurt;
+//  - its senses: how wide it looks (a weak bot does not notice who comes up from behind), and from the fourth step
+//    up it takes cover when it is hurt (TakeCover);
+//  - the level it shows (the scoreboard), which so tells how it plays;
+//  - its nerve for leaving a fight it is losing (BackOff), and its grenades (ThrowGrenade): of 100 lives, how many
+//    start with one, and how far beside the opponent it may land.
+struct Skill {
+    const char* name;   // the settings file's word
+    const char* title;  // as shown
+    const char* aiTemplate;
+    unsigned long reactMs, burstMs, pauseMs;
+    uint32_t moves;
+    float step;
+    bool mindsRange, turnsWhenHit, breaksSight;
+    int levelFrom, levelTo;
+    uint32_t backOffNerve, throwCarries;
+    float throwMiss;
+    int shootRate;  // (game) how fast its body pulls the trigger, of 100
+    float sees;     // how far to either side of where it faces it notices an opponent beyond kNoticeWithin, in degrees
+    bool steady;    // (game) its shots are not thrown off by distance or by having just appeared
+};
+const Skill kSkills[] = {
+    {"fugitive", "Fugitive", "AIT_NOVICE", 1100, 1200, 900, 50, 2.5f, false, false, false, 1, 8, 0, 20, 3.5f, 50, 80, false},
+    {"hardboiled", "Hard-Boiled", "AIT_NOVICE", 800, 1300, 700, 60, 3.0f, false, false, false, 9, 16, 25, 30, 3.0f, 65, 95, false},
+    {"deadonarrival", "Dead on Arrival", "AIT_NORMAL", 550, 1400, 500, 70, 3.5f, true, false, false, 17, 25, 45, 40, 2.2f, 80, 110, false},
+    {"hardcore", "Hardcore", "AIT_NORMAL", 350, 1500, 300, 80, 4.0f, true, true, false, 26, 34, 60, 45, 1.8f, 90, 135, false},
+    {"oldschool", "Old School", "AIT_EXPERT", 150, 1500, 150, 90, 4.5f, true, true, true, 35, 44, 75, 55, 1.2f, 100, 180, true},
+    {"newyorkminute", "New York Minute", "AIT_EXPERT", 0, 1500, 0, 100, 5.0f, true, true, true, 45, 50, 85, 60, 1.0f, 100, 180, true},
+};
+const int kSkillCount = sizeof kSkills / sizeof kSkills[0];
+// The words of earlier builds, as lab options.
+const struct {
+    const char* word;
+    int skill;
+} kOldSkillWords[] = {{"novice", 0}, {"normal", 2}, {"expert", 4}};
+// Judging a fight (BackOff): a bot that is losing a shoot-out (low health, and the opponent healthier or not alone)
+// leaves it for a place that opponent cannot see, gets well there as a player does, and comes back. It decides once
+// per fight; a novice never backs off, and a sore bot (banter.h) stays in too.
+const int kHealthNone = 100;           // a body's health runs from kFullHealth down to this
+const float kBackOffBelow = 0.5f;      // its own health, as a part of full, below which it thinks about leaving
+const float kBackOffOdds = -0.15f;     // ... and how bad the fight must look (see Odds)
+const float kOddsPerBody = 0.25f;      // what one more body on a side counts for, as a part of full health
+const float kFriendNear = 15.0f, kFoeNear = 25.0f;
+const float kBackOffFrom = 5.0f;       // not from an opponent nearer than this: turning its back there loses for sure
+const float kBackOffNear = 5.0f, kBackOffFar = 35.0f, kBackOffThere = 2.0f;  // how far away the place may be; how near counts as there
+const unsigned long kBackOffMs = 16000, kBackOffEveryMs = 30000;
+const float kBackOffWell = 0.8f;       // well enough to come back
+// A player's health comes back by itself when the match's HEALTH REGENERATION option is on (the mode script sets a
+// rate of 11 after 6000 ms without damage for a player of middle weight). A bot's body is not a player's, so the
+// same is done for it here.
+const unsigned long kRecoverAfterMs = 6000;
+const float kRecoverPerSecond = 11.0f;
+const int kOptionHealth = 3, kOptionAim = 4, kAimHardcore = 2;
+const unsigned long kMeleeEveryMs = 3000, kMeleeTakesMs = 1500;
+// The shooting goes on while the target was in the line of fire this short a time ago and is not much farther away.
+const unsigned long kLostSightMs = 2500;
+const float kShootSlack = 5.0f;
+// A moving bot that has not got this far in this time is not getting there that way (some places have no route
+// for the attack move). Closing in, it first tries the plain "walk the nav mesh" task, then leaves that opponent
+// alone for a while and explores.
+const float kProgress = 2.0f;
+const unsigned long kNoProgressMs = 5000, kLeaveAloneMs = 25000;
+// The walk map (walkmap.h): how a bot follows a route on it.
+const unsigned long kFeedEveryMs = 150, kPlanAgainMs = 2500, kSaveEveryMs = 30000, kTrailLegMs = 25000;
+const float kAtPoint = 1.0f;     // a route point counts as reached this near (flat)
+// A running bot cannot turn tightly enough to hit a point close by: it circles it. And the game's straight walk
+// often does not start at all for a point only 1 to 2.5 m away (seen many times: facing the point, speed 0). A bot
+// that stays this near its next point for this long has reached it.
+const float kNearPoint = 2.5f, kStretchHeight = 2.0f;
+const float kNearer = 0.3f;      // ... and a bot that still gets this much nearer its point is neither circling nor standing
+// A bot is on a stretch of its route only when it is about as high as the stretch runs. On the stairs under a stair
+// head, or on the ground beside a raised part, it is not: sent on from there it walked into the wall beside it (seen
+// on the docks: every attacker of a bomb round ended under the same landing). A stair head or foot is therefore
+// walked right up to, and as the game's walk may stop a step short of where it is sent, the bot is sent a little past.
+const float kOnLevel = 0.35f, kPastStairEnd = 0.6f;
+const unsigned long kLabSetEveryMs = 15000;
+const float kSlowWithin = 3.0f;
+const int kSlowPace = 2;
+// Stairs and ramps are narrow: no straight stretch is walked across the point where a route begins to climb or go
+// down this much (a bot beside a stair head ran into the railing). The point cannot be asked for more exactly than
+// kAtPoint: the game's straight walk does not move a body that is already within about 1 m of where it is sent.
+const float kStairRise = 0.6f;
+// A standing bot that has not even turned this near (degrees) the way it was sent is not stopped by anything on
+// its way: it does not answer orders, and is cut out of what it is doing.
+const float kNotTurned = 60.0f, kNotMovingSpeed = 0.2f;
+const unsigned long kCirclesMs = 2000, kNearForgetMs = 1000;
+const unsigned long kLinkShutMs = 120000;  // a level link that was walked before and cannot be walked now: out of routes this long
+const float kOnLink = 3.0f;      // a bot that gets nowhere this near a link of its route was stopped on that link
+const float kCorridor = 0.6f;    // points this near a straight line are walked as one stretch
+const int kKeepHeading = 6;
+const unsigned long kKeepHeadingMs = 4000;
+const float kGoalMoved = 3.0f;   // the goal moved this far: plan again
+const int kTrailTries = 3;
+// A bot that gets nowhere again and again, whatever it tries, is stuck in the map (in a pit, behind a pile): it first
+// tries a jump forward, later it is put back where its body appeared.
+const int kStallsToClimb = 1, kStallsToJump = 3, kStallsToPutBack = 9;
+const float kStraightToGoal = 25.0f;  // a goal without a known way is walked to in a straight line only from this near
+const float kFellBelow = 25.0f;  // this far under the lowest place where a body appeared is under the map
+const float kDropStep = 1.5f;    // a body this much lower than at its last think is dropping
+const float kProbeFrom = 1.0f;   // the ground is looked for from this far above a place
+const float kFloorWithin = 3.0f; // a place has floor when the ground lies no further under it
+const unsigned long kDropSeenMs = 1500, kNoFloorWaitMs = 8000;
+const float kWedged = 0.4f, kHopAtLeast = 1.0f, kHopWithin = 6.0f, kHopHeight = 1.2f, kHopNear = 2.5f, kHopFarther = 3.0f;
+const unsigned long kWedgedMs = 20000;
+// Sent somewhere and still within this room after this long: stuck, whatever it was after in between (a bot that
+// goes back and forth between a goal and an opponent starts each of them afresh and would never count as stuck).
+const float kStandRoom = 1.5f;
+const unsigned long kStoodTooLongMs = 8000;
+const unsigned long kJumpTakesMs = 1200;
+const int kSightLooks = 3;
+const float kLookAhead = 8.0f;   // exploring new ground: how far ahead a bot looks for open space
+const int kLookWays = 12;
+const float kLookHigher = 0.8f;
+const int kDeadEnds = 96;
+const float kDeadEndNear = 2.5f;
+const unsigned long kStuckAfterMs = 3000;  // an exploring run that stands still after this long is stuck
+const unsigned long kLyingTooLongMs = 10000;  // knocked over for this long: the body will not get up by itself
+// A body getting up (after a fall from a ledge, say) takes no orders; one that does not finish getting up in this
+// time is cut out of it, and then the game's word that it is getting up is not believed for a while.
+const unsigned long kGettingUpTooLongMs = 4000, kUpIgnoredMs = 8000;
+const float kBodyInTheWay = 1.3f, kStepAside = 2.0f;  // another body this near a bot that stands: it steps this far aside
+const unsigned long kStepAsideMs = 1200;
+const int kFullHealth = 200;
+const float kStuckSpeed = 0.15f;
+const float kOtherFloor = 2.5f;  // an opponent this much higher or lower is not on the same floor
+const float kNewGround = 3.0f;   // ... and no known point this near means the ground there is new
+const unsigned long kNoEffectMs = 8000;  // shooting this long without hurting the target: push closer
+const unsigned long kPushMs = 4000;
+const float kPushTo = 8.0f;  // no closer than this
+// Two bots a few metres apart with something low between them (a railing, a counter) can shoot for minutes and only
+// graze each other, and a graze heals. Only a real loss of health counts as "my shooting works"; a bot that is
+// already close goes right up to its opponent instead, which takes it round whatever stands between them.
+const int kRealHurt = 40;
+const float kChargeTo = 1.8f;
+const float kGrudgeReach = 1.5f;  // a bot with a grudge takes that opponent when it is at most this much farther than the nearest
+// How the nav mesh serves on this map, as a score: up with every bit of way a route task takes a bot, down with every
+// route task that leaves a bot standing. Low: the bots stop asking for routes and use the walk map.
+const int kNavBest = 4, kNavWorst = -6, kNavPoor = -3, kNavFailCosts = 2;
+// Places worth running to: where players have spawned in this match.
+const int kMaxPlaces = 48;
+const float kSamePlace = 6.0f, kPlaceFarEnough = 10.0f, kRandomRun = 20.0f;
+// The mode script calls this work every 250 ms while its match runs. This long without a call: that script ended.
+const unsigned long kScriptQuietMs = 60000;  // (a mode script can wait 13 s inside one event: Payne Killer)
+const unsigned long kTallyEveryMs = 250;
+
+// Who a bot is: a way of playing that stays with its name. Half of them are plain, so that the characters stand out.
+//  - rusher: closes in before it stands and shoots, and rarely leaves a fight
+//  - anchor: without an opponent it holds a place for a while instead of roaming
+//  - flanker: comes at an opponent it cannot see from the side
+//  - marksman: keeps its distance, carries a rifle
+//  - objective: in a mode with goals it goes for them and fights only who is upon it
+//  - team player: always works with its partner, whatever its skill
+//  - duelist: goes for whoever leads the score
+//  - scavenger: goes a long way for what a fallen fighter leaves behind
+//  - grenadier: nearly always has a grenade
+//  - brawler: gets close and strikes
+//  - newcomer: slow to react, moves less in a fight
+//  - avenger: goes after whoever killed it last
+//  - wildcard: nobody knows which way it steps
+enum class Persona { Plain, Rusher, Anchor, Flanker, Marksman, Objective, TeamPlayer, Duelist, Scavenger, Grenadier, Brawler, Newcomer, Avenger, Wildcard };
+enum : int { kAnyKit = -1, kSmg, kRifle, kShotgun, kPistol };
+struct Traits {
+    const char* title;
+    float stands;         // it stands and shoots from its weapon's distance times this
+    float leans;          // added to how much a move in a fight goes toward (+) or away from (-) the opponent
+    uint32_t nerve;       // of 100: how much of its skill's readiness to leave a lost fight it has
+    uint32_t carries;     // of 100 lives, how many start with a grenade (0: as its skill says)
+    float strikes;        // from how near it strikes instead of shooting
+    unsigned long slow;   // added to its reaction time
+    int kit;              // the kind of weapon it likes
+};
+const Traits kTraits[] = {
+    {"plain", 1.0f, 0.0f, 100, 0, 2.5f, 0, kAnyKit},
+    {"a rusher", 0.6f, 0.4f, 40, 0, 2.5f, 0, kSmg},
+    {"an anchor", 1.1f, -0.2f, 120, 0, 2.5f, 0, kRifle},
+    {"a flanker", 0.9f, 0.0f, 100, 0, 2.5f, 0, kSmg},
+    {"a marksman", 1.25f, -0.4f, 120, 0, 2.5f, 0, kRifle},
+    {"an objective player", 1.0f, 0.0f, 100, 0, 2.5f, 0, kAnyKit},
+    {"a team player", 1.0f, 0.0f, 100, 0, 2.5f, 0, kAnyKit},
+    {"a duelist", 0.9f, 0.2f, 60, 0, 2.5f, 0, kPistol},
+    {"a scavenger", 1.0f, 0.0f, 130, 0, 2.5f, 0, kAnyKit},
+    {"a grenadier", 1.0f, 0.0f, 100, 90, 2.5f, 0, kAnyKit},
+    {"a brawler", 0.5f, 0.6f, 30, 0, 4.5f, 0, kShotgun},
+    {"a newcomer", 1.0f, 0.0f, 150, 0, 2.5f, 500, kPistol},
+    {"an avenger", 1.0f, 0.2f, 50, 0, 2.5f, 0, kAnyKit},
+    {"a wildcard", 1.0f, 0.0f, 100, 0, 2.5f, 0, kAnyKit},
+};
+// The bots there are. The first ones are the regulars; `crew`: the tag some carry ("" none).
+struct Character {
+    const char* name;
+    Persona persona;
+    const char* crew;
+};
+const Character kCharacters[] = {
+    {"Rook", Persona::Plain, ""},        {"Vega", Persona::Rusher, "NOIR"},    {"Marlowe", Persona::Marksman, "HBKN"}, {"Quinn", Persona::Plain, ""},
+    {"Sable", Persona::Flanker, "NOIR"}, {"Dutch", Persona::Anchor, "HBKN"},   {"Novak", Persona::Plain, ""},          {"Ines", Persona::Duelist, ""},
+    {"Brask", Persona::Brawler, "PKLR"}, {"Calla", Persona::Plain, ""},        {"Teo", Persona::Newcomer, ""},         {"Wren", Persona::Scavenger, "PKLR"},
+    {"Ossian", Persona::Plain, "HBKN"},  {"Mirek", Persona::Grenadier, ""},    {"Juno", Persona::Avenger, "NOIR"},     {"Hale", Persona::Plain, ""},
+    {"Pike", Persona::Objective, "PKLR"}, {"Corvo", Persona::Plain, ""},       {"Lux", Persona::Wildcard, ""},         {"Mags", Persona::TeamPlayer, "HBKN"},
+    {"Rourke", Persona::Plain, ""},      {"Sil", Persona::Rusher, ""},         {"Tamsin", Persona::Plain, ""},         {"Oleg", Persona::Anchor, ""},
+    {"Bex", Persona::Plain, "PKLR"},     {"Kasimir", Persona::Marksman, ""},   {"Nadia", Persona::Plain, ""},          {"Rafe", Persona::Flanker, ""},
+    {"Dima", Persona::Plain, ""},        {"Yara", Persona::Duelist, "NOIR"},
+};
+const int kCharacterCount = sizeof kCharacters / sizeof kCharacters[0];
+const int kRegularsOf10 = 6;  // with "regulars" on, this many of ten bots of a match are the first names; the others are drawn
+
+// How it went between each bot and the human in earlier matches (the file "MP3Kex.rivals" next to the plugin: a
+// line per bot, its name, how often it killed the human, how often the human killed it). With "regulars" on, a bot
+// that is well behind comes into a match with a grudge (banter.h).
+struct Record {
+    int won = 0, lost = 0;
+};
+Record g_records[kCharacterCount];
+bool g_recordsRead = false, g_recordsChanged = false;
+const int kRivalBehind = 4;
+
+void RecordsRead() {
+    if (g_recordsRead) return;
+    g_recordsRead = true;
+    wchar_t path[260];
+    LogicFile(L"MP3Kex.rivals", path);
+    FILE* file = _wfopen(path, L"r");
+    if (!file) return;
+    char name[32];
+    int won = 0, lost = 0;
+    while (fscanf(file, "%31s %d %d", name, &won, &lost) == 3) {
+        for (int i = 0; i < kCharacterCount; ++i) {
+            if (!strcmp(kCharacters[i].name, name)) g_records[i] = {won, lost};
+        }
+    }
+    fclose(file);
+}
+
+void RecordsSave() {
+    if (!g_recordsChanged) return;
+    g_recordsChanged = false;
+    if (LabOption("background")) return;  // (a hidden lab run's human stands still: not the owner's record)
+    wchar_t path[260];
+    LogicFile(L"MP3Kex.rivals", path);
+    FILE* file = _wfopen(path, L"w");
+    if (!file) return;
+    for (int i = 0; i < kCharacterCount; ++i) {
+        if (g_records[i].won || g_records[i].lost) fprintf(file, "%s %d %d\n", kCharacters[i].name, g_records[i].won, g_records[i].lost);
+    }
+    fclose(file);
+}
+
+// Who plays in the next match, in the order they join (places in kCharacters): drawn for a number of bots, kept
+// until a match with them is over. With "regulars" on, most are the first names, the same every match, and the
+// others are drawn; else all are the first names.
+int g_roster[kMaxBots] = {};
+int g_rosterFor = -1;
+uint32_t g_rosterSeed = 0;
+void DrawRoster(int wanted, uint32_t seed) {
+    const bool regulars = SettingsNow().regulars && !LabOption("samebots");
+    const int key = regulars ? wanted : 0;
+    if (g_rosterFor == key) return;
+    g_rosterFor = key;
+    bool taken[kCharacterCount] = {};
+    const int fixed = regulars ? (wanted * kRegularsOf10 + 9) / 10 : kMaxBots;
+    uint32_t dice = seed * 2654435761u + 12345u;
+    for (int i = 0; i < kMaxBots; ++i) {
+        int pick = i;
+        if (i >= fixed) {
+            do {
+                dice = dice * 1664525u + 1013904223u;
+                pick = fixed + (int)((dice >> 8) % (uint32_t)(kCharacterCount - fixed));
+            } while (taken[pick]);
+        }
+        taken[pick] = true;
+        g_roster[i] = pick;
+    }
+}
+
+const Character* CharacterOf(const char* name) {
+    for (const Character& one : kCharacters) {
+        if (!strcmp(one.name, name)) return &one;
+    }
+    return &kCharacters[0];
+}
+
+enum class Step { Joining, Fighting, Down };
+const int kFallenKept = 12;
+const float kNoticeWithin = 9.0f, kHearWithin = 30.0f;  // an opponent this near is noticed whichever way the bot looks; shots are heard from this far
+const unsigned long kHitAlertsMs = 3000;                // a bot that was hit looks all round for this long
+const int kPillsAtStart = 6;  // (game) painkillers a player starts a life with when health does not come back by itself
+
+const int kMaxRoute = 48;
+
+enum class Doing { Nothing, Exploring, ClosingIn, Walking, Trail, Straight, Shooting, Melee, Goal, Running };
+
+struct Member {
+    uint32_t slot = 0;
+    const char* name = "";
+    Step step = Step::Joining;
+    unsigned long since = 0;      // when the current step began
+    unsigned long bodySince = 0;  // since when the present body has been seen alive, 0 = not yet
+    unsigned long lastThink = 0, lastOrder = 0;
+    bool armed = false, hurt = false;
+    int lives = 0;
+    // What the body was last told to do, and about whom.
+    Doing doing = Doing::Nothing;
+    uint32_t target = 0;          // the slot it is after, kSlots = nobody
+    float lastDistance = 0;
+    bool lastClear = false;
+    unsigned long lastClearAt = 0, lastMelee = 0;
+    uint32_t lastClearWhom = kSlots;  // whom it last had in its line of fire
+    int grenades = 0;                 // grenades left in this life (see ThrowGrenade)
+    unsigned long grenadeLandsAt = 0; // a thrown grenade is on its way and appears then, at grenadePlace, with grenadeFuse seconds left
+    Spot grenadePlace;
+    float grenadeFuse = 0;
+    unsigned long vaultAt = 0;        // a climb onto a ledge is under way: the body is set on vaultTo then (see Vault)
+    Spot vaultTo;
+    Spot stillSpot;                   // where it has not moved a step from since `stillSince`
+    unsigned long stillSince = 0;
+    unsigned long couldShootSince = 0;  // since when an opponent has been there to shoot at, 0 = none is
+    uint32_t couldShootWhom = 0;
+    const Skill* skill = &kSkills[2];
+    const Character* who = &kCharacters[0];
+    const Traits* traits = &kTraits[0];
+    int kit = kAnyKit;                // the kind of weapon it has changed to in this match (kAnyKit: what it likes)
+    Spot at;                          // where it was at its last thought
+    int pills = 0;                    // painkillers in its pocket (Painkiller, Loot)
+    unsigned long lootNotBefore = 0;
+    uint32_t lastKiller = kSlots;     // who killed it last, how often in a row, and from how far
+    int sameKiller = 0;
+    float killedFrom = 0;
+    uint32_t avenge = kSlots;         // an opponent it goes after wherever they are, until avengeUntil (Tally)
+    unsigned long avengeUntil = 0;
+    bool following = false;           // teamwork: on its way to the one it follows (Follow)
+    Spot nowhereSpot;                 // where it was when it last got somewhere (GoesNowhere)
+    unsigned long nowhereSince = 0;
+    unsigned long hideUntil = 0;      // cover: until then it stays out of its opponent's sight (Hides)
+    uint32_t hideTarget = 0;          // ... the opponent it hides from
+    Spot hideFrom;                    // ... where it stood before, and steps out to again
+    bool ducked = false;              // ... it has been told to duck
+    unsigned long followNotBefore = 0;
+    Spot anchorAt;                    // an anchor: the place it holds until anchorUntil (Hold)
+    unsigned long anchorUntil = 0, anchorNotBefore = 0;
+    unsigned long pushAfter = 0;      // tricks: its grenade goes off then, and it goes in after it
+    unsigned long coverSince = 0, coverUntil = 0, coverNotBefore = 0;  // sent into cover then, until then (0: it is not); see TakeCover
+    bool coverIn = false;             // ... and the game has said it is in cover
+    Spot huntSpot;                    // tricks: where an opponent it has killed will likely come from, worth going to until huntSpotUntil
+    unsigned long huntSpotUntil = 0;
+    const Weapon* weapon = &kWeapons[0];  // what the present body carries
+    unsigned long exploringSince = 0;  // 0 = not exploring
+    Spot goal;                    // where it is exploring to
+    bool exploreByRoute = false;  // ... by a task that needs the nav mesh
+    Spot progressSpot;            // where the bot was when it last got somewhere while moving, and when that was
+    unsigned long progressAt = 0;
+    unsigned long effectAt = 0;   // when its shooting at the present target began or last hurt them
+    int effectFrom = 0;           // the target's health at that time
+    bool charges = false;         // its push goes right up to the opponent
+    int targetHealth = 0;
+    unsigned long pushUntil = 0;  // until then it moves closer instead of shooting
+    // Its way along the walk map (walkmap.h): point numbers, the next one to reach, the one it was last sent to.
+    int route[kMaxRoute] = {};
+    int routeCount = 0, routeNext = 0, routeLeg = -1;
+    bool routeEnd = false;        // past the last point: the last steps go straight to the goal
+    int toward = -1;            // the walk map point it was last sent to, and when: a new plan does not turn it back
+    unsigned long towardAt = 0;
+    int nearPoint = -1;           // the map point it has been near since `nearSince` while sent to it (see kNearPoint)
+    unsigned long nearSince = 0, nearSeen = 0;
+    float nearBest = 0;           // ... and the nearest it has been to it (the clock starts again while it still gets nearer)
+    unsigned long labSetAt = 0;   // lab ("bombtest"): when it was last set on a bomb site
+    Spot routeGoal;
+    unsigned long routePlannedAt = 0;
+    int trailFails = 0;           // how often a learned route to the present target did not work
+    unsigned long movedAt = 0;    // when it was last seen moving
+    int stalls = 0;               // how often in a row it got nowhere, whatever it tried
+    unsigned long holdUntil = 0;  // no new order before then (a jump is under way)
+    Spot spawnSpot;               // where the present body appeared
+    bool spawnKnown = false;
+    unsigned long lyingSince = 0;  // knocked over and not up again yet
+    bool adopted = false;         // taken over from an earlier load of this library: its body did not just appear
+    unsigned long moveSince = 0;  // since when it has been closing in the present way
+    Spot hopSpot;                 // where the last wedge rescue set it down, when, and how many in a row
+    unsigned long hopAt = 0;
+    int hops = 0;
+    bool careful = false;         // after getting stuck on a route: point by point, no straight stretches
+    bool exploreOnTrail = false;
+    unsigned long legSince = 0;   // when the present exploring goal was chosen
+    unsigned long leaveAloneUntil[kSlots] = {};  // per slot: an opponent it could not reach is left alone until then
+    int group = -1;               // the relationship group its present body is in
+    bool special = false;         // Payne Killer: its present body has been given a special's weapons
+    // Gang Wars: the goal it goes for (-1 = none; see kGoalBag), how often it got nowhere on the way, and until
+    // when it leaves goals alone after that.
+    int modeGoal = -1, goalFails = 0;
+    unsigned long noGoalUntil = 0;
+    unsigned long atGoalSince = 0;  // bomb round: since when it has been busy at its site (0 = it is not)
+    float height = 0;               // how high the body was at its last think, and when (0: not known)
+    unsigned long heightAt = 0, waitingSince = 0;  // since when the game holds it frozen for the map's floor
+    Spot stallSpot;                 // where it stood the last time it got nowhere, and when
+    unsigned long stallAt = 0;
+    Spot jumpFrom;                  // where it last tried to climb or jump out of being stuck, and when (0 = told already)
+    unsigned long jumpAt = 0;
+    bool jumpClimbs = false;
+    unsigned long upSince = 0, upIgnoreUntil = 0;  // getting up since then (0 = it is not); see kGettingUpTooLongMs
+    Spot standSpot;                 // where it has stood since `standSince` although it was sent somewhere
+    unsigned long standSince = 0;
+    int health = 0;                 // its body's health at the last think (0: not looked yet), and when it last lost some
+    unsigned long hurtAt = 0, recoverAt = 0;
+    float recoverOwed = 0;          // (parts of a health point that have not been given yet)
+    int foesSeen = 0, friendsNear = 0;  // opponents in its sight and team mates near it at the last look (ChooseTarget)
+    unsigned long backOffUntil = 0, backOffNotBefore = 0;  // backing off until then (0: it is not); no new decision before
+    // A shoot-out (FightMove): when its present standing burst began, the burst after which a move was last
+    // thought about, and the move that is under way (moveUntil 0: none): from where to where, on which side of
+    // its line of fire (1 left, -1 right), and its own and the opponent's health when it set out.
+    unsigned long burstAt = 0, moveThoughtAt = 0, moveUntil = 0;
+    Spot moveFrom, moveTo;
+    int moveSide = 1, moveHealth = 0, moveTargetHealth = 0;
+    bool moveFired = false;       // seen firing during its present move
+    Spot backOffTo;
+    uint32_t backOffFrom = 0;       // ... the slot it is backing off from
+};
+
+struct Squad {
+    bool match = false;
+    unsigned long lastWork = 0, playerSince = 0, lastJoin = 0, lastReport = 0;
+    unsigned long threwAt[3] = {};  // when each team (and, last, those without a team) last threw a grenade
+    bool askFloor = true;  // see Floored
+    bool playerSeen = false, playerPlaced = false;  // see SquadWork: bots wait for the human's first place
+    Spot playerFirst;
+    unsigned long placedAt = 0;
+    int wanted = 0, count = 0, failed = 0;
+    int experience = -1;  // the human's experience as last read (-1: not yet in this match)
+    int round = -1, roundKind = -1;  // Gang Wars: the round and its kind as last logged
+    unsigned long heldAt = 0;        // when the game last held everybody (EverybodyHeld)
+    Member members[kMaxBots];
+    Spot places[kMaxPlaces];
+    int placeCount = 0;
+    uint32_t dice = 0;
+    uint32_t player = 0;  // the human player's fighter
+    // Twelve of the game's maps have no nav mesh: there the tasks that find a route do nothing at all. Learned per
+    // match from how those tasks get on; on such a map bots only walk in straight lines.
+    int navScore = 0;
+    bool navPoorLogged = false;
+    int level = 0;        // the game's number for the level of this match
+    unsigned long lastFeed = 0, lastSave = 0;
+    int looksLogged = 0, linksLogged = 0, circlesLogged = 0;
+    bool chatty = false;  // lab aid: every exploring decision is logged
+    bool learn = false;   // lab aid: no fighting, the bots only explore, to fill the walk map of the level quickly
+    Spot deadEnds[kDeadEnds];  // where exploring runs got stuck, newest over oldest
+    int deadEndCount = 0;
+    bool parade = false;  // lab aid: no fighting, the bots line up in front of the human (to look at them)
+    // The score at the last look (Tally).
+    bool tallied[kSlots] = {};
+    int kills[kSlots] = {}, deaths[kSlots] = {};
+    unsigned long lastTally = 0;
+    bool deathmatch = false;  // every fighter for itself (Payne Killer too): each bot has its own look
+    bool payneKiller = false, openSeason = false;  // (see kSpecialCount)
+    bool runAndStun = false;                       // (see ArmForRunAndStun)
+    unsigned lobbyVisits = 0;                      // LobbyVisits() when the match began
+    const uint8_t* specials = nullptr;             // the mode script's table of specials, once found
+    bool recover = false, gameRecovers = false;    // bots' health comes back (see kRecoverAfterMs); the game does it itself
+    int playerHealth = 0;                          // lab aid "healthlog": the human's health as last logged
+    unsigned long playerHurtSince = 0;             // ... when its health began to fall
+    int playerHurtFrom = 0;                        // ... from this much
+    // Moves in shoot-outs in this match (FightMove): how many, how many of them got the bot nowhere, during how
+    // many the opponent lost health, and the way covered. `movePlain`: the game's walk-while-aiming task does not
+    // move bodies on this map, a plain walk is used.
+    int moves = 0, movesNowhere = 0, movesThatHurt = 0, movesNoRoom = 0, movesFired = 0;
+    int nowhere = 0, hides = 0;  // bots started again somewhere else (GoesNowhere); times a bot waited out of sight (Hides)
+    float movedMetres = 0;
+    bool movePlain = false;
+    // Where fighters fell in this match, newest over oldest: bots are drawn there ("focus"), and a fallen fighter
+    // leaves a painkiller behind (Loot).
+    struct Fallen {
+        Spot at;
+        unsigned long when = 0;
+        bool looted = false;
+    } fallen[kFallenKept];
+    int fallenCount = 0;
+    Spot appeared[kSlots];  // where each player's body last appeared (appearedKnown)
+    bool appearedKnown[kSlots] = {};
+    int coversTried = 0, coversTaken = 0;  // TakeCover in this match: bots sent into cover, and those the game then said were in cover
+    bool coverOff = false;                 // ... the game's cover task does nothing for bots here
+    bool regenerates = false;  // the match's rule: a player's health comes back (so no painkillers at the start)
+    bool specialsLooked = false;
+};
+
+Squad g;
+
+Spot Where(void* thread, uint32_t handle) {
+    CommandResult at = Call(thread, kGetPedCoords, handle);
+    return {at.Float(0), at.Float(1), at.Float(2)};
+}
+
+bool Living(void* thread, uint32_t handle) {
+    return Call(thread, kDoesPedExist, handle).Bool() && !Call(thread, kIsPedDead, handle).Bool();
+}
+
+uint32_t Dice(uint32_t sides);
+uint32_t Called(const Member& member, int team, const Spot& here);
+uint32_t Leader(uint32_t notSlot, int team);
+bool FightPlace(const Spot& here, unsigned long now, Spot* where);
+struct Skill;
+const Skill* SkillWanted(uint32_t slot);
+int LevelOf(const Skill* skill, const char* name);
+
+bool IsOurs(uint32_t slot) {
+    for (int i = 0; i < g.count; ++i) {
+        if (g.members[i].slot == slot) return true;
+    }
+    return false;
+}
+
+// One more bot: into the lowest slot nobody holds, a few steps from the player (the mode script moves it to a spawn
+// point when it lets it play).
+void BringOneIn(void* thread, uint32_t player, unsigned long now) {
+    uint32_t slot = 0;
+    for (uint32_t tried = 1; tried < kSlots && !slot; ++tried) {
+        if (!IsOurs(tried) && !Call(thread, kSevPlayerIsValidSlot, tried).Bool()) slot = tried;
+    }
+    g.lastJoin = now;
+    if (!slot) {
+        Log("squad: no free player slot for bot %d of %d", g.count + 1, g.wanted);
+        g.wanted = g.count;
+        return;
+    }
+    g.dice ^= (uint32_t)now * 2654435761u;  // (the dice fall differently in every match)
+    DrawRoster(g.wanted, g_rosterSeed ^= (uint32_t)now);
+    const Character* who = &kCharacters[g_roster[g.count % kMaxBots]];
+    const char* name = who->name;
+    uint32_t model = (uint32_t)Call(thread, kGetPedModel, player).Int();
+    float heading = Call(thread, kGetPedHeading, player).Float();
+    float side = (g.count % 2 ? 1.5f : -1.5f) * (float)(g.count / 2 + 1);
+    CommandResult spot = Call(thread, kGetOffsetFromPed, player, side, -2.0f, 0.0f);
+    // Its own look where everybody chooses one (in team modes the game dresses the bots as their gang). A body the
+    // game has not loaded yet is not made: the bot then starts in the human's and gets its own with its next life.
+    const uint32_t look = g.deathmatch && !LabOption("nolooks") ? LookForBot(thread, slot, g.count) : 0;
+    const bool looked = look && BridgeJoin(thread, slot, look, spot.Float(0), spot.Float(1), spot.Float(2), heading, name);
+    if (look && !looked) Log("squad: %s's own body is not loaded yet; it starts in the usual one", name);
+    if (!looked && !BridgeJoin(thread, slot, model, spot.Float(0), spot.Float(1), spot.Float(2), heading, name)) {
+        if (++g.failed >= 3) {
+            Log("squad: bringing a bot in failed three times; staying at %d bot(s)", g.count);
+            g.wanted = g.count;
+        }
+        return;
+    }
+    Member& member = g.members[g.count++];
+    member = Member{};
+    member.slot = slot;
+    member.name = name;
+    member.who = who;
+    member.traits = &kTraits[(int)(LabOption("plain") ? Persona::Plain : who->persona)];
+    member.skill = SkillWanted(slot);
+    member.since = now;
+    member.target = kSlots;
+    member.lives = 1;
+    Log("squad: %s is bot %d of %d, in player slot %u: %s, level %d, %s%s%s", name, g.count, g.wanted, (unsigned)slot, member.skill->title,
+        LevelOf(member.skill, name), member.traits->title, who->crew[0] ? ", crew " : "", who->crew);
+    if (look && !looked) LookGo(slot);
+    BridgeKeepNote(now);
+}
+
+// The skill a bot plays with: a lab option of this run, else the settings file. "mixed": one after the other.
+// How each skill fires (same order as kSkills): shots in a burst, seconds between shots and between bursts, and of
+// 100 bursts how many go exactly where the bot aims (the rest have the game's own spread for its AI template).
+struct Fire {
+    int shotsFrom, shotsTo;
+    float shotFrom, shotTo, burstFrom, burstTo;
+    uint32_t sure;
+};
+const Fire kFire[] = {
+    {2, 3, 0.20f, 0.32f, 1.10f, 1.70f, 0},
+    {3, 4, 0.16f, 0.24f, 0.90f, 1.30f, 0},
+    {3, 5, 0.12f, 0.18f, 0.65f, 1.00f, 8},
+    {4, 6, 0.10f, 0.14f, 0.45f, 0.75f, 16},
+    {5, 8, 0.08f, 0.12f, 0.30f, 0.50f, 28},
+    {6, 10, 0.07f, 0.10f, 0.20f, 0.35f, 40},
+};
+static_assert(sizeof kFire / sizeof kFire[0] == kSkillCount, "one way of firing per skill");
+
+// Cover by own judgement (Hides): how long a hurt bot of each skill waits out of its opponent's sight; 0 = it does not hide.
+const unsigned long kHideMs[] = {0, 0, 0, 2000, 3000, 4000};  // per skill: how long it waits out of sight
+static_assert(sizeof kHideMs / sizeof kHideMs[0] == kSkillCount, "one waiting time per skill");
+
+// Lab word "firetrial": the match goes through three ways of firing, a minute each, to measure them against each
+// other (0 the game's own pattern, 1 the skill's pattern, 2 the skill's pattern with every burst sure).
+int FireTrial(unsigned long now) { return LabOption("firetrial") ? (int)(now / 60000 % 3) : -1; }
+
+void SetFire(void* thread, const Member& member, uint32_t handle, unsigned long now) {
+    const Fire& fire = kFire[member.skill - kSkills];
+    const int trial = FireTrial(now);
+    const bool own = trial >= 0 ? trial > 0 : !LabOption("nocustomfire");
+    Call(thread, kOverridePedFiringPatternCustom, handle, own ? 1 : 0);
+    if (!own) return;
+    Call(thread, kSetPedCustomFiringPatternShotsPerBurst, handle, fire.shotsFrom, fire.shotsTo);
+    Call(thread, kSetPedCustomFiringPatternTimeBetweenShots, handle, fire.shotFrom, fire.shotTo);
+    Call(thread, kSetPedCustomFiringPatternTimeBetweenBursts, handle, fire.burstFrom, fire.burstTo);
+}
+
+// Before each burst: is this one sure?
+void SetSure(void* thread, const Member& member, uint32_t handle, unsigned long now) {
+    const int trial = FireTrial(now);
+    const bool sure = trial >= 0 ? trial == 2 : LabOption("perfect") || (!LabOption("noperfect") && Dice(100) < kFire[member.skill - kSkills].sure);
+    Call(thread, kSetPedPerfectAccuracyOverride, handle, sure ? 1 : 0);
+}
+
+const Skill* SkillWanted(uint32_t slot) {
+    if (LabOption("mixed")) return &kSkills[(slot + kSkillCount - 1) % kSkillCount];  // (the first bot is the weakest)
+    for (const Skill& skill : kSkills) {
+        if (LabOption(skill.name)) return &skill;
+    }
+    for (const auto& old : kOldSkillWords) {
+        if (LabOption(old.word)) return &kSkills[old.skill];
+    }
+    const SkillChoice choice = SettingsNow().skill;
+    return choice == SkillChoice::Mixed ? &kSkills[(slot + kSkillCount - 1) % kSkillCount] : &kSkills[(size_t)choice];
+}
+
+// The level a bot shows: inside the range of its skill, always the same one for the same bot.
+int LevelOf(const Skill* skill, const char* name) {
+    uint32_t mix = 2166136261u;
+    for (const char* p = name; *p; ++p) mix = (mix ^ (uint8_t)*p) * 16777619u;
+    return skill->levelFrom + (int)(mix % (uint32_t)(skill->levelTo - skill->levelFrom + 1));
+}
+
+// The game's "set this fighter's AI template" command takes the template's name as a script text. Its handler turns
+// that into a plain text and calls the function that does the work; that function is called here with a plain text.
+// Both are checked against the code this was written for before use.
+#if defined(_WIN32) && !defined(_WIN64)
+using TemplateFn = void(__cdecl*)(uint32_t ped, const char* name);
+#else
+using TemplateFn = void (*)(uint32_t, const char*);
+#endif
+TemplateFn g_setTemplate = nullptr;
+bool g_templateLooked = false;
+
+bool CodeIs(const uint8_t* code, const char* pattern, size_t length) {
+    return IsGameMemory(code, length) && FindPattern(code, code + length, pattern).first == code;
+}
+
+void SetAiTemplate(uint32_t handle, const char* name) {
+    if (!g_templateLooked) {
+        g_templateLooked = true;
+        auto handler = (const uint8_t*)NativeHandler(kSetPedAiTemplate);
+        if (handler && CodeIs(handler, "8B 54 24 04 8B 42 0C 8B 12 56 8B 30 8D 48 04 52 E8 ? ? ? ? 50 56 E8", 24)) {
+            int32_t rel = 0;
+            memcpy(&rel, handler + 24, sizeof rel);
+            const uint8_t* function = handler + 28 + rel;
+            if (CodeIs(function, "8B 44 24 04 57 50 E8", 7)) g_setTemplate = (TemplateFn)function;
+        }
+        if (!g_setTemplate) Log("squad: the game's AI template command does not look as expected; bots keep the game's default aim");
+    }
+    if (g_setTemplate) g_setTemplate(handle, name);
+}
+
+uint32_t Dice(uint32_t sides) {
+    g.dice = g.dice * 1664525u + 1013904223u;
+    return sides ? (g.dice >> 8) % sides : 0;
+}
+
+// The weapon a bot likes to carry: each bot its own, by its place in the squad. Lab option "startweapon": all carry
+// the weapon the mode scripts hand out.
+int KitOf(const Weapon& weapon) {
+    return !strncmp(weapon.name, "SMG", 3) ? kSmg : !strncmp(weapon.name, "RIFLE", 5) ? kRifle : !strncmp(weapon.name, "SHOTGUN", 7) ? kShotgun : kPistol;
+}
+
+// A bot of the lowest two skills has a low level and carries what a new player has: a pistol or a small gun. The
+// others carry the kind their persona likes, or the kind they have changed to (KitAfterDeath).
+const Weapon* WeaponWanted(const Member& member) {
+    const int others = (int)(sizeof kWeapons / sizeof kWeapons[0]) - 1, place = (int)(&member - g.members);
+    if (LabOption("startweapon")) return &kWeapons[0];
+    int kit = member.kit != kAnyKit ? member.kit : member.traits->kit;
+    if (member.skill - kSkills < 2 && member.kit == kAnyKit && kit != kPistol) kit = place % 2 ? kPistol : kSmg;
+    if (kit == kAnyKit || LabOption("anykit")) return &kWeapons[1 + place % others];
+    for (int i = 0; i < others; ++i) {
+        const Weapon& weapon = kWeapons[1 + (place + i) % others];
+        if (KitOf(weapon) == kit) return &weapon;
+    }
+    return &kWeapons[1 + place % others];
+}
+
+void AddPlace(const Spot& spot) {
+    for (int i = 0; i < g.placeCount; ++i) {
+        if (Between(g.places[i], spot) < kSamePlace) return;
+    }
+    if (g.placeCount < kMaxPlaces) g.places[g.placeCount++] = spot;
+}
+
+const char* DoingText(const Member& member) {
+    if (member.hurt) return "going down";
+    switch (member.doing) {
+        case Doing::Exploring: return "exploring";
+        case Doing::ClosingIn: return "closing in";
+        case Doing::Walking: return "walking up";
+        case Doing::Trail: return "following a learned route";
+        case Doing::Straight: return "walking straight at them";
+        case Doing::Shooting: return "shooting";
+        case Doing::Melee: return "striking";
+        case Doing::Goal: return member.modeGoal == kGoalBackOff ? "backing off" : "after a goal of its mode";
+        case Doing::Running: return "running from a stunner";
+        default: return "idle";
+    }
+}
+
+// The game only keeps the map's collision loaded around the human player, and a fighter standing where it is not
+// loaded is frozen: it cannot move, and does not even fall when it is shot dead. This flag, which the co-op scripts
+// set on each of their fighters, makes the game keep collision loaded around the body as well.
+void NewBody(void* thread, Member& member, uint32_t handle, unsigned long now) {
+    const bool waiting = Call(thread, kIsPedWaitingForWorldCollision, handle).Bool();
+    Call(thread, kSetLoadCollisionForPedFlag, handle, 1);
+    // Bots die when they are shot down; the game's last man standing (lying wounded, getting up again) is for players.
+    Call(thread, kSetPedDiesWhenInjured, handle, 1);
+    if (waiting) Log("squad: %s's new body was frozen, waiting for the map's collision around it", member.name);
+    member.step = Step::Fighting;
+    member.since = member.bodySince = now;
+    BanterSpawned(member.slot, now);
+    member.armed = member.hurt = false;
+    member.doing = Doing::Nothing;
+    member.target = kSlots;
+    member.exploringSince = member.progressAt = member.lastOrder = member.pushUntil = member.lyingSince = 0;
+    member.nowhereSince = member.hideUntil = 0;
+    member.ducked = false;
+    member.routeCount = 0;
+    member.exploreOnTrail = false;
+    WalkMapLost((int)member.slot);
+    Call(thread, kRequestWeapon, WeaponWanted(member)->hash);  // so that the game has it loaded when the body is armed
+    Call(thread, kRequestWeapon, kGrenade);
+    // (Some lives start with a grenade, more of them for a better bot: Skill.)
+    member.grenades = Dice(100) < (member.traits->carries ? member.traits->carries : member.skill->throwCarries) ? 1 : 0;
+    member.grenadeLandsAt = 0;
+    member.vaultAt = 0;
+    member.health = 0;
+    member.hurtAt = now;
+    member.backOffUntil = member.backOffNotBefore = 0;
+    member.burstAt = member.moveThoughtAt = member.moveUntil = 0;
+    member.pills = g.regenerates ? 0 : kPillsAtStart;
+    member.following = false;
+    member.anchorUntil = member.pushAfter = member.coverUntil = member.coverNotBefore = 0;
+}
+
+// The body's relationship group: its team's, or its own where everybody fights everybody (a free-for-all, and
+// team 0 of Payne Killer while a special's place is free; its own group is then also set against both teams').
+void TakeSide(void* thread, Member& member, uint32_t handle, int team) {
+    const bool alone = team < 0 || (g.openSeason && team == 0);
+    const int group = alone ? kFirstPlayerGroup + (int)member.slot : kFirstTeamGroup + team;
+    if (group == member.group) return;
+    member.group = group;
+    Call(thread, kSetPedRelationshipGroup, handle, group);
+    if (!alone || team < 0) return;
+    for (int other = kFirstTeamGroup; other < kFirstTeamGroup + 2; ++other) {
+        Call(thread, kSetRelationshipBetweenRelGroups, kHate, group, other);
+        Call(thread, kSetRelationshipBetweenRelGroups, kHate, other, group);
+    }
+}
+
+// Payne Killer: the mode script's table of specials, or null. Looked for once per match.
+// Whether the words at a global look like the table of specials; gives the two looks (avatar slot hashes).
+bool LooksLikeSpecials(const uint8_t* at, uint32_t looks[kSpecialCount]) {
+    uint32_t count = 0;
+    if (!at || !IsReadableMemory(at, 4 + kSpecialCount * kSpecialWords * 4) || !ReadMemory(at, &count) || count != kSpecialCount) return false;
+    for (int i = 0; i < kSpecialCount; ++i) {
+        const uint8_t* entry = at + 4 + i * kSpecialWords * 4;
+        int32_t player = 0;
+        uint32_t state = 0, step = 0;
+        ReadMemory(entry + kSpecialPlayer * 4, &player);
+        ReadMemory(entry + kSpecialState * 4, &state);
+        ReadMemory(entry + kSpecialLook * 4, &looks[i]);
+        ReadMemory(entry + kSpecialStep * 4, &step);
+        if (player < -1 || player >= (int)kSlots || state >= kSpecialStates || step >= kSpecialSteps || looks[i] <= 0xFFFF) return false;
+    }
+    return looks[0] != looks[1];
+}
+
+const uint8_t* Specials() {
+    if (g.specialsLooked) return g.specials;
+    g.specialsLooked = true;
+    uint32_t looks[kSpecialCount] = {};
+    int number = kSpecialsGlobal;
+    const uint8_t* at = BridgeGlobal(number);
+    for (int tried = kGlobalsFrom; !LooksLikeSpecials(at, looks) && tried < kGlobalsTo; ++tried) {
+        number = tried;
+        at = BridgeGlobal(number);
+        if (!at) break;
+    }
+    if (!LooksLikeSpecials(at, looks)) {
+        Log("squad: Payne Killer: the mode script's table of specials was not found; a special bot keeps its own weapons");
+        return nullptr;
+    }
+    g.specials = at;
+    Log("squad: Payne Killer: the mode script's table of specials is its global %d (looks 0x%08X and 0x%08X)", number, (unsigned)looks[0], (unsigned)looks[1]);
+    return at;
+}
+
+// Payne Killer: each special's place is in use only with enough players in the match (Passos asks for 5). The mode
+// script counts them when the match starts and when somebody joins or leaves, which is before the bots are in, so the
+// same rule is kept here with the bots counted. Gives the number of places in use.
+int KeepSpecialPlaces(int players) {
+    uint32_t looks[kSpecialCount] = {};
+    const uint8_t* table = g.specials ? g.specials : BridgeGlobal(kSpecialsGlobal);
+    if (!LooksLikeSpecials(table, looks)) return kSpecialCount;
+    int places = 0;
+    for (int i = 0; i < kSpecialCount; ++i) {
+        uint8_t* entry = const_cast<uint8_t*>(table) + 4 + i * kSpecialWords * 4;
+        uint32_t inUse = 0, state = 0;
+        int32_t needs = 0;
+        if (!ReadMemory(entry + kSpecialInUse * 4, &inUse) || !ReadMemory(entry + kSpecialState * 4, &state) || !ReadMemory(entry + kSpecialNeeds * 4, &needs)) {
+            return kSpecialCount;
+        }
+        const bool allowed = players >= needs;
+        // a place somebody holds is left to the mode script, which frees it when that player dies
+        if (allowed != (inUse != 0) && inUse <= 1 && (allowed || !state) && WriteMemory(entry + kSpecialInUse * 4, (uint32_t)allowed)) {
+            Log("squad: Payne Killer: %s is %s (asks for %d players, %d are in the match)", i ? "Passos" : "Max", allowed ? "in the match now" : "out of the match",
+                (int)needs, players);
+            inUse = allowed;
+        }
+        if (inUse) ++places;
+    }
+    return places;
+}
+
+// Payne Killer: a bot that has become a special gets the weapons the mode script only hands to the player at this PC.
+void ArmSpecial(void* thread, Member& member, uint32_t handle) {
+    const uint8_t* table = Specials();
+    if (!table) return;
+    for (int i = 0; i < kSpecialCount; ++i) {
+        const uint8_t* entry = table + 4 + i * kSpecialWords * 4;
+        uint32_t player = 0, state = 0;
+        if (!ReadMemory(entry + kSpecialPlayer * 4, &player) || !ReadMemory(entry + kSpecialState * 4, &state)) return;
+        if (player != member.slot || state != kSpecialActive) continue;
+        const bool max = i == 0;
+        const uint32_t weapon = max ? kMaxWeapon : kPassosWeapon;
+        if (!Call(thread, kHasWeaponLoaded, weapon).Bool()) {
+            Call(thread, kRequestWeapon, weapon);
+            return;  // next time
+        }
+        Call(thread, kRemoveAllPedWeapons, handle);
+        if (max) Call(thread, kGiveWeaponToPedHand, handle, weapon, kMaxAmmo, 1);
+        Call(thread, kGiveWeaponToPedHand, handle, weapon, max ? kMaxAmmo : kPassosAmmo, 0);
+        member.special = true;
+        Log("squad: %s is now %s (Payne Killer) and has the weapons for it", member.name, max ? "Max" : "Passos");
+        return;
+    }
+}
+
+// Run and Stun (a Deathmatch variant): the stunners are team 1, the runners team 0; a runner brought down by a
+// stunner comes back as a stunner. The mode script hands the stunners' two weapons to the player at this PC only
+// (the first stunner of a round gets 3 charges, the others 1), so a bot that is a stunner gets them here; a bot that
+// is a runner again (a new round) gets its own weapon back. The first stunner's place is the first entry of the
+// table that holds Payne Killer's specials.
+const uint32_t kStunGun = 0x73C97D3E, kStunHolstered = 0xB5028882;
+const int kStunHolster = 5, kFirstStunnerCharges = 3, kStunnerCharges = 1;
+const Weapon kStunWeapon = {"STUN_GUN", kStunGun, 10, 4, 1.5f};  // (from 7 m its shots did nothing)
+void ArmForRunAndStun(void* thread, Member& member, uint32_t handle, bool stunner) {
+    if (!stunner) {
+        Call(thread, kRemoveAllPedWeapons, handle);
+        member.special = false;
+        member.armed = false;  // (its own weapon at the next step)
+        member.adopted = true;  // (the body is not a new one at a spawn point)
+        Log("squad: %s is a runner again (Run and Stun)", member.name);
+        return;
+    }
+    const uint32_t both[] = {kStunGun, kStunHolstered};
+    for (uint32_t weapon : both) {
+        if (Call(thread, kHasWeaponLoaded, weapon).Bool()) continue;
+        Call(thread, kRequestWeapon, weapon);
+        return;  // next time
+    }
+    const uint8_t* table = BridgeGlobal(kSpecialsGlobal);
+    uint32_t first = kSlots;
+    const bool known = table && ReadMemory(table + 4 + kSpecialPlayer * 4, &first);
+    const int charges = known && first == member.slot ? kFirstStunnerCharges : kStunnerCharges;
+    Call(thread, kRemoveAllPedWeapons, handle);
+    Call(thread, kGiveWeaponToPedHand, handle, kStunGun, charges, 0);
+    Call(thread, kGiveWeaponToPedHolster, handle, kStunHolstered, charges, kStunHolster);
+    member.weapon = &kStunWeapon;
+    Call(thread, kSetPedCombatRangeMax, handle, member.weapon->range);
+    member.special = true;
+    const int held = Call(thread, kGetWeaponFromHand, handle, 0, 0).Int();
+    Log("squad: %s is a stunner now (Run and Stun) and has the stun weapons, %d charge(s) (in its hand: 0x%X)", member.name, charges,
+        held ? (unsigned)Call(thread, kGetWeaponType, held).Int() : 0u);
+}
+
+// A new body's settings, once it has had a moment in the world: its side, how the game's fight AI handles it (as
+// the game's own bot script sets its bot), and its weapon.
+bool NoNavMesh();
+
+void Arm(void* thread, Member& member, uint32_t handle, const Spot& here) {
+    SlotInfo mine;
+    const int team = BridgeSlot(member.slot, &mine) ? mine.team : -1;
+    member.group = -1;
+    member.special = false;
+    TakeSide(thread, member, handle, team);
+    Call(thread, kSetPedCombatMovement, handle, kAdvance);
+    Call(thread, kSetPedCombatAttributes, handle, kCombatAttributeOfBots, 1);
+    Call(thread, kSetPedPathCanDropFromHeight, handle, 1);
+    Call(thread, kSetPedPathCanUseClimbovers, handle, 1);
+    Call(thread, kSetPedCombatRange, handle, kNearRange);
+    Call(thread, kSetPedCombatRangeMin, handle, kCombatRangeMin);
+    const Weapon* wanted = WeaponWanted(member);
+    const bool loaded = Call(thread, kHasWeaponLoaded, wanted->hash).Bool();
+    member.weapon = loaded ? wanted : &kWeapons[0];
+    Call(thread, kSetPedCombatRangeMax, handle, member.weapon->range);
+    Call(thread, kSetPedSeeingRange, handle, kSeeingRange);
+    uint32_t inHand = 0;
+    if (g.learn) {
+        // A learning run can begin in a running match (the library is loaded again with other lab options): a body
+        // that still carries a weapon would go on fighting by itself, the game's fight AI needs no orders for that.
+        Call(thread, kRemoveAllPedWeapons, handle);
+    } else {
+        Call(thread, kGiveWeaponToPedHand, handle, member.weapon->hash, kStartAmmo, 0);
+        const int held = Call(thread, kGetWeaponFromHand, handle, 0, 0).Int();
+        if (held) inHand = (uint32_t)Call(thread, kGetWeaponType, held).Int();
+    }
+    member.skill = SkillWanted(member.slot);
+    SetAiTemplate(handle, member.skill->aiTemplate);
+    if (!LabOption("noshootrate")) {
+        int rate = member.skill->shootRate;
+        static const int kRates[] = {150, 200, 300, 400};
+        for (const int tried : kRates) {  // (lab words rate150 ... rate400: every bot, to measure)
+            char word[16];
+            snprintf(word, sizeof word, "rate%d", tried);
+            if (LabOption(word)) rate = tried;
+        }
+        Call(thread, kSetPedShootRate, handle, rate);
+    }
+    SetFire(thread, member, handle, g.lastWork);
+    if (member.skill->steady && !LabOption("nosteady")) {
+        Call(thread, kSetPedEnableDistanceInaccuracy, handle, 0, 0.0f);
+        Call(thread, kSetPedEnableSpawnInaccuracy, handle, 0);
+    }
+    LooksOnNewBody(thread, member.slot, handle);
+    // The game's own reactions to what the body sees and hears are switched off; it only does as ordered. Without
+    // this, unarmed bots of a learning run go for each other and the human with their fists and stand about, and
+    // on a level without a nav mesh an armed bot that notices an opponent drops its walk order and stands: the
+    // game's own fighting cannot move there.
+    if (g.learn || LabOption("calm") || (NoNavMesh() && !LabOption("lively"))) Call(thread, kSetBlockingOfNonTemporaryEvents, handle, 1);
+    member.armed = true;
+    if (!member.adopted) {
+        AddPlace(here);  // a new body stands at a spawn point
+        member.spawnSpot = here;
+        member.spawnKnown = true;
+        if (member.slot < kSlots) g.appeared[member.slot] = here, g.appearedKnown[member.slot] = true;
+    }
+    member.adopted = false;
+    member.stalls = 0;
+    if (member.lives == 1) {
+        Log("squad: %s plays as %s (level %d)%s, with %s%s (in its hand: 0x%08X)", member.name, member.skill->title, LevelOf(member.skill, member.name),
+            team < 0 ? "" : team ? ", on team 1" : ", on team 0", member.weapon->name, loaded ? "" : " because the game has not loaded the weapon it likes", (unsigned)inHand);
+    }
+}
+
+// Whom to go for, the way the game's bot script chooses: the nearest opponent in sight within 50 m; else one within
+// 10 m, seen or not; else the one it is already after; else, after exploring for a while, the nearest anywhere.
+// kSlots when there is nobody. Fills in the distance and line of fire to the one chosen.
+int GlobalInt(int number, int otherwise = -1);
+
+// Gang Wars, the round with a hidden target (mission kind 0): the attackers' kills count, and after enough of them
+// the game shows the attackers who the target is; killing that player wins the round. The slot of the target that
+// has been shown to this team, kSlots when there is none to go for. (The "shown" flag is the first element of a
+// script array: one word past the array's count.)
+const int kMissionTarget = 0, kTargetGlobal = 5810, kTargetShownGlobal = 5814;
+const float kTargetYieldsWithin = 8.0f;  // an opponent in sight this near is fought first
+const float kKeepTargetTimes = 1.4f, kKeepTargetPlus = 2.0f;  // the present opponent is kept while it is not this much farther than the best other
+uint32_t ShownTarget(int team) {
+    if (g.deathmatch || team < 0 || GlobalInt(kMissionGlobal + kMissionKind / 4, -1) != kMissionTarget) return kSlots;
+    if (team != GlobalInt(kAttackTeamGlobal, -1) || GlobalInt(kDefendTeamGlobal, -1) != 1 - team) return kSlots;
+    if (GlobalInt(kTargetShownGlobal + 1, 0) != 1) return kSlots;
+    const int target = GlobalInt(kTargetGlobal, -1);
+    SlotInfo info;
+    if (target < 0 || target >= (int)kSlots || !BridgeSlot((uint32_t)target, &info) || info.team != 1 - team) return kSlots;
+    return (uint32_t)target;
+}
+
+// Grenades. The mode script hands a player one fragmentation grenade a life, and a bot has one a life too. A body
+// that is not a player's has no throw of its own to order (the game's fighters only throw inside their own combat
+// task, which cannot walk a map without a nav mesh, and the game's throw command did nothing for a bot in the lab).
+// So the throw is made the way the mode script itself makes grenades appear: the game's command puts a live grenade,
+// owned by the thrower, into the world. It is put in the air over the place aimed at, with as much fuse left as a
+// real throw leaves, and only when the game's own check says that a throw from the bot's hand can get there.
+// Thrown at an opponent the bot has seen a moment ago and cannot shoot now (behind cover, round a corner), or at one
+// who stands in a group; never near a team mate, never from close by, and a team throws one at a time.
+const float kThrowFrom = 12.0f, kThrowTo = 26.0f, kThrowHeight = 4.0f;  // how far off, and how much higher or lower, the opponent may be
+const float kThrowFriendsClear = 10.0f, kThrowGroup = 5.0f;            // no team mate this near the place (the blast kills at 6 m); opponents this near each other are a group
+const float kThrowOver = 0.3f;                                         // the grenade appears this high over a body's middle there
+const float kThrowSpeed = 15.0f;                                       // metres a second through the air (the story's throwers use the same)
+const float kThrowFuse = 3.4f, kThrowFuseLeast = 1.5f;                 // seconds from the throw until it goes off, and the least left once it has landed
+const unsigned long kThrowHiddenMs = 2000, kThrowSeenWithinMs = 12000, kThrowTeamEveryMs = 15000, kThrowAfterBodyMs = 6000, kThrowStaysMs = 300;
+const uint32_t kValidThrow = 0x47E390;  // the game's "can this body throw to that place", checked by its bytes before use
+const char kValidThrowBytes[] = "55 8B EC 83 E4 F0 8B 45 08 83 EC 3C 56 50 E8";
+
+bool ThrowCanGetThere(uint32_t handle, const Spot& to) {
+    typedef bool(__cdecl * ValidThrowFn)(uint32_t, const float*);
+    const uint8_t* check = CheckedCode(kValidThrow, kValidThrowBytes);
+    alignas(16) const float place[4] = {to.x, to.y, to.z, 0.0f};
+    return check && ((ValidThrowFn)check)(handle, place);
+}
+
+// True when the bot has thrown its grenade at this opponent (nothing else is ordered in this thought).
+bool ThrowGrenade(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t target, uint32_t targetHandle, unsigned long now) {
+    if (member.grenades <= 0 || member.special || g.runAndStun || !SettingsNow().grenades || LabOption("nogrenades")) return false;
+    if (now - member.bodySince < kThrowAfterBodyMs || member.lastDistance < kThrowFrom || member.lastDistance > kThrowTo) return false;
+    SlotInfo mine;
+    const int team = BridgeSlot(member.slot, &mine) ? mine.team : -1;
+    unsigned long& threwAt = g.threwAt[team == 0 || team == 1 ? team : 2];
+    if (threwAt && now - threwAt < kThrowTeamEveryMs) return false;
+    const Spot there = Where(thread, targetHandle);
+    if (std::fabs(there.z - here.z) > kThrowHeight) return false;
+    // Whom would it hit: opponents near the place make a group, a team mate near it forbids the throw.
+    int group = 0;
+    for (uint32_t slot = 0; slot < kSlots; ++slot) {
+        SlotInfo info;
+        if (slot == member.slot || slot == target || !BridgeSlot(slot, &info) || !info.active || !info.alive || info.joinState != 0) continue;
+        const uint32_t other = BridgeSlotHandle(slot);
+        if (!Living(thread, other)) continue;
+        const float away = Between(Where(thread, other), there);
+        const bool mate = team >= 0 && info.team == team && !(g.openSeason && team == 0);
+        if (mate && away <= kThrowFriendsClear) return false;
+        if (!mate && away <= kThrowGroup) ++group;
+    }
+    const bool hidden = !member.lastClear && member.lastClearWhom == target && now - member.lastClearAt >= kThrowHiddenMs &&
+                        now - member.lastClearAt <= kThrowSeenWithinMs;
+    if (!hidden && group == 0) return false;
+    if (!Call(thread, kHasWeaponLoaded, kGrenade).Bool()) return false;
+    const float miss = member.skill->throwMiss * (float)Dice(101) / 100.0f, turn = (float)Dice(360) / 57.29578f;
+    const Spot place = {there.x + miss * std::cos(turn), there.y + miss * std::sin(turn), there.z + kThrowOver};
+    if (!ThrowCanGetThere(handle, place)) {
+        static unsigned long saidAt = 0;  // the log says so at most every few seconds
+        if (now - saidAt >= kThrowTeamEveryMs) saidAt = now, Log("squad: %s has no way to throw at the player in slot %u (%.0f m away)", member.name, (unsigned)target, member.lastDistance);
+        return false;
+    }
+    // The game's command makes the grenade where it lands, so it is made when the flight would be over: the
+    // opponent has moved on by then, as with a real throw.
+    const float flight = member.lastDistance / kThrowSpeed;
+    member.grenadeLandsAt = now + (unsigned long)(flight * 1000.0f);
+    member.grenadePlace = place;
+    member.grenadeFuse = std::max(kThrowFuse - flight, kThrowFuseLeast);
+    Log("squad: %s throws its grenade at the player in slot %u (%.0f m away, %s; it lands %.1f m beside them)", member.name, (unsigned)target,
+        member.lastDistance, hidden ? (group ? "out of sight, in a group" : "out of sight") : "in a group", miss);
+    --member.grenades;
+    threwAt = now;
+    // Until it has gone off the bot stays where it is and keeps the opponent's head down (walking on would take it into its own blast).
+    const int stays = (int)((flight + member.grenadeFuse) * 1000.0f) + (int)kThrowStaysMs;
+    Call(thread, kTaskShootAtPed, handle, targetHandle, stays, kFiringPattern, 1, 0, 0);
+    member.lastOrder = now;
+    member.holdUntil = now + stays;
+    return true;
+}
+
+uint32_t ChooseTarget(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
+    uint32_t seen = kSlots, nearest = kSlots;
+    float seenAt = 0, nearestAt = 0, currentAt = 0;
+    bool nearestClear = false, currentThere = false, currentClear = false;
+    const Temper temper = BanterTemper(member.slot, now);
+    float grudgeAt = 0;
+    bool grudgeThere = false, grudgeClear = false;
+    SlotInfo mine;
+    const int team = BridgeSlot(member.slot, &mine) ? mine.team : -1;
+    const uint32_t marked = ShownTarget(team);
+    float markedAt = 0;
+    bool markedThere = false, markedClear = false;
+    member.foesSeen = member.friendsNear = 0;
+    // Somebody it would go for although it does not see them: the one it avenges (wherever they are), the one who
+    // leads the score (a duelist), or the one a team mate is fighting.
+    const bool avenging = member.avenge != kSlots && now < member.avengeUntil;
+    const bool duel = !avenging && member.who->persona == Persona::Duelist && member.traits == &kTraits[(int)Persona::Duelist];
+    const bool huntMe = LabOption("huntme");  // (lab: every bot goes for the human only)
+    const uint32_t called = huntMe ? 0 : avenging ? member.avenge : duel ? Leader(member.slot, team) : Called(member, team, here);
+    float calledAt = 0;
+    bool calledThere = false, calledClear = false;
+    const float facing = Call(thread, kGetPedHeading, handle).Float();
+    uint32_t heard = kSlots;
+    float heardAt = 0;
+    for (uint32_t slot = 0; slot < kSlots; ++slot) {
+        SlotInfo info;
+        if (slot == member.slot || !BridgeSlot(slot, &info) || !info.active || !info.alive || info.joinState != 0) continue;
+        if (huntMe && slot != 0) continue;
+        if (team >= 0 && info.team == team && !(g.openSeason && team == 0)) {  // a team mate
+            const uint32_t mate = BridgeSlotHandle(slot);
+            if (Living(thread, mate) && Between(Where(thread, mate), here) <= kFriendNear) ++member.friendsNear;
+            continue;
+        }
+        if (now < member.leaveAloneUntil[slot] && slot != marked) continue;
+        const uint32_t other = BridgeSlotHandle(slot);
+        if (!Living(thread, other) || Call(thread, kGetPedHealth, other).Int() <= 0) continue;
+        const Spot theirs = Where(thread, other);
+        const float distance = Between(theirs, here);
+        bool clear = distance <= kSeeWithin && Call(thread, kHasPedClearLosToPed, handle, other).Bool();
+        // Honest senses: an opponent outside what the bot looks at is not noticed from afar, unless the bot was
+        // just hit or is already after them. One that shoots near by is heard.
+        if (clear && member.skill->sees < 180.0f && distance > kNoticeWithin && slot != member.target && now - member.hurtAt > kHitAlertsMs && !LabOption("allround")) {
+            float off = std::fabs(facing - std::atan2(-(theirs.x - here.x), theirs.y - here.y) * 57.29578f);
+            while (off >= 360.0f) off -= 360.0f;
+            if (off > 180.0f) off = 360.0f - off;
+            if (off > member.skill->sees) clear = false;
+        }
+        if (!clear && distance <= kHearWithin && (heard == kSlots || distance < heardAt) && Call(thread, kIsPedShooting, other).Bool()) heard = slot, heardAt = distance;
+        if (clear && distance <= kFoeNear) ++member.foesSeen;
+        if (clear && (seen == kSlots || distance < seenAt)) seen = slot, seenAt = distance;
+        if (nearest == kSlots || distance < nearestAt) nearest = slot, nearestAt = distance, nearestClear = clear;
+        if (slot == member.target) currentThere = true, currentAt = distance, currentClear = clear;
+        if (slot == temper.nemesis) grudgeThere = true, grudgeAt = distance, grudgeClear = clear;
+        if (slot == marked) markedThere = true, markedAt = distance, markedClear = clear;
+        if (slot == called) calledThere = true, calledAt = distance, calledClear = clear;
+    }
+    if (markedThere && (seen == kSlots || seen == marked || seenAt > kTargetYieldsWithin)) {
+        if (member.target != marked) Log("squad: %s goes for the round's target, the player in slot %u (%.0f m away)", member.name, (unsigned)marked, markedAt);
+        member.lastDistance = markedAt, member.lastClear = markedClear;
+        return marked;
+    }
+    // A grudge (banter.h): the opponent who last killed it is taken instead when it is in sight, or about as near
+    // as the nearest; a bot that has had enough goes after that one wherever it is.
+    if (grudgeThere && (temper.hunting || grudgeClear || (nearest != kSlots && grudgeAt <= nearestAt * kGrudgeReach))) {
+        member.lastDistance = grudgeAt, member.lastClear = grudgeClear;
+        return temper.nemesis;
+    }
+    if (calledThere && (avenging || calledClear || seen == kSlots) && !(seen != kSlots && seen != called && seenAt <= kTargetYieldsWithin)) {
+        if (member.target != called) {
+            Log("squad: %s goes for the player in slot %u (%.0f m away): %s", member.name, (unsigned)called, calledAt,
+                avenging ? "it has a score to settle" : duel ? "that one leads the score" : "a team mate is fighting them");
+        }
+        member.lastDistance = calledAt, member.lastClear = calledClear;
+        return called;
+    }
+    uint32_t chosen = kSlots;
+    // The opponent it is after is kept unless another is clearly the better one: a bot that changed its mind at
+    // every thought was sent a different way each time and stood where it was.
+    const bool keepSeen = currentThere && currentClear && currentAt <= seenAt * kKeepTargetTimes + kKeepTargetPlus;
+    const bool keepNear = currentThere && seen == kSlots && currentAt <= nearestAt * kKeepTargetTimes + kKeepTargetPlus;
+    if (keepSeen || keepNear) {
+        chosen = member.target, member.lastDistance = currentAt, member.lastClear = currentClear;
+    } else if (seen != kSlots) {
+        chosen = seen, member.lastDistance = seenAt, member.lastClear = true;
+    } else if (nearest != kSlots && nearestAt <= kSenseWithin) {
+        chosen = nearest, member.lastDistance = nearestAt, member.lastClear = nearestClear;
+    } else if (currentThere) {
+        chosen = member.target, member.lastDistance = currentAt, member.lastClear = currentClear;
+    } else if (heard != kSlots) {
+        chosen = heard, member.lastDistance = heardAt, member.lastClear = false;
+    } else if (nearest != kSlots && member.exploringSince && now - member.exploringSince >= kExploreBeforeHuntMs) {
+        chosen = nearest, member.lastDistance = nearestAt, member.lastClear = nearestClear;
+    }
+    return chosen;
+}
+
+bool NoNavMesh() { return g.navScore <= kNavPoor; }
+
+void RouteFailed() {
+    g.navScore -= kNavFailCosts;
+    if (g.navScore < kNavWorst) g.navScore = kNavWorst;
+    if (NoNavMesh() && !g.navPoorLogged) {
+        g.navPoorLogged = true;
+        Log("squad: route tasks leave bots standing here: no nav mesh, or none in this part of the map; bots use the walk map");
+        // Remembered for the next matches on this level: finding it out again takes minutes, in which the route
+        // tasks send bots to odd places (carriers of Gang Wars went the wrong way with their bags).
+        WalkMapNoteNoNavMesh();
+    }
+}
+
+// True when hardly any bot has moved for a moment: the game is holding everybody (a round is starting), so a bot that
+// stands is not stuck and its route is not to blame. Three in four is enough (with many bots one is always just
+// coming back to life). A single bot has nobody to compare with.
+bool EverybodyHeld(unsigned long now) {
+    int standing = 0, all = 0;
+    for (int i = 0; i < g.count; ++i) {
+        const Member& other = g.members[i];
+        if (other.step != Step::Fighting || other.hurt) continue;
+        ++all;
+        if (now - other.movedAt >= kStuckAfterMs) ++standing;
+    }
+    if (standing < 2 || standing * 4 < all * 3) return false;
+    g.heldAt = now;
+    return true;
+}
+
+// True when the bot has stood still for a moment although it was sent somewhere `since`.
+bool Stalled(const Member& member, unsigned long since, unsigned long now) {
+    // (When the game lets everybody go again, those who have not taken their first step yet are not stuck: at the
+    // end of a round's hold a dozen bots jumped on the spot.)
+    return now - since >= kStuckAfterMs && now - member.movedAt >= kStuckAfterMs && !EverybodyHeld(now) && now - g.heldAt >= kStuckAfterMs;
+}
+
+// True when a moving bot has not got anywhere for a while. Call on every thought while it should be moving; `route`
+// says whether it is moving by a task that needs the nav mesh.
+bool GettingNowhere(Member& member, const Spot& here, unsigned long now, bool route) {
+    if (!member.progressAt) {
+        member.progressSpot = here;
+        member.progressAt = now;
+        return false;
+    }
+    if (Between(here, member.progressSpot) >= kProgress) {
+        member.progressSpot = here;
+        member.progressAt = now;
+        if (route && g.navScore < kNavBest) ++g.navScore;
+        member.stalls = 0;
+        return false;
+    }
+    if (now - member.progressAt < kNoProgressMs) return false;
+    member.progressAt = now;
+    if (EverybodyHeld(now)) return false;
+    if (route) RouteFailed();
+    return true;
+}
+
+// Nobody to go for: run to somewhere players spawn, as the game's bot script does; before any such place is known,
+// a short run in a random direction.
+// How far the point lies from the straight line between two others (flat).
+float OffLine(const Spot& point, const Spot& a, const Spot& b) {
+    const float bx = b.x - a.x, by = b.y - a.y, px = point.x - a.x, py = point.y - a.y;
+    const float length2 = bx * bx + by * by;
+    float t = length2 > 0.0001f ? (px * bx + py * by) / length2 : 0.0f;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    const float dx = px - t * bx, dy = py - t * by;
+    return std::sqrt(dx * dx + dy * dy);
+}
+
+// Is this point of the route behind the bot? It is when the bot is at it, or on the stretch from it to the next point
+// (a running bot swings wide of a point, and a new route may begin at a point the bot has just left).
+// Does the route climb or go down between this point and the next?
+bool Steep(const Member& member, int i) {
+    return i >= 0 && i + 1 < member.routeCount && std::fabs(WalkMapSpot(member.route[i + 1]).z - WalkMapSpot(member.route[i]).z) >= kStairRise;
+}
+
+// Is the bot about as high as the route runs between these two points (see kOnLevel)?
+bool OnLevel(const Spot& here, const Spot& a, const Spot& b) {
+    return here.z >= std::min(a.z, b.z) - kOnLevel && here.z <= std::max(a.z, b.z) + kOnLevel;
+}
+
+bool Passed(const Member& member, int i, const Spot& here) {
+    const Spot at = WalkMapSpot(member.route[i]);
+    // (Not a point on the floor above or below: a bot that fell from a ledge stood under its route.)
+    if (i + 1 >= member.routeCount) return BetweenFlat(here, at) <= kAtPoint && std::fabs(here.z - at.z) <= kStretchHeight;
+    const Spot next = WalkMapSpot(member.route[i + 1]);
+    return OnLevel(here, at, next) && (BetweenFlat(here, at) <= kAtPoint || OffLine(here, at, next) <= kAtPoint);
+}
+
+// Sends the bot along its route: one order for each stretch that the trail runs straight enough. Called every tick
+// while the bot is on a route, so that the next order comes before the bot stops at a point. False: the route is
+// used up.
+bool WalkRoute(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
+    // Points reached, or passed close by on a straight stretch, are behind the bot.
+    const int last = member.routeLeg >= member.routeNext && member.routeLeg < member.routeCount ? member.routeLeg : member.routeNext;
+    for (int i = last; i >= member.routeNext && i < member.routeCount; --i) {
+        if (!Passed(member, i, here)) continue;
+        member.routeNext = i + 1;
+        break;
+    }
+    if (member.routeNext >= member.routeCount) return false;
+    const int next = member.route[member.routeNext];
+    if (BetweenFlat(here, WalkMapSpot(next)) > kNearPoint || std::fabs(here.z - WalkMapSpot(next).z) > kStretchHeight) {
+        member.nearPoint = -1;
+    } else if (member.nearPoint != next || now - member.nearSeen > kNearForgetMs) {
+        member.nearPoint = next;
+        member.nearSince = now;
+        member.nearBest = BetweenFlat(here, WalkMapSpot(next));
+    } else if (BetweenFlat(here, WalkMapSpot(next)) <= member.nearBest - kNearer) {
+        // (Still on its way there, only slowly: up a stair, or at the slower pace of a point close by.)
+        member.nearBest = BetweenFlat(here, WalkMapSpot(next));
+        member.nearSince = now;
+    } else if (now - member.nearSince >= kCirclesMs) {
+        if (g.circlesLogged < 30) {
+            ++g.circlesLogged;
+            const Spot at = WalkMapSpot(next);
+            Log("squad: %s circles or stands by the route point at (%.1f, %.1f, %.1f), %.1f m from it; it goes on to the next one", member.name, at.x,
+                at.y, at.z, BetweenFlat(here, at));
+        }
+        member.nearPoint = -1;
+        if (++member.routeNext >= member.routeCount) return false;
+    }
+    member.nearSeen = now;
+    int leg = member.routeNext;
+    for (; leg + 1 < member.routeCount && !member.careful; ++leg) {
+        if (Steep(member, leg) && !Steep(member, leg - 1)) break;
+        const Spot end = WalkMapSpot(member.route[leg + 1]);
+        bool straight = true;
+        for (int i = member.routeNext; i <= leg && straight; ++i) straight = OffLine(WalkMapSpot(member.route[i]), here, end) <= kCorridor;
+        if (!straight) break;
+    }
+    // On its way: a new order only when the bot can now be sent farther than before. Near a bend the next points
+    // come into line, so the bot is sent on before it slows down to stop at the bend.
+    if (member.routeLeg >= member.routeNext && now - member.lastOrder < kChaseAgainMs && leg <= member.routeLeg) return true;
+    Spot to = WalkMapSpot(member.route[leg]);
+    member.toward = member.route[leg];
+    member.towardAt = now;
+    // (A stair head or foot ahead: a little past it, see kOnLevel.)
+    const float flat = BetweenFlat(here, to);
+    if (leg + 1 < member.routeCount && flat > kAtPoint && !OnLevel(here, to, WalkMapSpot(member.route[leg + 1]))) {
+        to.x += (to.x - here.x) / flat * kPastStairEnd;
+        to.y += (to.y - here.y) / flat * kPastStairEnd;
+    }
+    if (JustSentStraightTo(member.slot, to.x, to.y, to.z, now, kChaseAgainMs)) {
+        member.routeLeg = leg;
+        member.routeEnd = false;
+        return true;
+    }
+    // (A point close by at a slower pace: at full pace the game's straight walk often does not start for it.)
+    Call(thread, kTaskGoStraightToCoord, handle, to.x, to.y, to.z, flat < kSlowWithin ? kSlowPace : 3, 20000);
+    member.routeLeg = leg;
+    member.routeEnd = false;
+    member.lastOrder = now;
+    return true;
+}
+
+// Moves the bot to the goal along the walk map, planning the route again now and then (the goal may move). False:
+// no way to the goal is known.
+bool FollowTrail(void* thread, Member& member, uint32_t handle, const Spot& here, const Spot& goal, int goalWalker, unsigned long now) {
+    if (!member.routeCount || member.routeNext >= member.routeCount || now - member.routePlannedAt >= kPlanAgainMs ||
+        Between(goal, member.routeGoal) > kGoalMoved) {
+        member.routeCount = WalkMapRoute((int)member.slot, here, goalWalker, goal, member.route, kMaxRoute);
+        member.routeNext = 0;
+        member.routeLeg = -1;
+        member.routeGoal = goal;
+        member.routePlannedAt = now;
+        // Already between the first two points: no step back to the first.
+        if (member.routeCount > 1) {
+            const Spot first = WalkMapSpot(member.route[0]), second = WalkMapSpot(member.route[1]);
+            if (Passed(member, 0, here) || (OnLevel(here, first, second) && Between(here, second) <= Between(first, second))) member.routeNext = 1;
+        }
+        // On its way to a point that the new route also passes soon: it keeps going there (a plan that began one
+        // point back turned the bot round every few seconds, and it never got going). Not when it has left that
+        // stretch: a bot that fell off a landing was sent to the point above it again and again.
+        for (int i = member.routeNext + 1; i < member.routeCount && i < kKeepHeading && now - member.towardAt < kKeepHeadingMs; ++i) {
+            if (member.route[i] != member.toward) continue;
+            const Spot end = WalkMapSpot(member.route[i]);
+            bool onIt = OnLevel(here, WalkMapSpot(member.route[i - 1]), end);
+            for (int k = member.routeNext + 1; k < i && onIt; ++k) onIt = OffLine(WalkMapSpot(member.route[k]), here, end) <= kAtPoint;
+            if (onIt) member.routeNext = i;
+            break;
+        }
+    }
+    if (!member.routeCount) return false;
+    if (!WalkRoute(thread, member, handle, here, now) && (!member.routeEnd || now - member.lastOrder >= kChaseAgainMs)) {
+        // (The route may only have led as near as could be got: from far off no straight walk to the goal.)
+        if (Between(here, goal) > kStraightToGoal) {
+            member.routeCount = 0;
+            return false;
+        }
+        Call(thread, kTaskGoStraightToCoord, handle, goal.x, goal.y, goal.z, 3, 20000);
+        member.routeEnd = true;
+        member.lastOrder = now;
+    }
+    return true;
+}
+
+// The bot got nowhere on its route. True when the link it was on was taken out of the walk map; either way the route
+// is planned again.
+bool DropLink(Member& member, const Spot& here) {
+    bool onLink = member.routeNext > 0 && member.routeNext < member.routeCount;
+    int next = member.routeNext;
+    // A bot that stood by a point on a raised part beside it has "reached" it from below (the circling rule) and is
+    // then not on the stretch after it: the step up to that point is what it could not walk. Blaming the stretch
+    // after it kept a bomb site on a raised part out of reach for a whole round: the false steps up stayed.
+    if (onLink && next > 1 && !OnLevel(here, WalkMapSpot(member.route[next - 1]), WalkMapSpot(member.route[next])) &&
+        OnLevel(here, WalkMapSpot(member.route[next - 2]), WalkMapSpot(member.route[next - 1]))) {
+        --next;
+    }
+    const int a = onLink ? member.route[next - 1] : -1, b = onLink ? member.route[next] : -1;
+    // Only a link the bot stands on is to blame (the game may have put the bot elsewhere: a round start does).
+    onLink = onLink && OffLine(here, WalkMapSpot(a), WalkMapSpot(b)) <= kOnLink && std::fabs(here.z - WalkMapSpot(a).z) <= kOnLink;
+    // On a link that somebody walked the bot may only have cut a corner of a straight stretch: the first time it
+    // tries again point by point. A link that was only seen, or a guess of the route's, goes at once.
+    const bool guessed = onLink && !WalkMapLinked(a, b);
+    const bool seen = guessed || (onLink && WalkMapLinkSeen(a, b));
+    member.routeCount = 0;
+    if (!seen && !member.careful) {
+        member.careful = true;
+        return false;
+    }
+    if (!onLink) return false;
+    const Spot at = WalkMapSpot(a);
+    const bool shut = !guessed && WalkMapShut(a, b, kLinkShutMs);
+    if (g.linksLogged < 40) {
+        ++g.linksLogged;
+        Log("squad: %s could not walk a link (%s) at (%.1f, %.1f, %.1f); it is %s", member.name,
+            guessed ? "a guess" : seen ? "only seen so far" : "walked before", at.x, at.y, at.z,
+            shut ? "left out of routes for a while" : "taken out of the walk map");
+    }
+    if (!shut) WalkMapUnlink(a, b);
+    return true;
+}
+
+// A ledge that a player gets onto with the climb key (a raised part beside the ground, a low wall): no walking order
+// takes a bot up there, and the game's jump task gains no height. A bot that stands still under a point of its route
+// that lies that much higher, a step away, does what the player's climb does: it hops (the game's jump) and is set
+// on the point while in the air. Bomb sites on raised parts were out of reach without this.
+const float kVaultUpLeast = 0.5f, kVaultUp = 1.4f, kVaultReach = 1.6f, kVaultStill = 0.4f;
+const unsigned long kVaultAfterMs = 1500, kVaultLiftMs = 450;
+const int kVaultLooksAhead = 3;  // route points looked at, from the one walked to
+
+bool Vault(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
+    if (!member.routeCount || member.routeLeg < 0) return false;
+    for (int i = member.routeLeg; i < member.routeCount && i < member.routeLeg + kVaultLooksAhead; ++i) {
+        const Spot to = WalkMapSpot(member.route[i]);
+        const float up = to.z - here.z;
+        if (up < kVaultUpLeast || up > kVaultUp || BetweenFlat(here, to) > kVaultReach) continue;
+        float heading = std::atan2(-(to.x - here.x), to.y - here.y) * 57.29578f;
+        if (heading < 0.0f) heading += 360.0f;
+        Call(thread, kSetPedHeading, handle, heading);
+        Call(thread, kTaskJump, handle, true);
+        Log("squad: %s climbs onto the ledge at (%.1f, %.1f, %.1f), %.1f m up (route point %d of %d)", member.name, to.x, to.y, to.z, up, i,
+            member.routeCount);
+        member.vaultAt = now + kVaultLiftMs;
+        member.vaultTo = to;
+        member.routeNext = member.routeLeg = i;
+        member.lastOrder = now;
+        member.holdUntil = now + kJumpTakesMs;
+        return true;
+    }
+    return false;
+}
+
+// Counts one more time that the bot got nowhere. True when it jumps or was put back at its spawn spot (then nothing
+// else is ordered in this thought).
+bool Unstick(void* thread, Member& member, uint32_t handle, unsigned long now) {
+    ++member.stalls;
+    const Spot here = Where(thread, handle);
+    // Wedged: it has not moved a step since the last time it got nowhere (bodies get caught beside a kerb or between
+    // things, and no order or jump frees them). It is set on the nearest point of the walk map, a place where a
+    // body has stood.
+    const bool wedged = member.stalls > 1 && now - member.stallAt <= kWedgedMs && Between(here, member.stallSpot) <= kWedged && !EverybodyHeld(now);
+    member.stallSpot = here;
+    member.stallAt = now;
+    // A hop that did not help (wedged again where the last one set it down) goes farther the second time; the third
+    // time the body is put back where it appeared, as below.
+    if (wedged) member.hops = now - member.hopAt <= kWedgedMs && Between(here, member.hopSpot) <= kHopNear ? member.hops + 1 : 1;
+    const bool farther = wedged && member.hops == 2;
+    const int onto = !wedged || member.hops > 2 ? -1
+                     : WalkMapPointNear(here, farther ? kHopFarther : kHopAtLeast, farther ? 2.0f * kHopWithin : kHopWithin, kHopHeight);
+    if (onto >= 0) {
+        const Spot to = WalkMapSpot(onto);
+        Log("squad: %s is wedged at (%.1f, %.1f, %.1f) and is set on the walk map point %.1f m away%s", member.name, here.x, here.y, here.z,
+            Between(here, to), farther ? " (the last one, nearer by, did not help)" : "");
+        Call(thread, kClearPedTasksImmediately, handle);
+        Call(thread, kSetPedCoordsNoOffset, handle, to.x, to.y, to.z);
+        member.hopSpot = to;
+        member.hopAt = now;
+        member.routeCount = 0;
+        member.careful = true;
+        member.lastOrder = 0;
+        member.progressAt = 0;
+        // (Not "moved": that would tell the others that nobody is held. But the walk from here gets its own time
+        // before it counts as standing: without that a climb was ordered a second later and cut the walk off, and
+        // the body was set from one point to the next and back for a minute.)
+        member.legSince = member.standSince = member.moveSince = now;
+        member.stalls = 0;
+        return true;
+    }
+    if (wedged && member.hops > 2) member.stalls = kStallsToPutBack, member.hops = 0;
+    // First the game's own way over what a fighter can climb (a low wall stops a bot that only walks), later a plain
+    // jump forward.
+    const bool climb = member.stalls == kStallsToClimb || member.stalls == kStallsToClimb + 3;
+    if (climb || member.stalls == kStallsToJump || member.stalls == kStallsToJump + 3) {
+        if (climb) Call(thread, kTaskJump, handle, true);
+        else Call(thread, kTaskJumpForward, handle);
+        member.lastOrder = now;
+        member.holdUntil = now + kJumpTakesMs;
+        member.jumpFrom = here;
+        member.jumpAt = now;
+        member.jumpClimbs = climb;
+        return true;
+    }
+    if (member.stalls < kStallsToPutBack) return false;
+    // Whatever the body is caught in is cut off (one stood "getting up" for minutes after a knock-down). Then it is
+    // put where its body appeared, or, for a body taken over from an earlier build, where any body appeared.
+    Call(thread, kClearPedTasksImmediately, handle);
+    const Spot* to = member.spawnKnown ? &member.spawnSpot : g.placeCount ? &g.places[Dice(g.placeCount)] : nullptr;
+    Log("squad: %s was stuck at (%.1f, %.1f, %.1f) and is %s", member.name, here.x, here.y, here.z,
+        to ? "put back where a body appeared" : "freed from what it was doing");
+    if (to) Call(thread, kSetPedCoordsNoOffset, handle, to->x, to->y, to->z);
+    WalkMapLost((int)member.slot);
+    member.stalls = 0;
+    member.routeCount = 0;
+    member.doing = Doing::Nothing;
+    member.target = kSlots;
+    member.progressAt = 0;
+    member.movedAt = now;
+    return true;
+}
+
+// Where to explore on a map without a nav mesh: mostly new ground (a direction in which the bot sees open space that
+// nobody has walked yet), else a known point of the walk map, reached along it.
+void ExploreOnFoot(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
+    member.exploreOnTrail = false;
+    member.routeCount = 0;
+    int open[kLookWays], openCount = 0, fresh[kLookWays], freshCount = 0;
+    // Looked at twice when nothing is open: the second time higher up (a fighter wading in water sees nothing at
+    // the height of its hips, the water is in the way).
+    for (int pass = 0; pass < 2 && !openCount; ++pass) {
+        for (int way = 0; way < kLookWays; ++way) {
+            const float angle = (float)way * 6.2831853f / kLookWays;
+            const Spot end{here.x + kLookAhead * std::cos(angle), here.y + kLookAhead * std::sin(angle), here.z + (pass ? kLookHigher : 0.0f)};
+            if (!Call(thread, kHasPedClearLosToSphere, handle, end.x, end.y, end.z, 0.5f).Bool()) continue;
+            bool deadEnd = false;
+            for (int i = 0; i < g.deadEndCount && i < kDeadEnds && !deadEnd; ++i) deadEnd = Between(g.deadEnds[i], end) <= kDeadEndNear;
+            if (deadEnd) continue;
+            open[openCount++] = way;
+            if (!WalkMapKnows(end, kNewGround)) fresh[freshCount++] = way;
+        }
+    }
+    if (g.looksLogged < 12) {
+        ++g.looksLogged;
+        Log("squad: %s looks around at (%.1f, %.1f, %.1f): %d of %d directions open, %d of them onto new ground; walk map %d point(s), %d link(s)",
+            member.name, here.x, here.y, here.z, openCount, kLookWays, freshCount, WalkMapPoints(), WalkMapLinks());
+    }
+    // New ground first, but not always: a bot should also cross the known map to find new ground elsewhere.
+    if (!(freshCount && Dice(4)) && WalkMapPoints() > 0) {
+        for (int tries = 0; tries < 6; ++tries) {
+            // Mostly to where a trail ends: beyond it there is likely new ground. A learning run also goes to links
+            // that were only seen, to walk them.
+            const uint32_t dice = Dice(1u << 16);
+            const Spot goal = WalkMapSpot(g.learn && (tries & 1) ? WalkMapAnySeen(dice) : tries < 4 ? WalkMapAnyEnd(dice) : WalkMapAnyPoint(dice));
+            if (Between(goal, here) < kPlaceFarEnough || !FollowTrail(thread, member, handle, here, goal, -1, now)) continue;
+            member.goal = goal;
+            member.exploreOnTrail = true;
+            return;
+        }
+    }
+    int way;
+    if (freshCount) way = fresh[Dice((uint32_t)freshCount)];
+    else if (openCount) way = open[Dice((uint32_t)openCount)];
+    else way = (int)Dice(kLookWays);
+    const float angle = (float)way * 6.2831853f / kLookWays;
+    member.goal = {here.x + kLookAhead * std::cos(angle), here.y + kLookAhead * std::sin(angle), here.z};
+    Call(thread, kTaskGoStraightToCoord, handle, member.goal.x, member.goal.y, member.goal.z, 3, 20000);
+}
+
+const uint32_t kFocusDraws[] = {15, 45, 80};  // of 100 times a bot chooses where to go next, how often it is the fighting (setting "focus")
+void Explore(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
+    const bool fresh = member.doing != Doing::Exploring;
+    if (fresh) member.exploringSince = now;
+    bool nowhere = !fresh && GettingNowhere(member, here, now, member.exploreByRoute);
+    // A bot left standing is not waited for: a route task that found no route, or a straight run into something (a
+    // desk seen over, a window seen through), which is remembered as a dead end.
+    if (!fresh && !nowhere && Between(here, member.goal) > kReached && Stalled(member, member.legSince, now)) {
+        if (member.exploreByRoute) RouteFailed();
+        else if (!member.exploreOnTrail) g.deadEnds[g.deadEndCount++ % kDeadEnds] = member.goal;
+        nowhere = true;
+    }
+    if (!fresh && !nowhere && Between(here, member.goal) > kReached && now - member.legSince < (member.exploreOnTrail ? kTrailLegMs : kExploreLegMs)) {
+        if (member.exploreOnTrail && !FollowTrail(thread, member, handle, here, member.goal, -1, now)) member.legSince = 0;  // the way is gone
+        return;
+    }
+    if (nowhere && Unstick(thread, member, handle, now)) return;
+    if (nowhere && member.exploreOnTrail && !DropLink(member, here) && now - member.legSince < kTrailLegMs &&
+        FollowTrail(thread, member, handle, here, member.goal, -1, now)) {
+        member.progressAt = member.legSince = now;  // the same goal again, point by point
+        member.progressSpot = here;
+        return;
+    }
+    member.exploreOnTrail = member.careful = false;
+    // Where to? To where an opponent it has just killed will come from (a trick of the best); or, as often as the
+    // setting "focus" says, to where the fighting is; else to one of the places it knows, or onto new ground.
+    Spot drawn{};
+    bool isDrawn = false;
+    if (!g.learn && !LabOption("nofocus")) {
+        if (member.huntSpotUntil && now < member.huntSpotUntil && Between(member.huntSpot, here) >= kPlaceFarEnough) drawn = member.huntSpot, isDrawn = true;
+        else if (Dice(100) < kFocusDraws[(int)SettingsNow().focus]) isDrawn = FightPlace(here, now, &drawn);
+    }
+    int far[kMaxPlaces], count = 0;
+    for (int i = 0; i < g.placeCount; ++i) {
+        if (Between(g.places[i], here) >= kPlaceFarEnough) far[count++] = i;
+    }
+    member.exploreByRoute = (count || isDrawn) && !NoNavMesh() && !g.learn;
+    if (member.exploreByRoute) {
+        member.goal = isDrawn ? drawn : g.places[far[Dice(count)]];
+        Call(thread, kTaskFollowNavMeshToCoord, handle, member.goal.x, member.goal.y, member.goal.z, 3, 20000, 0.25f, 0, 0);
+    } else if (isDrawn && FollowTrail(thread, member, handle, here, drawn, -1, now)) {
+        member.goal = drawn;
+        member.exploreOnTrail = true;
+    } else {
+        isDrawn = false;
+        ExploreOnFoot(thread, member, handle, here, now);
+    }
+    if (isDrawn && g.chatty) Log("squad: %s is drawn to where the fighting is", member.name);
+    if (fresh) Log("squad: %s explores (%d place(s) known)", member.name, g.placeCount);
+    if (g.chatty) {
+        Log("squad: %s at (%.1f, %.1f, %.1f) heads for (%.1f, %.1f, %.1f), %.0f m, by %s%s; stalls %d", member.name, here.x, here.y, here.z,
+            member.goal.x, member.goal.y, member.goal.z, Between(here, member.goal),
+            member.exploreByRoute ? "a nav mesh route" : member.exploreOnTrail ? "a learned route" : "a straight run",
+            nowhere ? " (the last leg got nowhere)" : "", member.stalls);
+    }
+    member.doing = Doing::Exploring;
+    member.target = kSlots;
+    member.lastOrder = member.progressAt = member.legSince = now;
+    member.progressSpot = here;
+}
+
+
+// How many bots of the member's team come before it (by slot).
+int OrdinalInTeam(const Member& member, int team) {
+    int ordinal = 0;
+    for (int i = 0; i < g.count; ++i) {
+        SlotInfo other;
+        if (g.members[i].slot < member.slot && BridgeSlot(g.members[i].slot, &other) && other.team == team) ++ordinal;
+    }
+    return ordinal;
+}
+
+Spot SpotOf(const Place& place) {
+    return {place.x, place.y, place.z};
+}
+
+// Gang Wars: the territory a bot of this team should go and stand in, where it is and how near its middle counts as
+// there. A territory is wanted when it is not the team's, or when opponents are inside; else the first bot of a team
+// guards one of its own. Of three bots two go for territories and one keeps hunting. -1: no territory to go for.
+int TerritoryFor(void* thread, int ordinal, int team, const Spot& here, Spot* where, float* within) {
+    const uint8_t* table = BridgeGlobal(kTerritoriesGlobal);
+    int32_t count = 0;
+    if (!table || !ReadMemory(table, &count) || count != kTerritoryCount) return -1;
+    int best = -1;
+    float bestAt = 0;
+    bool bestWanted = false;
+    for (int i = 0; i < kTerritoryCount; ++i) {
+        const uint8_t* entry = table + 4 + i * kTerritoryBytes;
+        int32_t there = 0, node = -1, on = 0, owner = -1, inside[3] = {};
+        uint32_t blip = 0;
+        if (!ReadMemory(entry + kTerritoryThere, &there) || !ReadMemory(entry + kTerritoryNode, &node) || !ReadMemory(entry + kTerritoryOn, &on) ||
+            !ReadMemory(entry + kTerritoryOwner, &owner) || !ReadMemory(entry + kTerritoryInside, &inside) || !ReadMemory(entry + kTerritoryBlip, &blip)) {
+            return -1;
+        }
+        // Only territories the mode shows on the map are fought over (a drop-off is a territory without a mark).
+        if (there != 1 || on != 1 || !blip || inside[0] != 2) continue;
+        const bool wanted = owner != team || inside[1 + (1 - team)] > 0;
+        if (!wanted && (ordinal != 0 || bestWanted)) continue;
+        Place place;
+        Spot spot;
+        if (NodePlace(node, &place)) {
+            spot = SpotOf(place);
+        } else {
+            CommandResult at = Call(thread, kGetBlipCoords, blip);
+            spot = {at.Float(0), at.Float(1), at.Float(2)};
+        }
+        if (spot.x == 0.0f && spot.y == 0.0f) continue;
+        const float distance = Between(spot, here);
+        if (best >= 0 && bestWanted == wanted && distance >= bestAt) continue;
+        const float radius = NodeRadius(node);
+        best = i, bestAt = distance, bestWanted = wanted, *where = spot;
+        // (With many bots only the first few stand in it; the others stay around it, or they block each other.)
+        *within = ordinal >= kTerritoryCrowd ? radius + kTerritoryRing : radius > 2.0f ? radius * 0.5f : kTerritoryHold;
+    }
+    return best >= 0 && (!bestWanted || ordinal % 3 != 2) ? best : -1;
+}
+
+// Gang Wars' grab round: where the team hands its bags in, and how near its middle counts as inside. False when the
+// mode has no drop-off now.
+bool DropOff(int team, Spot* where, float* within) {
+    const uint8_t* dropOffs = BridgeGlobal(kDropOffsGlobal);
+    const uint8_t* table = BridgeGlobal(kTerritoriesGlobal);
+    int32_t teams = 0, count = 0, index = -1, there = 0, node = -1, owner = -1;
+    if (!dropOffs || !table || !ReadMemory(dropOffs, &teams) || teams < 2 || teams > kTerritoryCount || !ReadMemory(table, &count) ||
+        count != kTerritoryCount || !ReadMemory(dropOffs + 4 + team * 4, &index) || index < 0 || index >= kTerritoryCount) {
+        return false;
+    }
+    const uint8_t* entry = table + 4 + index * kTerritoryBytes;
+    Place place;
+    if (!ReadMemory(entry + kTerritoryThere, &there) || there != 1 || !ReadMemory(entry + kTerritoryOwner, &owner) || owner != team ||
+        !ReadMemory(entry + kTerritoryNode, &node) || !NodePlace(node, &place)) {
+        return false;
+    }
+    const float radius = NodeRadius(node);
+    *where = SpotOf(place);
+    *within = radius > 2.0f * kDropOffEdge ? radius - kDropOffEdge : kDropOffEdge;
+    return true;
+}
+
+// Sends the bot to the spot of a goal of its mode. True when it is there (within `within` of it, on its floor).
+bool GoForGoal(void* thread, Member& member, uint32_t handle, const Spot& here, int goal, const char* what, const Spot& spot, float within,
+               unsigned long now) {
+    const bool fresh = member.doing != Doing::Goal || member.modeGoal != goal;
+    if (fresh) {
+        Log("squad: %s goes for %s (%.0f m away)", member.name, what, Between(here, spot));
+        member.doing = Doing::Goal;
+        member.modeGoal = goal;
+        member.goalFails = 0;
+        member.atGoalSince = 0;
+        member.routeCount = 0;
+        member.lastOrder = 0;
+        member.careful = false;
+        member.progressAt = 0;
+        member.legSince = now;
+    }
+    member.target = kSlots;
+    member.exploringSince = 0;
+    if (BetweenFlat(here, spot) <= within && std::fabs(here.z - spot.z) <= kGoalHeight) {
+        member.goalFails = 0;
+        member.progressAt = 0;
+        member.legSince = member.standSince = now;
+        return true;
+    }
+    const bool route = !NoNavMesh();
+    if (!fresh && (GettingNowhere(member, here, now, route) || Stalled(member, member.legSince, now))) {
+        member.legSince = member.progressAt = now;
+        member.progressSpot = here;
+        if (++member.goalFails > kGoalFails) {
+            Log("squad: %s gets nowhere on its way to %s and leaves it for a while", member.name, what);
+            member.noGoalUntil = now + kGoalLeaveMs;
+            member.doing = Doing::Nothing;
+            return false;
+        }
+        if (Unstick(thread, member, handle, now)) return false;
+        if (!route) DropLink(member, here);
+        member.lastOrder = 0;
+    }
+    if (route) {
+        if (now - member.lastOrder < kChaseAgainMs) return false;
+        Call(thread, kTaskFollowNavMeshToCoord, handle, spot.x, spot.y, spot.z, 3, 20000, 0.25f, 0, 0);
+        member.lastOrder = now;
+    } else if (!FollowTrail(thread, member, handle, here, spot, -1, now) && now - member.lastOrder >= kChaseAgainMs) {
+        // No way there is known. Only a goal close by is walked to in a straight line (from far off that led bots
+        // off a quay and out of the world); else it is left until exploring has found a way.
+        if (Between(here, spot) > kStraightToGoal) {
+            Log("squad: %s knows no way to %s and leaves it for a while", member.name, what);
+            member.noGoalUntil = now + kGoalLeaveMs;
+            member.doing = Doing::Nothing;
+            return false;
+        }
+        Call(thread, kTaskGoStraightToCoord, handle, spot.x, spot.y, spot.z, 3, 20000);
+        member.lastOrder = now;
+    }
+    return false;
+}
+
+// A whole-number global of the mode script, `otherwise` when it cannot be read.
+int GlobalInt(int number, int otherwise) {
+    const uint8_t* at = BridgeGlobal(number);
+    int32_t value = otherwise;
+    if (at) ReadMemory(at, &value);
+    return value;
+}
+
+// Gang Wars' bomb round. Attackers: two of three go to the nearest site and plant; once a bomb is armed they all
+// stand by it. Defenders: two of three guard the sites, shared out between them, and when a bomb is armed they all
+// go and defuse it (from across a large map nobody gets there in time: the guards are who defuses). True when the
+// bot is busy with that. `fightFirst`: an opponent is near or in plain sight, `seen`: one is in plain sight. A guard
+// fights first. A bot with work at a site (planting, defusing) only fights opponents it sees: close by on its way
+// (in three bomb rounds with 15 bots no planter got through the fights in the middle of the map), and farther off
+// once it is at the site, where the work would hold it still in front of them.
+bool PlayBombs(void* thread, Member& member, uint32_t handle, const Spot& here, int team, int ordinal, bool fightFirst, bool seen,
+               unsigned long now) {
+    const uint8_t* bombs = BridgeGlobal(kBombsGlobal);
+    const bool attacker = team == GlobalInt(kAttackTeamGlobal);
+    int32_t count = 0;
+    if (!bombs || !ReadMemory(bombs, &count) || count != kBombCount || (!attacker && team != GlobalInt(kDefendTeamGlobal))) return false;
+    Spot spots[kBombCount];
+    bool known[kBombCount] = {};
+    int armed = -1, nearest = -1;
+    for (int i = 0; i < kBombCount; ++i) {
+        const uint8_t* entry = bombs + 4 + i * kBombBytes;
+        int32_t node = -1, isArmed = 0;
+        Place place;
+        if (!ReadMemory(entry + kBombSiteNode, &node) || !ReadMemory(entry + kBombArmed, &isArmed) || !NodePlace(node, &place)) continue;
+        spots[i] = SpotOf(place);
+        known[i] = true;
+        if (isArmed) armed = i;
+        if (nearest < 0 || Between(spots[i], here) < Between(spots[nearest], here)) nearest = i;
+    }
+    int bomb = armed;
+    bool work = !attacker;  // an armed bomb: defenders defuse it, attackers stand by it
+    if (armed < 0 && attacker) {
+        if (nearest < 0 || ordinal % 3 == 2 || GlobalInt(kBombTriesGlobal, 0) <= 0) return false;
+        bomb = nearest;
+        // (The site it is already going for is kept: the nearer one changes as the bot walks.)
+        for (int i = 0; i < kBombCount; ++i) {
+            if (known[i] && member.doing == Doing::Goal && member.modeGoal == kGoalBomb + i * 2 + 1) bomb = i;
+        }
+        work = true;
+    } else if (armed < 0) {
+        if (ordinal % 3 == 2 || !known[ordinal % kBombCount]) return false;
+        bomb = ordinal % kBombCount;
+        work = false;
+    }
+    // Lab ("bombtest"): the walk and the fight are left out, so that the planting and the defusing themselves can be
+    // watched: the first bot of a team with work at a site is set on it, and nobody stands by an armed bomb.
+    const bool test = LabOption("bombtest");
+    if (test && armed >= 0 && attacker) return false;
+    if (test && work && ordinal == 0 && Between(here, spots[bomb]) > kBombReach && now - member.labSetAt >= kLabSetEveryMs) {
+        member.labSetAt = now;
+        Log("squad: lab: %s is set on bomb site %d", member.name, bomb);
+        Call(thread, kSetPedCoordsNoOffset, handle, spots[bomb].x, spots[bomb].y, spots[bomb].z + 1.0f);
+        return true;
+    }
+    const float fightWithin = Between(here, spots[bomb]) > kBombGuard ? kWorkFightWithin : kGoalFightWithin;
+    if (!test && (work ? seen && member.lastDistance <= fightWithin : fightFirst)) return false;
+    char what[40];
+    snprintf(what, sizeof what, "bomb site %d to %s", bomb, !work ? "guard it" : attacker ? "plant" : "defuse");
+    if (!GoForGoal(thread, member, handle, here, kGoalBomb + bomb * 2 + work, what, spots[bomb], work ? kBombReach : kBombGuard, now)) {
+        member.atGoalSince = 0;  // (the work takes its time at the site: a bot that was pushed away begins again)
+        return true;
+    }
+    if (!work) return true;
+    if (!member.atGoalSince) member.atGoalSince = now;
+    if (now - member.atGoalSince < (attacker ? kPlantMs : kDefuseMs)) return true;
+    // (Two bots done in the same round of thoughts both told the mode script: it has not yet said "armed" then.)
+    static unsigned long toldAt = 0;
+    if (now - toldAt < kBombToldMs) return true;
+    const uint32_t args[2] = {handle, (uint32_t)(kBombItemBase + bomb + (attacker ? 0 : kBombDefuse))};
+    const uint32_t done = (uint32_t)Call(thread, kOnInteractionSucceeded).Int();
+    const bool told = done && BridgeRaise(done, args, 2);
+    if (told) toldAt = now;
+    Log("squad: %s %s the bomb at site %d: %s", member.name, attacker ? "plants" : "defuses", bomb, told ? "done" : "the mode script could not be told");
+    if (!told) member.noGoalUntil = now + kGoalLeaveMs;
+    member.atGoalSince = 0;
+    member.doing = Doing::Nothing;
+    return told;
+}
+
+// Gang Wars' hidden target round, the defenders: two of three bots stay by their team's target (its own team knows
+// who it is from the start); the target itself and the third bot fight as usual. True when the bot is busy with that.
+const float kGuardWithin = 6.0f;
+bool GuardTarget(void* thread, Member& member, uint32_t handle, const Spot& here, int team, int ordinal, unsigned long now) {
+    if (team != GlobalInt(kDefendTeamGlobal) || GlobalInt(kAttackTeamGlobal) != 1 - team || ordinal % 3 == 2) return false;
+    const int target = GlobalInt(kTargetGlobal);
+    SlotInfo info;
+    if (target < 0 || target >= (int)kSlots || (uint32_t)target == member.slot) return false;
+    if (!BridgeSlot((uint32_t)target, &info) || !info.active || !info.alive || info.joinState != 0 || info.team != team) return false;
+    GoForGoal(thread, member, handle, here, kGoalGuard + target, "its team's hidden target to guard it", Where(thread, BridgeSlotHandle((uint32_t)target)),
+              kGuardWithin, now);
+    return true;
+}
+
+// Gang Wars: what the mode asks of the bot now: a bag it carries is brought home, a bag on the ground is fetched, a
+// territory is taken or held. That comes before opponents who are neither in sight nor near (`opponent`: it has one
+// to go for); with a bag on its back only an opponent right in front of it comes first. True when the bot is busy
+// with one of these.
+bool PlayGoal(void* thread, Member& member, uint32_t handle, const Spot& here, bool opponent, unsigned long now) {
+    SlotInfo mine;
+    if (!BridgeSlot(member.slot, &mine) || mine.team < 0 || mine.team > 1) return false;
+    Spot spot;
+    float within = 0;
+    const int mission = GlobalInt(kMissionGlobal + kMissionKind / 4);
+    const bool grab = mission >= kMissionGrab && mission <= kMissionGrabLast;
+    const bool carries = grab && Call(thread, kGetWeaponFromHolster, handle, kBagHolster).Int() != 0;
+    const bool fightFirst = opponent && (carries ? member.lastClear && member.lastDistance <= kCarrierFightWithin : member.lastClear || member.lastDistance <= kGoalFightWithin);
+    if (fightFirst && mission != kMissionBomb) return false;
+    if (carries) {
+        if (!DropOff(mine.team, &spot, &within)) return false;
+        if (!GoForGoal(thread, member, handle, here, kGoalDropOff, "its team's drop-off with a bag", spot, within, now)) return true;
+        const uint32_t args[2] = {handle, (uint32_t)(kDropOffItemBase + mine.team)};
+        const uint32_t handedIn = (uint32_t)Call(thread, kOnInteractionSucceeded).Int();
+        const bool told = handedIn && BridgeRaise(handedIn, args, 2);
+        if (told) Call(thread, kRemoveWeaponFromPed, handle, kBagWeapon);
+        Log("squad: %s hands a bag in at its team's drop-off: %s", member.name, told ? "done" : "the mode script could not be told");
+        if (!told) member.noGoalUntil = now + kGoalLeaveMs;
+        member.doing = Doing::Nothing;
+        return told;
+    }
+    const int ordinal = OrdinalInTeam(member, mine.team);
+    if (mission == kMissionBomb) return PlayBombs(thread, member, handle, here, mine.team, ordinal, fightFirst, opponent && member.lastClear, now);
+    if (mission == kMissionTarget) return GuardTarget(thread, member, handle, here, mine.team, ordinal, now);
+    GroundBag bags[kMaxBags];
+    const int bagCount = grab && ordinal % 3 != 2 ? GroundBags(bags, kMaxBags) : 0;
+    int nearest = -1;
+    // (The bag it is already after is kept: the nearest one changes as the bot walks, and each change began a new way.)
+    const bool afterBag = member.doing == Doing::Goal && member.modeGoal == kGoalBag;
+    for (int i = 0; i < bagCount; ++i) {
+        if (afterBag && Between(SpotOf(bags[i].at), member.routeGoal) <= kSameBag) {
+            nearest = i;
+            break;
+        }
+        if (nearest < 0 || Between(SpotOf(bags[i].at), here) < Between(SpotOf(bags[nearest].at), here)) nearest = i;
+    }
+    if (nearest >= 0) {
+        if (!GoForGoal(thread, member, handle, here, kGoalBag, "a bag on the ground", SpotOf(bags[nearest].at), kBagReach, now)) return true;
+        const bool taken = TakeBag(bags[nearest].object, BridgeBody(member.slot));
+        Log("squad: %s picks a bag up: %s", member.name, taken ? "done" : "the game does not let it");
+        if (!taken) member.noGoalUntil = now + kGoalLeaveMs;
+        member.doing = Doing::Nothing;
+        return taken;
+    }
+    char what[24];
+    const int territory = TerritoryFor(thread, ordinal, mine.team, here, &spot, &within);
+    if (territory < 0) return false;
+    snprintf(what, sizeof what, "territory %d", territory);
+    GoForGoal(thread, member, handle, here, territory, what, spot, within, now);
+    return true;
+}
+
+// Run and Stun: a runner keeps away from a stunner that comes close (a stun and a strike would make it a stunner
+// too); from farther off it shoots at the stunner like at any opponent. It runs the open way that leads most
+// directly away. False: no stunner is close, or the runner is cornered and fights.
+const float kRunFromWithin = 9.0f, kRunUntil = 14.0f, kRunAwayAtLeast = 0.2f;
+const unsigned long kRunAgainMs = 1200;
+bool RunFromStunner(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t stunner, unsigned long now) {
+    const bool running = member.doing == Doing::Running && member.target == stunner;
+    if (member.lastDistance > (running ? kRunUntil : kRunFromWithin)) return false;
+    if (running && now - member.lastOrder < kRunAgainMs) return true;
+    const Spot threat = Where(thread, BridgeSlotHandle(stunner));
+    float awayX = here.x - threat.x, awayY = here.y - threat.y;
+    const float length = std::sqrt(awayX * awayX + awayY * awayY);
+    if (length < 0.1f) return false;
+    awayX /= length, awayY /= length;
+    float best = kRunAwayAtLeast;
+    Spot to{};
+    for (int way = 0; way < kLookWays; ++way) {
+        const float angle = (float)way * 6.2831853f / kLookWays, score = std::cos(angle) * awayX + std::sin(angle) * awayY;
+        if (score <= best) continue;
+        const Spot end{here.x + kLookAhead * std::cos(angle), here.y + kLookAhead * std::sin(angle), here.z};
+        if (!Call(thread, kHasPedClearLosToSphere, handle, end.x, end.y, end.z, 0.5f).Bool()) continue;
+        best = score;
+        to = end;
+    }
+    if (best <= kRunAwayAtLeast) {
+        if (running) Log("squad: %s is cornered by the stunner in slot %u and fights", member.name, (unsigned)stunner);
+        return false;
+    }
+    if (!running) Log("squad: %s runs from the stunner in slot %u (%.0f m away)", member.name, (unsigned)stunner, member.lastDistance);
+    Call(thread, kTaskGoStraightToCoord, handle, to.x, to.y, to.z, 3, 20000);
+    member.doing = Doing::Running;
+    member.target = stunner;
+    member.lastOrder = now;
+    member.routeCount = 0;
+    member.exploringSince = 0;
+    return true;
+}
+
+// The game only keeps the map loaded around the human player (and, not reliably with many bots, around bodies with
+// the load flag of NewBody). Where it is not loaded there is no floor: a body set there by the game at a round start
+// falls without end, and the game throws a body away that fell far enough, which a match's end does not survive
+// (seen 2026-11-29: a whole team fell at a round start on the docks, the game crashed when the match ended).
+// So: a body that drops with nothing under it, or that the game holds frozen for a floor that does not come, is set
+// on the nearest place where bodies appear that has floor now. True when the body was moved.
+bool HasFloor(const Spot& at) {
+    float ground = 0;
+    const int found = GroundUnder(at.x, at.y, at.z + kProbeFrom, &ground);
+    return found < 0 || (found > 0 && ground > at.z - kFloorWithin);
+}
+
+bool Floored(void* thread, Member& member, uint32_t handle, unsigned long now) {
+    const Spot at = Where(thread, handle);
+    // The game is asked for the map's floor around every bot each time it thinks, the way the mode script asks for
+    // it around a player it sets somewhere (lab file MP3Kex.nocoll: not asked, to compare).
+    if (g.askFloor) Call(thread, kRequestCollisionAtCoord, at.x, at.y, at.z);
+    const bool dropped = member.heightAt && now - member.heightAt < kDropSeenMs && at.z < member.height - kDropStep;
+    member.height = at.z;
+    member.heightAt = now;
+    float lowest = member.spawnKnown ? member.spawnSpot.z : at.z, ground = 0;
+    for (int i = 0; i < g.placeCount; ++i) lowest = g.places[i].z < lowest ? g.places[i].z : lowest;
+    const bool waiting = Call(thread, kIsPedWaitingForWorldCollision, handle).Bool();
+    if (!waiting) member.waitingSince = 0;
+    else if (!member.waitingSince) member.waitingSince = now;
+    const char* why = at.z < lowest - kFellBelow ? "fell out of the world"
+                      : dropped && GroundUnder(at.x, at.y, at.z + kProbeFrom, &ground) == 0 ? "falls where the map has no floor"
+                      : waiting && now - member.waitingSince >= kNoFloorWaitMs ? "is frozen where the map's floor does not come" : nullptr;
+    if (!why) return false;
+    // The nearest place with floor; a body that waits frozen is only moved when there is one.
+    const Spot* to = nullptr;
+    for (int i = 0; i < g.placeCount; ++i) {
+        if (Between(g.places[i], at) < kSamePlace || !HasFloor(g.places[i])) continue;
+        if (!to || BetweenFlat(g.places[i], at) < BetweenFlat(*to, at)) to = &g.places[i];
+    }
+    if (!to && !waiting) to = member.spawnKnown ? &member.spawnSpot : g.placeCount ? &g.places[Dice(g.placeCount)] : nullptr;
+    if (!to) return false;
+    Log("squad: %s %s at (%.1f, %.1f, %.1f) and is set on (%.1f, %.1f, %.1f), where bodies appear and the map has floor", member.name, why, at.x,
+        at.y, at.z, to->x, to->y, to->z);
+    Call(thread, kClearPedTasksImmediately, handle);
+    Call(thread, kSetPedCoordsNoOffset, handle, to->x, to->y, to->z);
+    WalkMapLost((int)member.slot);
+    member.routeCount = 0;
+    member.doing = Doing::Nothing;
+    member.target = kSlots;
+    member.progressAt = 0;
+    member.waitingSince = member.heightAt = 0;
+    member.standSince = member.movedAt = now;
+    return true;
+}
+
+// Health as a part of full: 1 = unhurt, 0 = about to go down.
+float Well(int health) {
+    return std::min(1.0f, std::max(0.0f, (float)(health - kHealthNone) / (float)(kFullHealth - kHealthNone)));
+}
+
+// The bot's health comes back the way a player's does (see kRecoverAfterMs). Should the game turn out to do that
+// for a bot's body by itself, this notices (health that rose without us) and stops for the match.
+void Recover(void* thread, Member& member, uint32_t handle, unsigned long now) {
+    const int health = Call(thread, kGetPedHealth, handle).Int();
+    // (A small rise only: a body that becomes Max or Passos is given its health in one go by the mode script.)
+    if (member.health && health > member.health && health - member.health <= 40 && !member.special && !g.gameRecovers) {
+        g.gameRecovers = true;
+        Log("squad: the game gives a bot's health back by itself (%s: %d to %d); the plugin leaves that to the game", member.name, member.health, health);
+    }
+    if (!member.health || health < member.health) member.hurtAt = now, member.recoverOwed = 0;
+    member.health = health;
+    const unsigned long since = member.recoverAt ? std::min(now - member.recoverAt, 1000UL) : 0;
+    member.recoverAt = now;
+    if (!g.recover || g.gameRecovers || member.special || health >= kFullHealth || health <= kHealthNone || now - member.hurtAt < kRecoverAfterMs) return;
+    member.recoverOwed += kRecoverPerSecond * (float)since / 1000.0f;
+    const int more = (int)member.recoverOwed;
+    if (more <= 0) return;
+    member.recoverOwed -= (float)more;
+    member.health = std::min(health + more, kFullHealth);
+    Call(thread, kSetPedHealth, handle, member.health, 0);
+}
+
+// A place near the bot that the opponent cannot see and that does not lie past them: one of the places where
+// bodies appear (the match's spawn points, learned as it is played). False when there is none.
+bool HidingPlace(void* thread, const Spot& here, uint32_t threatHandle, const Spot& threat, Spot* to) {
+    float best = kBackOffFar;
+    bool found = false;
+    for (int i = 0; i < g.placeCount; ++i) {
+        const Spot& place = g.places[i];
+        const float away = Between(here, place);
+        if (away < kBackOffNear || away >= best || std::fabs(place.z - here.z) > kOtherFloor) continue;
+        if (Between(place, threat) < away) continue;  // (nearer to them than to us: the way there leads past them)
+        if (Call(thread, kHasPedClearLosToSphere, threatHandle, place.x, place.y, place.z, 0.5f).Bool()) continue;
+        best = away, *to = place, found = true;
+    }
+    return found;
+}
+
+// How a shoot-out with this opponent looks: the bot's health against theirs, and who has company. Below zero the
+// opponent is ahead.
+float Odds(const Member& member, int theirHealth) {
+    return Well(member.health) - Well(theirHealth) + kOddsPerBody * (float)(member.friendsNear - (member.foesSeen - 1));
+}
+
+void EndBackOff(Member& member, const char* why) {
+    Log("squad: %s comes back from backing off (%s; health %d)", member.name, why, member.health);
+    member.backOffUntil = 0;
+    member.doing = Doing::Nothing;
+    member.modeGoal = -1;
+    member.routeCount = 0;
+    member.lastOrder = 0;
+}
+
+// Judging a fight: see kBackOffBelow. `target` is the opponent ChooseTarget picked (kSlots: none). True while the
+// bot is backing off; its fight is then left alone.
+bool BackOff(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t target, unsigned long now) {
+    if (member.backOffUntil) {
+        if (member.doing != Doing::Goal || member.modeGoal != kGoalBackOff) {  // (something else took over: a goal of the mode, a new body)
+            member.backOffUntil = 0;
+            return false;
+        }
+        if (now >= member.backOffUntil) return EndBackOff(member, "long enough"), false;
+        if (Well(member.health) >= kBackOffWell) return EndBackOff(member, "well again"), false;
+        if (target != kSlots && member.lastDistance <= kBackOffFrom) return EndBackOff(member, "an opponent is upon it"), false;
+        const unsigned long pause = member.noGoalUntil;  // (a way that fails here says nothing about the mode's goals)
+        const bool there = GoForGoal(thread, member, handle, here, kGoalBackOff, "a place out of sight", member.backOffTo, kBackOffThere, now);
+        member.noGoalUntil = pause;
+        // There: it waits, and fights whoever comes into its sight.
+        if (there && target != kSlots && member.lastClear) return EndBackOff(member, "an opponent has found it"), false;
+        if (!there && member.doing != Doing::Goal) return EndBackOff(member, "no way to its place"), false;
+        return true;
+    }
+    if (target == kSlots || now < member.backOffNotBefore || !member.lastClear || member.lastDistance < kBackOffFrom) return false;
+    if (member.special || g.runAndStun || LabOption("nobackoff") || Well(member.health) >= kBackOffBelow) return false;
+    const uint32_t targetHandle = BridgeSlotHandle(target);
+    const int theirHealth = Call(thread, kGetPedHealth, targetHandle).Int();
+    const float odds = Odds(member, theirHealth);
+    if (odds >= kBackOffOdds) return false;
+    // Decided once for this fight.
+    member.backOffNotBefore = now + kBackOffEveryMs;
+    if (BanterTemper(member.slot, now).hurry > 1.0f) {
+        Log("squad: %s is losing to the player in slot %u (health %d against %d) and is too sore to back off", member.name, (unsigned)target,
+            member.health, theirHealth);
+        return false;
+    }
+    if (Dice(100) * 100 >= member.skill->backOffNerve * member.traits->nerve) return false;
+    Spot to{};
+    if (!HidingPlace(thread, here, targetHandle, Where(thread, targetHandle), &to)) {
+        Log("squad: %s is losing to the player in slot %u (health %d against %d) and has nowhere to back off to", member.name, (unsigned)target,
+            member.health, theirHealth);
+        return false;
+    }
+    Log("squad: %s backs off from the player in slot %u (health %d against %d, %d opponent(s) in sight, %d team mate(s) near) to (%.1f, %.1f, %.1f), %.0f m away",
+        member.name, (unsigned)target, member.health, theirHealth, member.foesSeen, member.friendsNear, to.x, to.y, to.z, Between(here, to));
+    member.backOffUntil = now + kBackOffMs;
+    member.backOffTo = to;
+    member.backOffFrom = target;
+    const unsigned long pause = member.noGoalUntil;
+    GoForGoal(thread, member, handle, here, kGoalBackOff, "a place out of sight", to, kBackOffThere, now);
+    member.noGoalUntil = pause;
+    return true;
+}
+
+Member* MemberIn(uint32_t slot) {
+    for (int i = 0; i < g.count; ++i) {
+        if (g.members[i].slot == slot) return &g.members[i];
+    }
+    return nullptr;
+}
+
+int TeamOf(uint32_t slot) {
+    SlotInfo info;
+    return BridgeSlot(slot, &info) && info.active ? info.team : -1;
+}
+
+// Painkillers, as the mode script gives them to a player: none at the start of a life when health comes back by
+// itself (one can then be had from a fallen fighter: Loot), kPillsAtStart when it does not. A bot takes
+// one the way Rockstar's own bot script does: when its health is below kPillBelow.
+const int kPillsHeld = 1, kPillBelow = 150;
+const unsigned long kPillAfterMs = 700;
+void Painkiller(void* thread, Member& member, uint32_t handle, unsigned long now) {
+    if (member.pills <= 0 || member.special || member.health <= kHealthNone || member.health >= kPillBelow || now - member.hurtAt < kPillAfterMs) return;
+    --member.pills;
+    Log("squad: %s takes a painkiller (health %d; %d left)", member.name, member.health, member.pills);
+    member.health = kFullHealth;
+    Call(thread, kSetPedHealth, handle, kFullHealth, 0);
+}
+
+// A bot without an opponent goes to where a fighter fell a short while ago and takes the painkiller they left, when
+// it has room for one. A scavenger goes a long way for it.
+const float kLootReach = 2.0f, kLootNear = 15.0f, kLootFar = 35.0f;
+const unsigned long kLootWithinMs = 45000, kLootAgainMs = 20000;
+bool Loot(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
+    const bool after = member.doing == Doing::Goal && member.modeGoal == kGoalLoot;
+    int nearest = -1;
+    if (!LabOption("noloot") && !member.special && member.pills < kPillsHeld && now >= member.lootNotBefore) {
+        float best = member.who->persona == Persona::Scavenger ? kLootFar : kLootNear;
+        for (int i = 0; i < kFallenKept; ++i) {
+            const Squad::Fallen& one = g.fallen[i];
+            if (!one.when || one.looted || now - one.when > kLootWithinMs || std::fabs(one.at.z - here.z) > kOtherFloor) continue;
+            const float away = Between(here, one.at);
+            if (away < best) best = away, nearest = i;
+        }
+    }
+    if (nearest < 0) {
+        if (after) member.doing = Doing::Nothing;
+        return false;
+    }
+    const unsigned long pause = member.noGoalUntil;  // (a way that fails here says nothing about the mode's goals)
+    const bool there = GoForGoal(thread, member, handle, here, kGoalLoot, "what a fallen fighter left behind", g.fallen[nearest].at, kLootReach, now);
+    member.noGoalUntil = pause;
+    if (!there) {
+        if (member.doing != Doing::Goal) member.lootNotBefore = now + kLootAgainMs;
+        return member.doing == Doing::Goal;
+    }
+    g.fallen[nearest].looted = true;
+    ++member.pills;
+    Call(thread, kAddAmmoToPed, handle, member.weapon->hash, kStartAmmo / 2, 0);
+    Log("squad: %s takes a painkiller and bullets from where a fighter fell", member.name);
+    member.doing = Doing::Nothing;
+    return false;
+}
+
+// Teamwork (the setting, from the third skill up; a team player always): the bots of a team work in pairs, in the
+// order they stand in it: the first with the second, and so on. The second of a pair stays with the first; the
+// first of the first pair stays with the human player when that one is on its team. A bot that sees nobody goes for
+// the opponent its partner is fighting, and for a while after its partner fell, for the one who did it. The two
+// best skills also come to the fight of any team mate near enough to hear the call.
+const float kFollowNear = 6.0f, kFollowFar = 15.0f, kCallWithin = 40.0f;
+const unsigned long kFollowAgainMs = 15000, kAvengeMs = 20000, kAvengerMs = 45000;
+bool Teamwork(const Member& member) {
+    if (LabOption("noteamwork")) return false;
+    return member.who->persona == Persona::TeamPlayer || (SettingsNow().teamwork && member.skill - kSkills >= 2);
+}
+
+Member* Partner(const Member& member, int team) {
+    const int wanted = OrdinalInTeam(member, team) ^ 1;
+    for (int i = 0; i < g.count; ++i) {
+        Member& other = g.members[i];
+        if (&other != &member && TeamOf(other.slot) == team && OrdinalInTeam(other, team) == wanted) return &other;
+    }
+    return nullptr;
+}
+
+// Whom it stays with, and where they are. False: nobody (no team, the first of a pair without the human, a partner
+// that is down).
+bool LeadSpot(void* thread, const Member& member, Spot* where) {
+    const int team = TeamOf(member.slot);
+    if (team < 0 || (g.openSeason && team == 0)) return false;
+    const int ordinal = OrdinalInTeam(member, team);
+    if (ordinal & 1) {
+        const Member* lead = Partner(member, team);
+        if (!lead || lead->step != Step::Fighting || lead->hurt) return false;
+        *where = lead->at;
+        return true;
+    }
+    if (ordinal != 0 || TeamOf(0) != team || !g.player || !Living(thread, g.player)) return false;
+    *where = Where(thread, g.player);
+    return true;
+}
+
+bool Follow(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
+    Spot lead{};
+    const bool wanted = Teamwork(member) && now >= member.followNotBefore && LeadSpot(thread, member, &lead);
+    const float away = wanted ? Between(here, lead) : 0;
+    if (!wanted || away <= (member.following ? kFollowNear : kFollowFar)) {
+        if (member.following) member.following = false, member.doing = Doing::Nothing;
+        return false;
+    }
+    member.following = true;
+    const unsigned long pause = member.noGoalUntil;
+    const bool there = GoForGoal(thread, member, handle, here, kGoalPartner, "the one it stays with", lead, kFollowNear, now);
+    member.noGoalUntil = pause;
+    if (there || member.doing != Doing::Goal) {
+        member.following = false;
+        if (!there) member.followNotBefore = now + kFollowAgainMs;
+        member.doing = Doing::Nothing;
+        return false;
+    }
+    return true;
+}
+
+// The opponent a team mate is fighting that this bot would come for: its partner's, or (the two best skills) that
+// of any bot of its team within calling distance. kSlots: none.
+uint32_t Called(const Member& member, int team, const Spot& here) {
+    if (team < 0 || (g.openSeason && team == 0) || !Teamwork(member)) return kSlots;
+    const Member* partner = Partner(member, team);
+    if (partner && partner->step == Step::Fighting && partner->target != kSlots && partner->lastClear) return partner->target;
+    if (member.skill - kSkills < kSkillCount - 2) return kSlots;
+    for (int i = 0; i < g.count; ++i) {
+        const Member& mate = g.members[i];
+        if (&mate == &member || mate.step != Step::Fighting || mate.target == kSlots || !mate.lastClear || TeamOf(mate.slot) != team) continue;
+        if (Between(mate.at, here) <= kCallWithin) return mate.target;
+    }
+    return kSlots;
+}
+
+// Who leads the score among the others (a duelist goes for that one), once somebody has kLeaderKills. kSlots: nobody.
+const int kLeaderKills = 3;
+uint32_t Leader(uint32_t notSlot, int team) {
+    uint32_t leader = kSlots;
+    int most = kLeaderKills - 1;
+    for (uint32_t slot = 0; slot < kSlots; ++slot) {
+        if (slot == notSlot || !g.tallied[slot] || g.kills[slot] <= most || (team >= 0 && TeamOf(slot) == team)) continue;
+        most = g.kills[slot], leader = slot;
+    }
+    return leader;
+}
+
+// An anchor without an opponent: it goes to one of the places it knows and holds it for a while, then another.
+const unsigned long kHoldMs = 35000, kHoldAgainMs = 20000;
+const float kObjectiveFights = 8.0f;  // an objective player on its way to a goal fights an opponent only from this near
+const float kHoldWithin = 2.5f;
+bool Hold(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
+    if (member.who->persona != Persona::Anchor || member.traits != &kTraits[(int)Persona::Anchor] || g.learn || g.placeCount < 2 || now < member.anchorNotBefore) return false;
+    if (!member.anchorUntil || now >= member.anchorUntil) {
+        member.anchorUntil = 0;
+        for (int tries = 0; tries < 4 && !member.anchorUntil; ++tries) {
+            const Spot& place = g.places[Dice((uint32_t)g.placeCount)];
+            if (Between(place, here) < kPlaceFarEnough) continue;
+            member.anchorAt = place;
+            member.anchorUntil = now + kHoldMs;
+        }
+        if (!member.anchorUntil) return false;
+    }
+    const unsigned long pause = member.noGoalUntil;
+    const bool there = GoForGoal(thread, member, handle, here, kGoalHold, "a place to hold", member.anchorAt, kHoldWithin, now);
+    member.noGoalUntil = pause;
+    if (!there && member.doing != Doing::Goal) {
+        member.anchorUntil = 0;
+        member.anchorNotBefore = now + kHoldAgainMs;
+        return false;
+    }
+    return true;
+}
+
+const float kFlankFrom = 12.0f, kFlankWide = 8.0f;
+bool Flanks(const Member& member, uint32_t target) {
+    if (LabOption("noflank")) return false;
+    if (member.who->persona == Persona::Flanker && member.traits != &kTraits[0]) return true;
+    if (!Teamwork(member) || member.skill - kSkills < kSkillCount - 2) return false;
+    for (int i = 0; i < g.count; ++i) {
+        const Member& mate = g.members[i];
+        if (&mate != &member && mate.step == Step::Fighting && mate.target == target && mate.doing == Doing::Shooting && TeamOf(mate.slot) == TeamOf(member.slot) &&
+            TeamOf(member.slot) >= 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+// Tricks of strong players (the setting; the two best skills): going in right after its own grenade, and going to
+// where an opponent it has just killed will come from.
+bool Tricks(const Member& member) {
+    return SettingsNow().tricks && !LabOption("notricks") && member.skill - kSkills >= kSkillCount - 2;
+}
+
+// Where the fighting is: the newest place a fighter fell a short while ago that is not right here.
+const unsigned long kFightFreshMs = 40000, kHuntSpotMs = 20000;
+bool FightPlace(const Spot& here, unsigned long now, Spot* where) {
+    unsigned long newest = 0;
+    for (const Squad::Fallen& one : g.fallen) {
+        if (!one.when || now - one.when > kFightFreshMs || one.when <= newest || Between(one.at, here) < kPlaceFarEnough) continue;
+        newest = one.when, *where = one.at;
+    }
+    return newest != 0;
+}
+
+// Taking cover: a bot of the fourth skill up that is hurt in a shoot-out is handed to the game's own cover task (the
+// one its story enemies fight from), with its opponent as the one to fight from there. It stays while the game says
+// it is in cover, for kCoverMs at most, or until it is well again; then it fights on in the open. Whether that task
+// finds cover for a bot on a multiplayer map is learned per match: after kCoversToJudge bots that never got into
+// cover it is no longer tried there. True while the bot is in the game's hands.
+const float kCoverBelow = 0.55f;
+const unsigned long kCoverMs = 7000, kCoverReachMs = 3000, kCoverAgainMs = 12000;
+const int kCoversToJudge = 4;
+bool TakeCover(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t targetHandle, unsigned long now) {
+    if (member.coverUntil) {
+        const bool in = Call(thread, kIsPedInCover, handle).Bool();
+        if (in && !member.coverIn) {
+            member.coverIn = true;
+            if (++g.coversTaken <= 5) Log("squad: %s is in cover %lu ms after it was sent (health %d)", member.name, now - member.coverSince, member.health);
+        }
+        const bool reaching = !member.coverIn && now - member.coverSince < kCoverReachMs;
+        if (now < member.coverUntil && (in || reaching) && Well(member.health) < kBackOffWell) return true;
+        if (!member.coverIn && g.coversTried >= kCoversToJudge && !g.coversTaken && !g.coverOff) {
+            g.coverOff = true;
+            Log("squad: the game's cover task put none of %d bots into cover on this map; it is not tried again in this match", g.coversTried);
+        }
+        member.coverUntil = 0;
+        member.coverNotBefore = now + kCoverAgainMs;
+        member.lastOrder = 0;
+        return false;
+    }
+    if (g.coverOff || LabOption("nocover") || member.skill - kSkills < 3 || member.special || now < member.coverNotBefore) return false;
+    if (!member.lastClear || !member.health || Well(member.health) >= kCoverBelow) return false;
+    Call(thread, kTaskCombatMoveToCoverCoords, handle, here.x, here.y, here.z, targetHandle);
+    ++g.coversTried;
+    member.coverSince = now;
+    member.coverUntil = now + kCoverMs;
+    member.coverIn = false;
+    return true;
+}
+
+// A shoot-out is not fought standing still. After a burst a bot moves on before the next one: a few steps to one
+// side of its line of fire with its gun on the opponent (the game's walk-while-aiming task, the one its story
+// enemies get). How often, how far and how cleverly is a matter of skill (Skill):
+//  - every bot steps aside; the lower steps do it after some of their bursts only, to the left and the right in turn;
+//  - from the third step up a bot also keeps the distance that suits its weapon: closer with a shotgun, away from
+//    an opponent that is upon it with a rifle, and nobody can tell which side it takes next;
+//  - from the fourth it turns round when it is hit on the move;
+//  - the top two step to where the opponent cannot see them when they are hurt, and come out again gun up.
+// On a map where that task moves nobody a plain walk is used instead: learned per match (kMovesToJudge).
+const unsigned long kMoveTakesMs = 1500;
+const float kMoveThere = 0.8f, kMovedAtLeast = 0.7f, kMoveBias = 0.6f;
+const float kRangeNear = 0.3f, kRangeFar = 0.75f;  // the distance that suits a weapon, as parts of its shooting distance
+const float kHurtHides = 0.6f;  // health, as a part of full, below which a bot that has learned to breaks the line of sight
+const int kHitTurns = 10;       // health lost on the move that makes it turn round
+const int kMovesToJudge = 4;
+
+// A place to move to: `step` away, on this side of the line of fire (1 left, -1 right) and this much along it (1
+// toward the opponent, -1 away). False when there is no floor there or something stands in the way.
+bool MovePlace(void* thread, uint32_t handle, const Spot& here, float towardX, float towardY, int side, float along, float step, Spot* to) {
+    const float x = -towardY * (float)side + towardX * along, y = towardX * (float)side + towardY * along;
+    const float length = std::sqrt(x * x + y * y);
+    if (length < 0.1f) return false;
+    const Spot place{here.x + x / length * step, here.y + y / length * step, here.z};
+    if (!HasFloor(place) || !Call(thread, kHasPedClearLosToSphere, handle, place.x, place.y, place.z, 0.5f).Bool()) return false;
+    *to = place;
+    return true;
+}
+
+// True while a move between two bursts is under way: the bot gets no other order then. `sameTarget`: it was
+// already fighting this opponent at its last thought.
+bool FightMove(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t target, uint32_t targetHandle, int targetHealth,
+               bool sameTarget, unsigned long now) {
+    bool turn = false;
+    if (member.moveUntil) {
+        turn = member.skill->turnsWhenHit && member.health && member.health <= member.moveHealth - kHitTurns;
+        if (!member.moveFired && Call(thread, kIsPedShooting, handle).Bool()) member.moveFired = true;
+        if (sameTarget && !turn && now < member.moveUntil && BetweenFlat(here, member.moveTo) > kMoveThere) return true;
+        const float moved = BetweenFlat(here, member.moveFrom);
+        ++g.moves;
+        g.movedMetres += moved;
+        if (moved < kMovedAtLeast) ++g.movesNowhere;
+        if (targetHealth < member.moveTargetHealth) ++g.movesThatHurt;
+        if (member.moveFired) ++g.movesFired;
+        if (LabOption("movelog")) {
+            Log("squad: %s moved %.1f m to the %s in %lu ms, %s; its health %d to %d, the opponent's %d to %d%s", member.name, moved,
+                member.moveSide > 0 ? "left" : "right", now - (member.moveUntil - kMoveTakesMs), member.moveFired ? "firing" : "not seen firing",
+                member.moveHealth, member.health, member.moveTargetHealth, targetHealth, turn ? "; hit, it turns round" : "");
+        }
+        if (!g.movePlain && g.moves >= kMovesToJudge && g.movesNowhere * 4 >= g.moves * 3) {
+            g.movePlain = true;
+            Log("squad: the game's walk-while-aiming task got bots nowhere in %d of %d moves; from now on they walk plainly between bursts",
+                g.movesNowhere, g.moves);
+        }
+        member.moveUntil = 0;
+        member.lastOrder = 0;  // (the next burst comes at once)
+        if (!turn || !sameTarget) return false;
+    } else {
+        // Time for a move: when a standing burst has run its time; thought about once per burst.
+        if (!sameTarget || member.doing != Doing::Shooting || !member.burstAt || member.moveThoughtAt == member.burstAt) return false;
+        if (now - member.burstAt < member.skill->burstMs) return false;
+        member.moveThoughtAt = member.burstAt;
+        if (Dice(100) >= (member.who->persona == Persona::Newcomer ? member.skill->moves / 2 : member.skill->moves)) return false;
+    }
+    if (LabOption("standfight") || (g.runAndStun && member.special)) return false;
+    const Spot there = Where(thread, targetHandle);
+    float towardX = there.x - here.x, towardY = there.y - here.y;
+    const float length = std::sqrt(towardX * towardX + towardY * towardY);
+    if (length < 0.5f) return false;
+    towardX /= length, towardY /= length;
+    const bool wild = member.who->persona == Persona::Wildcard;
+    int side = turn || !(member.skill->mindsRange || wild) ? -member.moveSide : Dice(2) ? 1 : -1;
+    float along = 0;
+    const float suits = member.weapon->shootWithin * member.traits->stands;
+    if (member.skill->mindsRange) {
+        if (member.lastDistance > suits * kRangeFar) along = kMoveBias;
+        else if (member.lastDistance < suits * kRangeNear) along = -kMoveBias;
+    }
+    along = std::max(-1.0f, std::min(1.0f, along + member.traits->leans));
+    const float step = wild ? member.skill->step * (0.6f + 0.1f * (float)Dice(9)) : member.skill->step;
+    Spot to{};
+    bool found = false, hides = false;
+    if (kHideMs[member.skill - kSkills] && Well(member.health) < kHurtHides && !LabOption("nohide")) {
+        // Hurt: out of the opponent's sight, to either side, straight or falling back.
+        for (int i = 0; i < 4 && !found; ++i) {
+            const int tried = i & 1 ? -side : side;
+            Spot place{};
+            if (!MovePlace(thread, handle, here, towardX, towardY, tried, i < 2 ? 0.0f : -kMoveBias, step, &place)) continue;
+            if (Call(thread, kHasPedClearLosToSphere, targetHandle, place.x, place.y, place.z, 0.5f).Bool()) continue;
+            to = place, side = tried, found = hides = true;
+        }
+    }
+    for (int i = 0; i < 4 && !found; ++i) {
+        const int tried = i & 1 ? -side : side;
+        if (!MovePlace(thread, handle, here, towardX, towardY, tried, along, i < 2 ? step : step * 0.5f, &to)) continue;
+        side = tried, found = true;
+    }
+    // No room to either side (a walkway, a stair): a step toward the opponent, or back from them.
+    for (int i = 0; i < 2 && !found; ++i) {
+        const float way = (along < 0) == (i == 0) ? -1.0f : 1.0f;
+        if (!MovePlace(thread, handle, here, towardX, towardY, 0, way, step * 0.6f, &to)) continue;
+        found = true;
+    }
+    if (!found) {
+        ++g.movesNoRoom;
+        return false;
+    }
+    if (g.movePlain || LabOption("moveplain")) {
+        Call(thread, kTaskGoStraightToCoord, handle, to.x, to.y, to.z, 3, (int)kMoveTakesMs);
+    } else if (LabOption("moveshoot")) {
+        // (Lab: the game's go-there-while-shooting task, which its own scripts never use. The values are a guess.)
+        Call(thread, kTaskGoToCoordWhileShooting, handle, to.x, to.y, to.z, 3, 0.5f, 40.0f, targetHandle, 1);
+    } else {
+        // (The values after the opponent are the ones the story's scripts pass for their enemies.)
+        Call(thread, kTaskGoToCoordWhileAimingAtPed, handle, to.x, to.y, to.z, targetHandle, 3, 1, 0.5f, 0, 1, 0);
+    }
+    if (hides && LabOption("movelog")) Log("squad: %s (health %d) steps out of the sight of the player in slot %u", member.name, member.health, (unsigned)target);
+    if (hides) {
+        member.hideUntil = now + kMoveTakesMs + kHideMs[member.skill - kSkills];
+        member.hideTarget = target;
+        member.hideFrom = here;
+    }
+    member.moveSide = side;
+    member.moveFrom = here;
+    member.moveTo = to;
+    member.moveUntil = now + kMoveTakesMs;
+    member.moveFired = false;
+    member.moveHealth = member.health;
+    member.moveTargetHealth = targetHealth;
+    return true;
+}
+
+// A bot that is sent somewhere and is still within a few steps of the same spot much later is caught in the map (a
+// link that does not lead on, a ledge it climbs and drops off again): every single step looks like progress to the
+// checks for standing still. It lets its opponent be for a while and starts again from another place where a body
+// appeared. Only when the human sees neither the bot nor that place.
+const float kNowhereRoom = 7.0f;
+const unsigned long kNowhereMs = 40000, kNowhereLeavesMs = 45000;
+
+bool GoesNowhere(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
+    const bool roams = (member.doing == Doing::Exploring || member.doing == Doing::ClosingIn || member.doing == Doing::Walking ||
+                        member.doing == Doing::Trail || member.doing == Doing::Straight) && !member.following;
+    if (!roams || !member.nowhereSince || Between(here, member.nowhereSpot) > kNowhereRoom || EverybodyHeld(now) || g.learn) {
+        member.nowhereSpot = here;
+        member.nowhereSince = now;
+        return false;
+    }
+    if (now - member.nowhereSince < kNowhereMs || g.placeCount < 2 || LabOption("nonowhere")) return false;
+    const bool watched = g.player && Living(thread, g.player);
+    if (watched && Call(thread, kHasPedClearLosToPed, g.player, handle).Bool()) return false;
+    const Spot* to = nullptr;
+    for (int i = 0; i < 8 && !to; ++i) {
+        const Spot& place = g.places[Dice((uint32_t)g.placeCount)];
+        if (Between(place, here) < 3.0f * kNowhereRoom) continue;
+        if (watched && Call(thread, kHasPedClearLosToSphere, g.player, place.x, place.y, place.z, 0.5f).Bool()) continue;
+        to = &place;
+    }
+    if (!to) return false;
+    Log("squad: %s has got nowhere near (%.1f, %.1f, %.1f) for %lu s (%s); it starts again at (%.1f, %.1f, %.1f), where a body appeared",
+        member.name, member.nowhereSpot.x, member.nowhereSpot.y, member.nowhereSpot.z, (now - member.nowhereSince) / 1000, DoingText(member),
+        to->x, to->y, to->z);
+    Call(thread, kClearPedTasksImmediately, handle);
+    Call(thread, kSetPedCoordsNoOffset, handle, to->x, to->y, to->z);
+    if (member.target < kSlots) member.leaveAloneUntil[member.target] = now + kNowhereLeavesMs;
+    WalkMapLost((int)member.slot);
+    member.stalls = 0;
+    member.routeCount = 0;
+    member.doing = Doing::Nothing;
+    member.target = kSlots;
+    member.progressAt = 0;
+    member.movedAt = now;
+    member.nowhereSince = 0;
+    ++g.nowhere;
+    return true;
+}
+
+// Cover by a bot's own judgement. The game's cover task puts none of these bodies into cover, so a hurt bot of the
+// better skills uses what the map gives it: it steps to where its opponent cannot see it (FightMove), ducks there
+// with its gun toward them, reloads, takes a painkiller if it has one, and steps out again to fire. It comes out
+// early when the opponent comes round or close, and at once when it is well again.
+const float kHideWell = 0.85f, kHideBreak = 5.0f;
+
+void StandUp(void* thread, Member& member, uint32_t handle) {
+    if (member.ducked) Call(thread, kSetPedDucking, handle, 0);
+    member.ducked = false;
+    member.hideUntil = 0;
+}
+
+// True while the bot is on its way out of sight or waits there.
+bool Hides(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t target, uint32_t targetHandle, unsigned long now) {
+    if (!member.hideUntil) return false;
+    const bool arrived = !member.moveUntil || now >= member.moveUntil || BetweenFlat(here, member.moveTo) <= kMoveThere;
+    if (target != member.hideTarget || now >= member.hideUntil || Well(member.health) >= kHideWell || member.lastDistance < kHideBreak ||
+        (arrived && member.lastClear)) {
+        const bool out = target == member.hideTarget && !member.lastClear && member.lastDistance >= kHideBreak;
+        if (LabOption("movelog")) {
+            Log("squad: %s (health %d) %s", member.name, member.health, out ? "steps out again to fire" : "gives its place out of sight up");
+        }
+        StandUp(thread, member, handle);
+        member.moveUntil = 0;
+        if (!out) return false;
+        Call(thread, kTaskGoToCoordWhileAimingAtPed, handle, member.hideFrom.x, member.hideFrom.y, member.hideFrom.z, targetHandle, 3, 1, 0.5f, 0, 1, 0);
+        member.moveFrom = here;
+        member.moveTo = member.hideFrom;
+        member.moveUntil = now + kMoveTakesMs;
+        member.moveFired = false;
+        member.moveHealth = member.health;
+        member.moveTargetHealth = member.targetHealth;
+        member.lastClearAt = now;  // (it knows where they are: it shoots as it comes out)
+        return true;
+    }
+    if (arrived && !member.ducked) {
+        member.moveUntil = 0;
+        member.ducked = true;
+        ++g.hides;
+        Call(thread, kSetPedDucking, handle, 1);
+        Call(thread, kTaskAimGunAtPed, handle, targetHandle, (int)(member.hideUntil - now), 0);
+        Call(thread, kReloadPedWeapons, handle);
+        if (LabOption("movelog")) Log("squad: %s (health %d) waits out of the sight of the player in slot %u", member.name, member.health, (unsigned)target);
+    }
+    return true;
+}
+
+void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
+    if (member.vaultAt && now >= member.vaultAt) {
+        member.vaultAt = 0;
+        Call(thread, kSetPedCoordsNoOffset, handle, member.vaultTo.x, member.vaultTo.y, member.vaultTo.z);
+        member.standSpot = member.stillSpot = member.vaultTo;
+        member.standSince = member.stillSince = member.movedAt = now;
+    }
+    if (member.grenadeLandsAt && now >= member.grenadeLandsAt) {
+        member.grenadeLandsAt = 0;
+        Call(thread, kSpawnGrenade, handle, kGrenade, member.grenadePlace.x, member.grenadePlace.y, member.grenadePlace.z, member.grenadeFuse);
+        if (Tricks(member)) member.pushAfter = now + (unsigned long)(member.grenadeFuse * 1000.0f);
+    }
+    member.lastThink = now;
+    // A fighter that is going down takes no more orders: a new task would get in the way of its death.
+    const bool hurt = Call(thread, kGetPedHealth, handle).Int() <= 0 || Call(thread, kIsPedInjured, handle).Bool();
+    if (hurt != member.hurt) {
+        member.hurt = hurt;
+        if (hurt) Log("squad: %s is going down (life %d)", member.name, member.lives);
+    }
+    if (hurt) return;
+    Recover(thread, member, handle, now);
+    Painkiller(thread, member, handle, now);
+    if (Floored(thread, member, handle, now)) return;
+    // Knocked over: no orders while it lies. A body that never gets up again is stood up where it lies.
+    if (Call(thread, kIsPedRagdoll, handle, 0).Bool()) {
+        if (!member.lyingSince) member.lyingSince = now;
+        if (now - member.lyingSince < kLyingTooLongMs) return;
+        const Spot lies = Where(thread, handle);
+        Log("squad: %s lay at (%.1f, %.1f, %.1f) for %lu s and is stood up", member.name, lies.x, lies.y, lies.z, (now - member.lyingSince) / 1000);
+        Call(thread, kReviveInjuredPed, handle);
+        Call(thread, kSetPedHealth, handle, kFullHealth, 0);
+        member.health = kFullHealth;
+        Call(thread, kSetPedCoordsNoOffset, handle, lies.x, lies.y, lies.z + 1.0f);
+        member.movedAt = now;
+    }
+    member.lyingSince = 0;
+    if (now >= member.upIgnoreUntil && Call(thread, kIsPedGettingUp, handle).Bool()) {
+        if (!member.upSince) member.upSince = now;
+        member.standSince = member.movedAt = now;
+        if (now - member.upSince < kGettingUpTooLongMs) return;
+        const Spot at = Where(thread, handle);
+        Log("squad: %s was getting up at (%.1f, %.1f, %.1f) for %lu s and is cut out of it", member.name, at.x, at.y, at.z, (now - member.upSince) / 1000);
+        Call(thread, kClearPedTasksImmediately, handle);
+        member.upSince = 0;
+        member.upIgnoreUntil = now + kUpIgnoredMs;
+        member.lastOrder = 0;
+        member.routeCount = 0;
+        return;
+    }
+    member.upSince = 0;
+    if (now < member.holdUntil) return;
+    const Spot here = Where(thread, handle);
+    member.at = here;
+    if (member.jumpAt) {
+        Log("squad: %s tried a %s at (%.1f, %.1f, %.1f): %.1f m on, %.1f m up", member.name, member.jumpClimbs ? "climb" : "jump", member.jumpFrom.x,
+            member.jumpFrom.y, member.jumpFrom.z, BetweenFlat(here, member.jumpFrom), here.z - member.jumpFrom.z);
+        member.jumpAt = 0;
+    }
+    if (!member.movedAt || Call(thread, kGetPedSpeed, handle).Float() >= kStuckSpeed) member.movedAt = now;
+    const bool sent = member.doing != Doing::Nothing && member.doing != Doing::Shooting && member.doing != Doing::Melee;
+    if (GoesNowhere(thread, member, handle, here, now)) return;
+    // (Standing still, not walking slowly: a bot on a steep stair has points above it too.)
+    if (!member.stillSince || Between(here, member.stillSpot) > kVaultStill) member.stillSpot = here, member.stillSince = now;
+    if (sent && now - member.stillSince >= kVaultAfterMs && !EverybodyHeld(now) && Vault(thread, member, handle, here, now)) return;
+    if (!sent || !member.standSince || Between(here, member.standSpot) > kStandRoom || EverybodyHeld(now)) {
+        member.standSpot = here;
+        member.standSince = now;
+    } else if (now - member.standSince >= kStoodTooLongMs) {
+        Log("squad: %s has stood at (%.1f, %.1f, %.1f) for %lu s although sent somewhere", member.name, here.x, here.y, here.z,
+            (now - member.standSince) / 1000);
+        if (member.routeCount && member.routeLeg >= 0 && member.routeLeg < member.routeCount) {
+            const Spot to = WalkMapSpot(member.route[member.routeLeg]);
+            Log("squad: ... its order was straight to (%.1f, %.1f, %.1f), %.1f m away, %.1f m up (route point %d of %d, next %d, order %lu ms ago); "
+                "it faces %.0f, the way there is %.0f; speed %.2f",
+                to.x, to.y, to.z, BetweenFlat(here, to), to.z - here.z, member.routeLeg, member.routeCount, member.routeNext, now - member.lastOrder,
+                Call(thread, kGetPedHeading, handle).Float(), std::atan2(-(to.x - here.x), to.y - here.y) * 57.29578f,
+                Call(thread, kGetPedSpeed, handle).Float());
+        }
+        Log("squad: ... it is %s; body %lu s old, health %d%s%s%s%s%s%s%s%s", DoingText(member), (now - member.bodySince) / 1000,
+            Call(thread, kGetPedHealth, handle).Int(), Call(thread, kIsPedInCombat, handle).Bool() ? ", in combat" : "",
+            Call(thread, kIsPedInMeleeCombat, handle).Bool() ? ", in melee" : "", Call(thread, kIsPedFleeing, handle).Bool() ? ", fleeing" : "",
+            Call(thread, kIsPedRagdoll, handle, 0).Bool() ? ", ragdoll" : "", Call(thread, kIsPedGettingUp, handle).Bool() ? ", getting up" : "",
+            Call(thread, kIsPedInAir, handle).Bool() ? ", in the air" : "", Call(thread, kIsPedWaitingForWorldCollision, handle).Bool() ? ", waiting for collision" : "",
+            Call(thread, kIsPedInjured, handle).Bool() ? ", injured" : "");
+        {
+            float ground = 0;
+            const int found = GroundUnder(here.x, here.y, here.z + kProbeFrom, &ground);
+            Log("squad: ... ground probe says %s (ground at %.1f, the body's place is %.1f above it); the human is %.0f m away",
+                found < 0 ? "nothing (probe not usable)" : found ? "floor" : "no floor", ground, here.z - ground,
+                g.player ? Between(here, Where(thread, g.player)) : -1.0f);
+        }
+        LogOrders(member.slot, now);
+        if (member.routeCount && member.routeLeg >= 0 && member.routeLeg < member.routeCount && Call(thread, kGetPedSpeed, handle).Float() < kNotMovingSpeed) {
+            const Spot to = WalkMapSpot(member.route[member.routeLeg]);
+            float off = std::fabs(Call(thread, kGetPedHeading, handle).Float() - std::atan2(-(to.x - here.x), to.y - here.y) * 57.29578f);
+            while (off >= 360.0f) off -= 360.0f;
+            if (off > 180.0f) off = 360.0f - off;
+            if (off > kNotTurned && BetweenFlat(here, to) > kAtPoint) {
+                Log("squad: ... it has not even turned that way: it does not answer orders and is cut out of what it is doing");
+                Call(thread, kClearPedTasksImmediately, handle);
+                member.standSince = now;
+                member.lastOrder = 0;
+                member.routeLeg = -1;
+                return;
+            }
+        }
+        // Another body in the way (two bots that meet in a narrow place, or the human standing about): a step to
+        // the right, as the other bot does, and the map is not to blame.
+        float nearest = kBodyInTheWay;
+        const char* who = nullptr;
+        if (g.player && Between(here, Where(thread, g.player)) < nearest) nearest = Between(here, Where(thread, g.player)), who = "the human";
+        for (int i = 0; i < g.count; ++i) {
+            const Member& other = g.members[i];
+            if (&other == &member || other.step != Step::Fighting) continue;
+            const float away = Between(here, Where(thread, BridgeSlotHandle(other.slot)));
+            if (away < nearest) nearest = away, who = other.name;
+        }
+        if (who && member.routeCount && member.routeLeg >= 0 && member.routeLeg < member.routeCount) {
+            const Spot to = WalkMapSpot(member.route[member.routeLeg]);
+            const float dx = to.x - here.x, dy = to.y - here.y, length = std::sqrt(dx * dx + dy * dy);
+            if (length > 0.1f) {
+                Log("squad: ... %s is in its way (%.1f m): it steps aside", who, nearest);
+                Call(thread, kTaskGoStraightToCoord, handle, here.x + (dy * kStepAside + dx * 0.5f) / length, here.y + (-dx * kStepAside + dy * 0.5f) / length,
+                     here.z, 3, 20000);
+                member.standSince = now;
+                member.holdUntil = now + kStepAsideMs;
+                member.lastOrder = 0;
+                member.routeLeg = -1;
+                return;
+            }
+        }
+        member.standSince = now;
+        member.careful = true;  // (the link it stands on goes at once)
+        if (member.routeCount) DropLink(member, here);
+        member.lastOrder = 0;
+        if (Unstick(thread, member, handle, now)) return;
+    }
+    if (!member.armed) {
+        if (now - member.bodySince < kArmAfterMs) return;
+        Arm(thread, member, handle, here);
+    }
+    if (g.payneKiller || g.runAndStun) {
+        SlotInfo mine;
+        const int team = BridgeSlot(member.slot, &mine) ? mine.team : -1;
+        TakeSide(thread, member, handle, team);
+        if (g.payneKiller) {
+            if (team == 1 && !member.special) ArmSpecial(thread, member, handle);
+        } else if (team >= 0 && (team == 1) != member.special) {
+            ArmForRunAndStun(thread, member, handle, team == 1);
+            if (!member.armed) return;
+        }
+    }
+
+    if (g.parade) {
+        member.target = kSlots;
+        member.doing = Doing::Exploring;
+        if (g.player && now - member.lastOrder >= kChaseAgainMs) {
+            CommandResult spot = Call(thread, kGetOffsetFromPed, g.player, ((float)member.slot - 2.0f) * 1.5f, 4.0f, 0.0f);
+            const Spot there{spot.Float(0), spot.Float(1), spot.Float(2)};
+            if (Between(here, there) > 1.5f) Call(thread, kTaskFollowNavMeshToCoord, handle, there.x, there.y, there.z, 3, 20000, 0.25f, 0, 0);
+            member.lastOrder = now;
+        }
+        return;
+    }
+    const uint32_t target = g.learn ? kSlots : ChooseTarget(thread, member, handle, here, now);
+    // (An objective player goes for its mode's goal and fights only who is upon it.)
+    const bool minds = target != kSlots && !(member.who->persona == Persona::Objective && member.traits != &kTraits[0] && member.lastDistance > kObjectiveFights);
+    if (!g.deathmatch && !g.learn && now >= member.noGoalUntil && PlayGoal(thread, member, handle, here, minds, now)) return;
+    if (BackOff(thread, member, handle, here, target, now)) return;
+    if (g.runAndStun && !member.special && target != kSlots && RunFromStunner(thread, member, handle, here, target, now)) return;
+    if (target == kSlots || now >= member.hideUntil + 1000) {
+        if (member.hideUntil || member.ducked) StandUp(thread, member, handle);
+    }
+    if (target == kSlots) {
+        if (!g.learn && (Loot(thread, member, handle, here, now) || Follow(thread, member, handle, here, now) || Hold(thread, member, handle, here, now))) return;
+        Explore(thread, member, handle, here, now);
+        return;
+    }
+    member.following = false;
+    const uint32_t targetHandle = BridgeSlotHandle(target);
+    const bool sameTarget = target == member.target && member.doing != Doing::Exploring && member.doing != Doing::Nothing;
+    if (!sameTarget) {
+        Call(thread, kRegisterTarget, handle, targetHandle);
+        member.progressAt = 0;
+    }
+    member.exploringSince = 0;
+    if (member.lastClear) member.lastClearAt = now, member.lastClearWhom = target;
+    if (ThrowGrenade(thread, member, handle, here, target, targetHandle, now)) return;
+    if (Hides(thread, member, handle, here, target, targetHandle, now)) {
+        member.doing = Doing::Shooting;
+        member.target = target;
+        return;
+    }
+    if (!(g.runAndStun) && TakeCover(thread, member, handle, here, targetHandle, now)) {
+        member.doing = Doing::Shooting;
+        member.target = target;
+        member.moveUntil = 0;
+        return;
+    }
+
+    // Shoot or close in?
+    const bool wasShooting = sameTarget && (member.doing == Doing::Shooting || member.doing == Doing::Melee);
+    const float standsWithin = member.weapon->shootWithin * member.traits->stands;
+    bool shoot = member.lastClear && member.lastDistance <= standsWithin;
+    if (!shoot && wasShooting && now - member.lastClearAt < kLostSightMs && member.lastDistance <= standsWithin + kShootSlack) shoot = true;
+
+    // Shooting that hurts nobody (the target stands behind a railing, or too far for this bot's aim) must not go on
+    // for ever: after a while the bot pushes closer for a few seconds, then shoots again.
+    const int targetHealth = Call(thread, kGetPedHealth, targetHandle).Int();
+    if (!wasShooting || targetHealth <= member.effectFrom - kRealHurt) member.effectAt = now, member.effectFrom = targetHealth;
+    member.targetHealth = targetHealth;
+    // (A sore bot loses patience sooner: banter.h.)
+    const unsigned long patience = (unsigned long)(kNoEffectMs / BanterTemper(member.slot, now).hurry);
+    if (wasShooting && shoot && now >= member.pushUntil && now - member.effectAt >= patience && member.lastDistance > kChargeTo) {
+        member.pushUntil = now + kPushMs;
+        member.charges = member.lastDistance <= kPushTo + 1.0f;
+        member.effectAt = now, member.effectFrom = targetHealth;
+        Log("squad: %s has shot at slot %u for %lu s without hurting them (%.0f m away); %s", member.name, (unsigned)target,
+            patience / 1000, member.lastDistance, member.charges ? "goes right up to them" : "pushes closer");
+    }
+    if (member.pushAfter && now >= member.pushAfter) {  // (its grenade has gone off: in after it)
+        member.pushAfter = 0;
+        member.pushUntil = now + kPushMs;
+        member.charges = false;
+    }
+    const bool pushing = now < member.pushUntil && member.lastDistance > (member.charges ? kChargeTo : kPushTo);
+    if (pushing) shoot = false;
+
+    // A bot needs a moment to react before its first shot.
+    if (!shoot || target != member.couldShootWhom) member.couldShootSince = 0;
+    if (shoot && !wasShooting) {
+        if (!member.couldShootSince) member.couldShootSince = now, member.couldShootWhom = target;
+        if (now - member.couldShootSince < member.skill->reactMs + member.traits->slow) return;
+    }
+
+    Doing doing;
+    if (shoot) {
+        // (A stunner of Run and Stun stuns from a few metres and then goes in to strike: only a strike brings a
+        // runner over to the stunners.)
+        const float strikeWithin = g.runAndStun && member.special ? member.weapon->shootWithin : member.traits->strikes;
+        doing = member.lastDistance <= strikeWithin && now - member.lastMelee >= kMeleeEveryMs ? Doing::Melee : Doing::Shooting;
+        if (sameTarget && member.doing == Doing::Melee && now - member.lastOrder < kMeleeTakesMs) {
+            doing = Doing::Melee;  // let the strike finish
+        } else if (doing == Doing::Melee) {
+            Call(thread, kTaskMeleeLite, handle, targetHandle, 1);
+            member.lastMelee = member.lastOrder = now;
+        } else if (FightMove(thread, member, handle, here, target, targetHandle, targetHealth, sameTarget && member.doing == Doing::Shooting, now)) {
+            // (on the move between two bursts)
+        } else if (!sameTarget || member.doing != Doing::Shooting || now - member.lastOrder >= member.skill->burstMs + member.skill->pauseMs) {
+            Call(thread, kAddAmmoToPed, handle, member.weapon->hash, kStartAmmo / 10, 0);
+            if (FireTrial(now) >= 0) SetFire(thread, member, handle, now);
+            SetSure(thread, member, handle, now);
+            Call(thread, kTaskShootAtPed, handle, targetHandle, (int)member.skill->burstMs, kFiringPattern, 1, 0, 0);
+            member.lastOrder = member.burstAt = now;
+        }
+        member.progressAt = 0;
+    } else {
+        member.moveUntil = 0;
+        // Closing in: with the game's attack move, then a plain walk on the nav mesh, then along the walk map, then
+        // in a straight line. Each gets a few seconds to get the bot somewhere. Without a nav mesh the first two
+        // do nothing, so there it starts with the walk map.
+        const bool wasMoving = sameTarget && (member.doing == Doing::ClosingIn || member.doing == Doing::Walking ||
+                                              member.doing == Doing::Trail || member.doing == Doing::Straight);
+        if (!sameTarget) member.trailFails = 0, member.careful = false;
+        if (NoNavMesh()) doing = member.trailFails < kTrailTries ? Doing::Trail : Doing::Straight;
+        else if (wasMoving && member.doing != Doing::ClosingIn && !member.lastClear) doing = member.doing;
+        else doing = Doing::ClosingIn;
+        if (!wasMoving) member.progressAt = 0;
+        if (!wasMoving || doing != member.doing) member.moveSince = now;
+        const Spot there = Where(thread, targetHandle);
+        // A flanker comes at an opponent it cannot see from the side; so does one of the best with teamwork when a
+        // team mate already has that opponent under fire. The side stays the same for the whole approach.
+        Spot toward = there;
+        if (!member.lastClear && member.lastDistance > kFlankFrom && Flanks(member, target)) {
+            const float dx = there.x - here.x, dy = there.y - here.y, length = std::sqrt(dx * dx + dy * dy);
+            const Spot beside{there.x - dy / length * kFlankWide * (float)member.moveSide, there.y + dx / length * kFlankWide * (float)member.moveSide, there.z};
+            if (length > 1.0f && HasFloor(beside)) toward = beside;
+        }
+        if (doing == Doing::Trail && !FollowTrail(thread, member, handle, here, there, (int)target, now)) doing = Doing::Straight;
+        if (doing == Doing::Straight && !member.lastClear && std::fabs(there.z - here.z) > kOtherFloor) {
+            // No way known, and a straight line does not lead to another floor: look for a way by exploring.
+            member.leaveAloneUntil[target] = now + kLeaveAloneMs;
+            Explore(thread, member, handle, here, now);
+            return;
+        }
+        const bool byRoute = doing == Doing::ClosingIn || doing == Doing::Walking;
+        bool nowhere = GettingNowhere(member, here, now, byRoute);
+        if (!nowhere && !member.lastClear && Stalled(member, member.moveSince, now)) {
+            nowhere = true;
+            member.progressAt = now;
+            if (byRoute) RouteFailed();
+        }
+        if (nowhere && Unstick(thread, member, handle, now)) return;
+        if (nowhere) {
+            member.moveSince = now;  // the next way of moving gets its own time
+            if (doing == Doing::ClosingIn) {
+                doing = Doing::Walking;
+                Log("squad: %s is getting nowhere closing in on slot %u (%.0f m away); tries walking the nav mesh", member.name,
+                    (unsigned)target, member.lastDistance);
+            } else if (doing == Doing::Walking) {
+                doing = FollowTrail(thread, member, handle, here, there, (int)target, now) ? Doing::Trail : Doing::Straight;
+                Log("squad: %s is getting nowhere walking up to slot %u (%.0f m away); tries %s", member.name, (unsigned)target,
+                    member.lastDistance, doing == Doing::Trail ? "a learned route" : "a straight line");
+            } else if (doing == Doing::Trail) {
+                DropLink(member, here);
+                ++member.trailFails;
+            } else {
+                Log("squad: %s cannot get to the player in slot %u (%.0f m away) and leaves them alone for %lu s", member.name,
+                    (unsigned)target, member.lastDistance, kLeaveAloneMs / 1000);
+                member.leaveAloneUntil[target] = now + kLeaveAloneMs;
+                Explore(thread, member, handle, here, now);
+                return;
+            }
+        }
+        if (doing != Doing::Trail && (!sameTarget || doing != member.doing || now - member.lastOrder >= kChaseAgainMs)) {
+            if (doing == Doing::Walking) {
+                Call(thread, kTaskFollowNavMeshToCoord, handle, toward.x, toward.y, toward.z, 3, 20000, 0.25f, 0, 0);
+            } else if (doing == Doing::Straight) {
+                Call(thread, kTaskGoStraightToCoord, handle, toward.x, toward.y, toward.z, 3, 20000);
+            } else {
+                Call(thread, kTaskAttackMoveWhileAimingAtPed, handle, toward.x, toward.y, toward.z, targetHandle, 1,
+                     member.lastClear && !pushing ? member.weapon->stopShort * member.traits->stands : kStopShortBlocked, -1.0f, -1.0f, 3);
+            }
+            member.lastOrder = now;
+        }
+        if (doing != member.doing && (doing == Doing::Trail || member.doing == Doing::Trail)) {
+            Log("squad: %s %s to slot %u (%.0f m away; walk map %d point(s))", member.name,
+                doing == Doing::Trail ? "follows a learned route" : "has no learned route", (unsigned)target, member.lastDistance, WalkMapPoints());
+        }
+    }
+    const bool shootingBefore = member.doing == Doing::Shooting || member.doing == Doing::Melee;
+    const bool shootingNow = doing == Doing::Shooting || doing == Doing::Melee;
+    if (!sameTarget || shootingBefore != shootingNow) {
+        Log("squad: %s %s the player in slot %u (%.0f m away, line of fire %s)", member.name, shootingNow ? "shoots at" : "closes in on",
+            (unsigned)target, member.lastDistance, member.lastClear ? "clear" : "blocked");
+    }
+    member.doing = doing;
+    member.target = target;
+}
+
+// Lab aid: a newly loaded build of this library takes over the bots the last build brought into the running match.
+void TakeOver(void* thread, unsigned long now) {
+    if (!BridgeRecallBots(now)) return;
+    for (uint32_t slot = 1; slot < kSlots && g.count < kMaxBots; ++slot) {
+        const char* name = BridgeBotName(slot);
+        SlotInfo info;
+        if (!name || !BridgeSlot(slot, &info)) continue;
+        Member& member = g.members[g.count++];
+        member = Member{};
+        member.slot = slot;
+        member.name = name;
+        member.who = CharacterOf(name);
+        member.traits = &kTraits[(int)(LabOption("plain") ? Persona::Plain : member.who->persona)];
+        member.skill = SkillWanted(slot);
+        member.since = now;
+        member.target = kSlots;
+        member.lives = 1;
+        const uint32_t handle = BridgeSlotHandle(slot);
+        if (info.joinState != 0) member.step = Step::Joining;
+        else if (Living(thread, handle)) NewBody(thread, member, handle, now), member.adopted = true;
+        else member.step = Step::Down;
+        if (member.step != Step::Joining) BanterJoined(slot, name, now);
+        Log("squad: took over %s in player slot %u (%s)", name, (unsigned)slot,
+            member.step == Step::Joining ? "joining" : member.step == Step::Down ? "down" : "fighting");
+    }
+    // (A match that already has bots is past its setting up: more may join at once.)
+    if (g.count) g.playerPlaced = true, g.placedAt = now;
+}
+
+void WorkOn(void* thread, Member& member, unsigned long now) {
+    g_orderNow = now;
+    const uint32_t handle = BridgeSlotHandle(member.slot);
+    const bool living = Living(thread, handle);
+    switch (member.step) {
+        case Step::Joining: {
+            // In the match once the mode script has set the bot's row to "allowed to play" (for a bot that joined
+            // during the opening camera: a few seconds after the game starts).
+            SlotInfo info;
+            if (!living || !BridgeSlot(member.slot, &info) || !info.active || info.joinState != 0) break;
+            Log("squad: %s is in the match after %lu s", member.name, (now - member.since) / 1000);
+            BanterJoined(member.slot, member.name, now);
+            RecordsRead();
+            {
+                const Record& record = g_records[member.who - kCharacters];
+                if (SettingsNow().regulars && record.lost - record.won >= kRivalBehind) {
+                    Log("squad: %s remembers the human: killed them %d time(s), was killed %d time(s)", member.name, record.won, record.lost);
+                    BanterRival(member.slot, 0, now);
+                }
+            }
+            NewBody(thread, member, handle, now);
+            break;
+        }
+        case Step::Fighting:
+            if (!living) {
+                Log("squad: %s is down after %lu s (life %d)", member.name, (now - member.bodySince) / 1000, member.lives);
+                member.step = Step::Down;
+                member.since = now;
+                member.target = kSlots;
+                break;
+            }
+            // (In a shoot-out a bot thinks twice as often: its moves between bursts are short.)
+            if (now - member.lastThink >= (member.doing == Doing::Shooting ? kThinkEveryMs / 2 : kThinkEveryMs)) {
+                Think(thread, member, handle, now);
+            } else if (!member.hurt && !member.upSince && now >= member.holdUntil && member.routeCount && !member.routeEnd &&
+                       (member.doing == Doing::Trail || member.doing == Doing::Goal || (member.doing == Doing::Exploring && member.exploreOnTrail))) {
+                WalkRoute(thread, member, handle, Where(thread, handle), now);
+            }
+            break;
+        case Step::Down: {
+            // (While the bridge still owes the new body, the old one can read as alive for a moment as it goes.)
+            SlotInfo info;
+            if (living && BridgeSlot(member.slot, &info) && !info.bodyOwed) {
+                ++member.lives;
+                Log("squad: %s is back after %lu s (life %d)", member.name, (now - member.since) / 1000, member.lives);
+                NewBody(thread, member, handle, now);
+                break;
+            }
+            BridgeRespawnStep(thread, member.slot, now - member.since);
+            break;
+        }
+    }
+}
+
+void Report(void* thread, uint32_t player) {
+    BridgeLogRows();
+    BridgeWatchIdle(thread);
+    g.askFloor = !LabFileThere(L"MP3Kex.nocoll");
+    if (!g.deathmatch) {
+        // Gang Wars: the round and what it asks for (the story, and with it the kinds of rounds, differs per match).
+        static const char* const kKinds[] = {"hidden target", "bomb", "kidnap", "siege (checkpoints)", "transit (checkpoint)", "team deathmatch",
+                                             "finale team deathmatch", "last man standing", "finale last man standing", "total turf", "turf",
+                                             "delivery", "grab (bags)", "grab weapon", "grab drugs"};
+        const int kind = GlobalInt(kMissionGlobal + kMissionKind / 4, -1), round = GlobalInt(kRoundGlobal + 1, -1), rounds = GlobalInt(kRoundGlobal + 2, -1);
+        const bool sound = kind >= 0 && kind < (int)(sizeof kKinds / sizeof kKinds[0]) && round >= 0 && rounds >= 1 && rounds <= 12 && round < rounds;
+        if (sound && (kind != g.roundKind || round != g.round)) {
+            g.roundKind = kind;
+            g.round = round;
+            Log("squad: Gang Wars round %d of %d is a %s round (attacking team %d, defending team %d)", round + 1, rounds, kKinds[kind],
+                GlobalInt(kAttackTeamGlobal, -1), GlobalInt(kDefendTeamGlobal, -1));
+        }
+        // (Lab option "bombslow": a bomb round runs at the clock's own pace in a match that is otherwise sped up, so
+        // that a fuse lasts long enough for a defender to reach the bomb.)
+        if (LabOption("bombslow")) BridgeClockFor(sound && kind == kMissionBomb ? 1 : 0);
+    }
+    Spot human{};
+    const bool humanBody = player && Call(thread, kDoesPedExist, player).Bool();
+    if (humanBody) {
+        human = Where(thread, player);
+        Log("squad: the human player's fighter is at (%.1f, %.1f, %.1f), health %d", human.x, human.y, human.z,
+            Call(thread, kGetPedHealth, player).Int());
+    }
+    for (int i = 0; i < g.count; ++i) {
+        const Member& member = g.members[i];
+        const uint32_t handle = BridgeSlotHandle(member.slot);
+        if (!Call(thread, kDoesPedExist, handle).Bool()) {
+            Log("squad: %s (slot %u) has no body", member.name, (unsigned)member.slot);
+            continue;
+        }
+        Spot at = Where(thread, handle);
+        const float hx = at.x - human.x, hy = at.y - human.y, hz = at.z - human.z;
+        char busy[96] = "";
+        if (g.chatty) {
+            snprintf(busy, sizeof busy, "%s%s%s%s%s", Call(thread, kIsPedInCombat, handle).Bool() ? ", in combat" : "",
+                     Call(thread, kIsPedInMeleeCombat, handle).Bool() ? ", in melee" : "", Call(thread, kIsPedFleeing, handle).Bool() ? ", fleeing" : "",
+                     Call(thread, kIsPedRagdoll, handle, 0).Bool() ? ", ragdoll" : "", Call(thread, kIsPedGettingUp, handle).Bool() ? ", getting up" : "");
+        }
+        Log("squad: %s (slot %u) %s, health %d, at (%.1f, %.1f, %.1f), speed %.1f, %.0f m from the human, target slot %d, %.0f m, %s%s%s%s", member.name, (unsigned)member.slot,
+            member.step == Step::Joining ? "joining" : member.step == Step::Down ? "down" : DoingText(member),
+            Call(thread, kGetPedHealth, handle).Int(), at.x, at.y, at.z, Call(thread, kGetPedSpeed, handle).Float(),
+            humanBody ? std::sqrt(hx * hx + hy * hy + hz * hz) : -1.0f, member.target == kSlots ? -1 : (int)member.target,
+            member.lastDistance, member.lastClear ? "clear" : "blocked", Call(thread, kIsPedInWater, handle).Bool() ? ", in water" : "",
+            Call(thread, kIsPedWaitingForWorldCollision, handle).Bool() ? ", FROZEN: waiting for the map's collision" : "", busy);
+        float ground = 0;
+        if (member.step == Step::Fighting && GroundUnder(at.x, at.y, at.z + kProbeFrom, &ground) == 0) {
+            Log("squad: ... the map has no floor loaded under %s", member.name);
+        }
+    }
+}
+
+// Lab aid (paths.h): keeps the human's fighter right behind the bot in this slot, looking the same way. A number
+// of kWatchFace + slot puts it in front of the bot instead, looking at it (to see what the bot looks like).
+void Watch(void* thread, uint32_t player, uint32_t watch) {
+    const bool face = watch >= kWatchFace;
+    const uint32_t slot = face ? watch - kWatchFace : watch;
+    const uint32_t bot = BridgeSlotHandle(slot);
+    if (!player || !IsOurs(slot) || !Living(thread, bot) || !Living(thread, player)) return;
+    CommandResult spot = face ? Call(thread, kGetOffsetFromPed, bot, 0.5f, 2.4f, 0.0f) : Call(thread, kGetOffsetFromPed, bot, 0.0f, -2.5f, 0.0f);
+    Call(thread, kSetPedCoordsNoOffset, player, spot.Float(0), spot.Float(1), spot.Float(2));
+    float heading = Call(thread, kGetPedHeading, bot).Float() + (face ? 180.0f : 0.0f);
+    if (heading >= 360.0f) heading -= 360.0f;
+    Call(thread, kSetPedHeading, player, heading);
+    if (face) {
+        Call(thread, kSetGameplayCamRelativeHeading, 0.0f, 1.0f, 0);
+        Call(thread, kSetGameplayCamRelativePitch, 0.0f, 1.0f, 0);
+    }
+}
+
+// Every living fighter on the ground adds to the walk map as it moves (walkmap.h). A fighter in the air (a jump, a
+// fall, a dive) breaks its trail: a bot cannot walk that.
+void LeaveTrail(void* thread, int walker, uint32_t handle, unsigned long now) {
+    if (!handle || !Living(thread, handle) || Call(thread, kGetPedHealth, handle).Int() <= 0 || Call(thread, kIsPedInAir, handle).Bool()) {
+        WalkMapLost(walker);
+        return;
+    }
+    const Spot here = Where(thread, handle);
+    WalkMapWalked(walker, here, now);
+    // Trails that pass near each other are joined where the fighter, standing on a point, sees a near point of
+    // another trail (a few looks each time).
+    int near[kSightLooks];
+    const int count = WalkMapSightCandidates(walker, here, near, kSightLooks);
+    for (int i = 0; i < count; ++i) {
+        const Spot at = WalkMapSpot(near[i]);
+        if (Call(thread, kHasPedClearLosToSphere, handle, at.x, at.y, at.z, 0.3f).Bool()) WalkMapSightLink(walker, near[i]);
+    }
+}
+
+}  // namespace
+
+// Who killed whom, for the bots' moods (banter.h): read off the mode script's own score. When one player's deaths
+// and exactly one other's kills went up between two looks, that was a kill.
+// After being killed by the same opponent twice in a row, a bot of the three best skills changes what it carries
+// to answer it: a rifle against one who got it from afar, a shotgun against one who got it from close by.
+const float kKilledFromFar = 25.0f, kKilledFromNear = 8.0f;
+void KitAfterDeath(Member& member) {
+    if (member.skill - kSkills < kSkillCount - 3 || member.sameKiller < 2 || LabOption("nokitchange")) return;
+    const int kit = member.killedFrom >= kKilledFromFar ? kRifle : member.killedFrom <= kKilledFromNear ? kShotgun : kAnyKit;
+    if (kit == kAnyKit || kit == member.kit || KitOf(*member.weapon) == kit) return;
+    member.kit = kit;
+    Log("squad: %s was killed twice in a row by the player in slot %u from %.0f m and comes back with a %s", member.name, (unsigned)member.lastKiller,
+        member.killedFrom, kit == kRifle ? "rifle" : "shotgun");
+}
+
+void Tally(void* thread, unsigned long now) {
+    uint32_t killer = kSlots, victims[kSlots];
+    int killers = 0, victimCount = 0;
+    for (uint32_t slot = 0; slot < kSlots; ++slot) {
+        SlotInfo info;
+        const bool there = BridgeSlot(slot, &info) && info.active;
+        const int kills = there ? info.kills : 0, deaths = there ? info.deaths : 0;
+        if (g.tallied[slot] && there) {
+            if (kills > g.kills[slot]) killer = slot, ++killers;
+            if (deaths > g.deaths[slot]) victims[victimCount++] = slot;
+        }
+        g.tallied[slot] = there;
+        g.kills[slot] = kills;
+        g.deaths[slot] = deaths;
+    }
+    // Where they fell.
+    Spot fell[kSlots];
+    bool fellKnown[kSlots] = {};
+    for (int i = 0; i < victimCount; ++i) {
+        const uint32_t body = BridgeSlotHandle(victims[i]);
+        if (!body || !Call(thread, kDoesPedExist, body).Bool()) continue;
+        fell[i] = Where(thread, body), fellKnown[i] = true;
+        g.fallen[g.fallenCount++ % kFallenKept] = {fell[i], now ? now : 1, false};
+    }
+    if (killers != 1) return;
+    const uint32_t killerBody = BridgeSlotHandle(killer);
+    const bool killerThere = killerBody && Call(thread, kDoesPedExist, killerBody).Bool();
+    const Spot killerAt = killerThere ? Where(thread, killerBody) : Spot{};
+    Member* winner = MemberIn(killer);
+    for (int i = 0; i < victimCount; ++i) {
+        BanterKill(killer, BridgeBotName(killer), victims[i], BridgeBotName(victims[i]), now);
+        // (The human has the first player slot.)
+        if (winner && victims[i] == 0) ++g_records[winner->who - kCharacters].won, g_recordsChanged = true;
+        // (tricks) The winner knows where that one will come from.
+        if (winner && Tricks(*winner) && g.appearedKnown[victims[i]]) {
+            winner->huntSpot = g.appeared[victims[i]];
+            winner->huntSpotUntil = now + kHuntSpotMs;
+        }
+        Member* loser = MemberIn(victims[i]);
+        if (!loser) continue;
+        if (killer == 0) ++g_records[loser->who - kCharacters].lost, g_recordsChanged = true;
+        loser->sameKiller = loser->lastKiller == killer ? loser->sameKiller + 1 : 1;
+        loser->lastKiller = killer;
+        loser->killedFrom = fellKnown[i] && killerThere ? Between(fell[i], killerAt) : 0;
+        KitAfterDeath(*loser);
+        const int team = TeamOf(loser->slot);
+        // An avenger goes after the one who killed it; a partner after the one who killed its partner.
+        if (loser->who->persona == Persona::Avenger && loser->traits != &kTraits[0] && TeamOf(killer) != team) {
+            loser->avenge = killer, loser->avengeUntil = now + kAvengerMs;
+        } else if (team < 0 && loser->who->persona == Persona::Avenger && loser->traits != &kTraits[0]) {
+            loser->avenge = killer, loser->avengeUntil = now + kAvengerMs;
+        }
+        Member* partner = team >= 0 && Teamwork(*loser) ? Partner(*loser, team) : nullptr;
+        if (partner && Teamwork(*partner) && TeamOf(killer) != team) partner->avenge = killer, partner->avengeUntil = now + kAvengeMs;
+    }
+}
+
+bool SquadRoster(int index, const char** name, int* level, const char** crew) {
+    const int wanted = SquadWanted();
+    if (index < 0 || index >= wanted || index >= kMaxBots) return false;
+    DrawRoster(wanted, g_rosterSeed += 7919u);
+    const Character& who = kCharacters[g_roster[index]];
+    *name = who.name;
+    *level = LevelOf(SkillWanted((uint32_t)index + 1), who.name);  // (bots take the player slots after the human's)
+    *crew = SettingsNow().crews ? who.crew : "";
+    return true;
+}
+
+const char* SquadBotCrew(uint32_t slot) {
+    const Member* member = SettingsNow().crews && !LabOption("nocrews") ? MemberIn(slot) : nullptr;
+    return member ? member->who->crew : "";
+}
+
+int SquadBotLevel(uint32_t slot) {
+    for (int i = 0; i < g.count; ++i) {
+        if (g.members[i].slot == slot) return LevelOf(g.members[i].skill, g.members[i].name);
+    }
+    return 0;
+}
+
+int SquadWanted() {
+    for (int n = kMaxBots; n >= 1; --n) {
+        char word[12];
+        snprintf(word, sizeof word, "bots%d", n);
+        if (LabOption(word)) return n;
+    }
+    return LabOption("nobots") ? 0 : SettingsNow().bots;
+}
+
+// Lab ("dodge" in peek.h): the game's shootdodge task for a bot's body, and what the body does in the seconds after.
+const uint32_t kTaskShootDodge = 0x1DBC90B4;
+const int kBodyDodgeByte = 0x485;  // the task's command only goes on for a body with this byte set
+const unsigned long kLabFollowMs = 5000, kLabFollowEveryMs = 250;
+struct Followed {
+    uint32_t slot = 0;
+    unsigned long until = 0, next = 0;
+} g_followed;
+
+void LabFollow(void* thread, unsigned long now) {
+    if (now >= g_followed.until || now < g_followed.next) return;
+    g_followed.next = now + kLabFollowEveryMs;
+    const uint32_t handle = BridgeSlotHandle(g_followed.slot);
+    if (!Call(thread, kDoesPedExist, handle).Bool()) return;
+    const Spot at = Where(thread, handle);
+    Log("squad: lab: slot %u at (%.1f, %.1f, %.1f), speed %.1f, facing %.0f, health %d%s%s%s", (unsigned)g_followed.slot, at.x, at.y, at.z,
+        Call(thread, kGetPedSpeed, handle).Float(), Call(thread, kGetPedHeading, handle).Float(), Call(thread, kGetPedHealth, handle).Int(),
+        Call(thread, kIsPedInAir, handle).Bool() ? ", in the air" : "", Call(thread, kIsPedRagdoll, handle, 0).Bool() ? ", ragdoll" : "",
+        Call(thread, kIsPedGettingUp, handle).Bool() ? ", getting up" : "");
+}
+
+void SquadLabFollow(uint32_t slot, unsigned long now) {
+    for (int i = 0; i < g.count; ++i) {
+        if (g.members[i].slot == slot) g.members[i].holdUntil = now + kLabFollowMs;
+    }
+    g_followed = {slot, now + kLabFollowMs, 0};
+}
+
+void SquadLabDodge(void* thread, uint32_t slot, bool flag, float a, float b, bool force, unsigned long now) {
+    const uint32_t handle = BridgeSlotHandle(slot);
+    if (!thread || !IsOurs(slot) || !Living(thread, handle)) {
+        Log("squad: lab: no living bot in slot %u", (unsigned)slot);
+        return;
+    }
+    uint8_t bot = 0xFF;
+    uint8_t* body = BridgeBody(slot);
+    if (body) ReadMemory(body + kBodyDodgeByte, &bot);
+    // ("force": the byte is set for the length of the command's own call, to see what the task does with a body
+    // that is not a player's.)
+    const bool set = force && body && bot == 0 && IsWritableMemory(body + kBodyDodgeByte, 1);
+    if (set) body[kBodyDodgeByte] = 1;
+    const CommandResult did = Call(thread, kTaskShootDodge, handle, flag, a, b);
+    if (set) body[kBodyDodgeByte] = 0;
+    Log("squad: lab: shootdodge task for slot %u (%d, %.2f, %.2f): %s; the body's byte is %02X%s", (unsigned)slot, flag ? 1 : 0, a, b,
+        did.ok ? "called" : "not a command", bot, set ? ", set for the call" : "");
+    SquadLabFollow(slot, now);
+}
+
+void SquadWork(void* thread, unsigned long now) {
+    // This work only runs from a mode script's event loop in an offline LAN session, and a mode script only runs
+    // while its match does.
+    if (g.match && (now - g.lastWork > kScriptQuietMs || LobbyVisits() != g.lobbyVisits)) {
+        Log("squad: the mode script was quiet for %lu s%s, so that match is over (%d bot(s) were in)", (now - g.lastWork) / 1000,
+            LobbyVisits() != g.lobbyVisits ? " and the lobby was back" : "", g.count);
+        if (g.moves) {
+            Log("squad: shoot-outs of that match: %d move(s) between bursts, %.0f m in all; %d got the bot nowhere, during %d the opponent lost health, in %d the bot was seen firing, %d time(s) there was no room to move%s",
+                g.moves, g.movedMetres, g.movesNowhere, g.movesThatHurt, g.movesFired, g.movesNoRoom, g.movePlain ? "; plain walks were used" : "");
+        }
+        if (g.coversTried) Log("squad: cover in that match: %d bot(s) sent, %d got into cover", g.coversTried, g.coversTaken);
+        if (g.hides || g.nowhere) Log("squad: in that match bots waited out of sight %d time(s); %d time(s) a bot that got nowhere started again elsewhere", g.hides, g.nowhere);
+        BridgeMatchOver();
+        WalkMapSave();
+        RecordsSave();
+        g_rosterFor = -1;  // (others come to the next match)
+        g = Squad{};
+        LooksForget();
+    }
+    // (The player is being taken out of the match, or the pause menu asks whether to quit: the bots' bodies are
+    // gone. A match that was left ends above once the next one starts.)
+    BridgeWatchSession(thread);
+    g.lastWork = now;
+    if (BridgeLeaving()) return;
+    LabFollow(thread, now);
+    if (!g.match) {
+        g.match = true;
+        g.lobbyVisits = LobbyVisits();
+        g.wanted = SquadWanted();
+        g.dice = (uint32_t)now;
+        g.parade = LabOption("parade");
+        g.learn = LabOption("learn");
+        WalkMapChecking(g.learn);
+        g.chatty = LabOption("chatty");
+        g.level = Call(thread, kGetIndexOfCurrentLevel).Int();
+        g.payneKiller = MatchIsPayneKiller();
+        if (g.payneKiller) Log("squad: this match is a Payne Killer");
+        g.runAndStun = MatchIsRunAndStun();
+        if (g.runAndStun) Log("squad: this match is a Run and Stun");
+        g.deathmatch = MatchIsDeathmatch();
+        {
+            // A player's health comes back in this match (HEALTH REGENERATION on, and not hardcore aiming, as the
+            // mode script asks): then a bot's does too.
+            const int mode = Call(thread, kNetworkGetGameMode).Int();
+            const int health = Call(thread, kLobbyGetOptionValue, mode, kOptionHealth).Int(), aim = Call(thread, kLobbyGetOptionValue, mode, kOptionAim).Int();
+            g.regenerates = health == 1 && aim != kAimHardcore;
+            g.recover = g.regenerates && !LabOption("norecover");
+            Log("squad: game mode %d, health regeneration option %d, aiming option %d: a bot's health %s", mode, health, aim,
+                g.recover ? "comes back as a player's does" : "does not come back");
+        }
+        // The bots' looks are asked for now, so that the game has them loaded when the bots come in (bots take the
+        // lowest free player slots, the human has the first).
+        for (int i = 0; g.deathmatch && !LabOption("nolooks") && i < g.wanted; ++i) LookForBot(thread, (uint32_t)i + 1, i);
+        wchar_t folder[260];
+        LogicFolder(L"walk", folder);
+        WalkMapOpen(folder, g.level);
+        if (WalkMapPutBack()) Log("squad: walk map: %d level link(s) that bots had taken out one way are put back (older file)", WalkMapPutBack());
+        if (WalkMapNoNavMesh()) {
+            g.navScore = kNavWorst;
+            g.navPoorLogged = true;
+            Log("squad: an earlier match found no nav mesh on this level; bots use the walk map from the start");
+        }
+        Log("squad: a LAN match's mode script is running; %d bot(s) wanted; level %d, walk map from earlier matches: %d point(s), %d link(s)",
+            g.wanted, g.level, WalkMapPoints(), WalkMapLinks());
+        TakeOver(thread, now);
+    }
+
+    const uint32_t player = (uint32_t)Call(thread, kGetPlayerPed, Call(thread, kGetPlayerId).Int()).Int();
+    g.player = player;
+    if (player && LabOption("healthlog")) {  // lab aid: how fast a player's health comes back
+        const int health = Call(thread, kGetPedHealth, player).Int();
+        if (health < g.playerHealth && !g.playerHurtSince) g.playerHurtSince = now, g.playerHurtFrom = g.playerHealth;
+        if (health != g.playerHealth) Log("squad: the human's health %d (was %d)", health, g.playerHealth);
+        if (health <= 0 && g.playerHealth > 0 && g.playerHurtSince) {
+            Log("squad: the human went down %lu ms after the first hit (from health %d; way of firing %d)", now - g.playerHurtSince, g.playerHurtFrom, FireTrial(now));
+        }
+        if (health <= 0 || health >= g.playerHurtFrom) g.playerHurtSince = 0;
+        g.playerHealth = health;
+    }
+    if (!player || !Living(thread, player)) g.playerSince = 0;
+    else if (!g.playerSince) g.playerSince = now ? now : 1, g.appeared[0] = Where(thread, player), g.appearedKnown[0] = true;
+    // Bots only join once the mode script has set the human on its first place in the map. Before that the script
+    // is still setting the match up: four bots that joined a Gang Wars match in those seconds got no team, and the
+    // match never left its loading screen (2026-11-29, a map that took longer to load).
+    if (g.playerSince && !g.playerPlaced) {
+        const Spot at = Where(thread, player);
+        if (!g.playerSeen) {
+            g.playerSeen = true;
+            g.playerFirst = at;
+        } else if (Between(at, g.playerFirst) > kPlacedFar || now - g.playerSince >= kJoinAnywayMs) {
+            g.playerPlaced = true;
+            g.placedAt = now;
+            Log("squad: %s; the bots join now", Between(at, g.playerFirst) > kPlacedFar ? "the mode script has set the human on its first place"
+                                                                                       : "the human has not been moved for a while");
+        }
+    }
+
+    if (g.count < g.wanted && g.playerSince && g.playerPlaced && now - g.placedAt >= kFirstJoinAfterMs && now - g.lastJoin >= kJoinEveryMs) {
+        BringOneIn(thread, player, now);
+    }
+    if (g.payneKiller) {
+        int specials = 0, players = 0;
+        for (uint32_t slot = 0; slot < kSlots; ++slot) {
+            SlotInfo info;
+            if (!BridgeSlot(slot, &info) || !info.active) continue;
+            if (info.team == 1) ++specials;
+            if (!info.joinState) ++players;
+        }
+        // (The places are only looked after once a bot plays: before that the mode script is still setting up.)
+        bool playing = false;
+        for (int i = 0; i < g.count; ++i) playing = playing || g.members[i].step != Step::Joining;
+        const bool open = specials < (playing ? KeepSpecialPlaces(players) : kSpecialCount);
+        if (open != g.openSeason) Log("squad: Payne Killer: %s", open ? "a special's place is free, everybody fights everybody" : "the specials are there, the others stand together");
+        g.openSeason = open;
+    }
+    for (int i = 0; i < g.count; ++i) WorkOn(thread, g.members[i], now);
+    LooksWork(thread, now);
+    if (now - g.lastTally >= kTallyEveryMs) {
+        g.lastTally = now;
+        Tally(thread, now);
+    }
+    const int watch = LogicWatchSlot(now);
+    if (now - g.lastFeed >= kFeedEveryMs) {
+        g.lastFeed = now;
+        if (watch > 0) Watch(thread, player, (uint32_t)watch);
+        LeaveTrail(thread, 0, watch > 0 ? 0 : player, now);
+        for (int i = 0; i < g.count; ++i) {
+            const Member& member = g.members[i];
+            LeaveTrail(thread, (int)member.slot, member.step == Step::Fighting && !member.hurt ? BridgeSlotHandle(member.slot) : 0, now);
+        }
+    }
+    if (now - g.lastSave >= kSaveEveryMs) {
+        g.lastSave = now;
+        WalkMapSave();
+        RecordsSave();
+        Log("squad: walk map of level %d: %d point(s), %d link(s)", g.level, WalkMapPoints(), WalkMapLinks());
+    }
+    if (now - g.lastReport >= kReportEveryMs) {
+        g.lastReport = now;
+        // The human's own experience, as the game counts it: logged at the start of a match and whenever it changes,
+        // so that a look at the log tells whether a match with bots counted.
+        const int playerId = Call(thread, kGetPlayerId).Int();
+        const int experience = Call(thread, kGetNetworkPlayerXp, playerId, 1).Int();
+        if (experience != g.experience) {
+            if (g.experience < 0) Log("squad: progress: the human has %d experience at the start of this match (rank %d)", experience, Call(thread, kGetPlayerRank, playerId).Int());
+            else Log("squad: progress: the human's experience went from %d to %d (rank %d)", g.experience, experience, Call(thread, kGetPlayerRank, playerId).Int());
+            g.experience = experience;
+        }
+        BridgeKeepNote(now);
+        Report(thread, player);
+    }
+}
+
+}  // namespace kex

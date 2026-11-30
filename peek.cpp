@@ -1,0 +1,393 @@
+#include "peek.h"
+#include "bridge.h"
+
+#include <windows.h>
+
+#include <cstdint>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <cwchar>
+
+#include "chat.h"
+#include "command.h"
+#include "gamecode.h"
+#include "gamedata.h"
+#include "gangwars.h"
+#include "lab.h"
+#include "log.h"
+#include "looks.h"
+#include "paths.h"
+#include "pattern.h"
+#include "squad.h"
+
+namespace kex {
+
+namespace {
+
+const unsigned long kLookEveryMs = 1000;
+unsigned long g_now = 0;  // the time of the present round of work
+const int kMostHits = 24, kMostBytes = 0x400;
+const uint32_t kUiSet = 0xA2A179B2, kUiGet = 0x09608938, kUiDoesFrameExistHash = 0x32852FD0, kUiGetSelectedIndex = 0x8B63A008;
+// How the game's scripts mark the kind of each value they hand to the UI commands.
+const int kUiInt = 513, kUiBool = 257, kUiFloat = 769;
+
+#if defined(_WIN32) && !defined(_WIN64)
+using SetTextFn = void (__thiscall*)(void* self, const char* text);
+using ShowFn = void (__thiscall*)(void* self, int shown);
+#else
+using SetTextFn = void (*)(void*, const char*);
+using ShowFn = void (*)(void*, int);
+#endif
+const int kItemText = 0xE0;  // a list item: its text piece
+
+// "ui isa <piece>", "ui show <piece> <0|1>", "ui text <piece> <text>" (a key of the text table, or as written when
+// the piece is "raw"), "ui raw <piece> <text>" (marks the piece "raw" first), "ui item <piece> <text>" (the text of
+// a list item, as written): the piece itself, through the game's own functions (the script commands for text want
+// the text inside a script's memory).
+bool UiPiece(const char* text) {
+    char verb[8] = "", piece[64] = "";
+    int used = 0;
+    if (sscanf(text, "%7s %63s%n", verb, piece, &used) != 2 || (strcmp(verb, "isa") && strcmp(verb, "text") && strcmp(verb, "raw") && strcmp(verb, "show") && strcmp(verb, "item")))
+        return false;
+    const char* rest = text + used;
+    while (*rest == ' ') ++rest;
+    const uint32_t hash = piece[0] == '#' ? strtoul(piece + 1, nullptr, 16) : PieceNameHash(piece);
+    uint8_t* found = FindPiece(hash);
+    if (!found) {
+        Log("peek: ui %s (%08X): no such piece now", piece, hash);
+        return true;
+    }
+    bool isText = PieceIsKind(found, kKindText);
+    Log("peek: ui %s (%08X) at %p, methods %p, any %d text %d picture %d", piece, hash, (void*)found, *(void**)found, PieceIsKind(found, kKindAny),
+        isText, PieceIsKind(found, kKindPicture));
+    if (!strcmp(verb, "show")) {
+        void** methods = *(void***)found;
+        ((ShowFn)methods[0x140 / 4])(found, atoi(rest) != 0);
+        Log("peek: ui show %s %d done", piece, atoi(rest) != 0);
+        return true;
+    }
+    if (!strcmp(verb, "item")) {
+        uint32_t inner = 0;
+        if (isText || !ReadMemory(found + kItemText, &inner) || !inner || !IsWritableMemory((void*)(uintptr_t)inner, kTextRaw + 1) ||
+            !PieceIsKind((uint8_t*)(uintptr_t)inner, kKindText)) {
+            Log("peek: ui item %s: no list item with a text piece", piece);
+            return true;
+        }
+        found = (uint8_t*)(uintptr_t)inner;
+        Log("peek: ui item %s: its text piece is at %p, raw %d, text '%.40s'", piece, (void*)found, (int)found[kTextRaw], (const char*)found + kTextKey);
+        isText = true;
+    }
+    if (!strcmp(verb, "isa") || !isText) return true;
+    static char kept[8][96];  // the game may keep the pointer: the text stays where it is
+    static int next = 0;
+    char* mine = kept[next++ % 8];
+    snprintf(mine, sizeof kept[0], "%s", rest);
+    if (strcmp(verb, "text") && IsWritableMemory(found, kTextRaw + 1)) found[kTextRaw] = 1;
+    PieceSetText(found, mine);
+    Log("peek: ui %s %s '%s' done", verb, piece, mine);
+    return true;
+}
+
+// "ui exists <piece>", "ui sel <list>", "ui get <property> <piece>", "ui set <property> <piece> <b|i|f> <value>":
+// the game's own commands for its menus, on the piece with that name (or "#<hex number>").
+void Ui(void* thread, const char* text) {
+    char verb[8] = "", piece[64] = "", kind[4] = "", value[32] = "";
+    int property = 0;
+    const bool two = !strncmp(text, "exists ", 7) || !strncmp(text, "sel ", 4);
+    if (two ? sscanf(text, "%7s %63s", verb, piece) != 2 : sscanf(text, "%7s %d %63s %3s %31s", verb, &property, piece, kind, value) < 3) {
+        Log("peek: ui '%s' not understood", text);
+        return;
+    }
+    const uint32_t hash = piece[0] == '#' ? strtoul(piece + 1, nullptr, 16) : PieceNameHash(piece);
+    if (!strcmp(verb, "exists")) {
+        Log("peek: ui %s (%08X) exists: %d", piece, hash, Call(thread, kUiDoesFrameExistHash, hash).Int());
+    } else if (!strcmp(verb, "sel")) {
+        Log("peek: ui %s (%08X) selected index: %d", piece, hash, Call(thread, kUiGetSelectedIndex, 1, kUiInt, hash).Int());
+    } else if (!strcmp(verb, "get")) {
+        const CommandResult got = Call(thread, kUiGet, property, 1, kUiInt, hash);
+        Log("peek: ui get %d %s (%08X): %08X (%d, %.3f)", property, piece, hash, got.slot[0], got.Int(), got.Float());
+    } else if (!strcmp(verb, "set") && kind[0]) {
+        CommandResult done;
+        if (kind[0] == 'f') done = Call(thread, kUiSet, property, 2, kUiInt, hash, kUiFloat, (float)atof(value));
+        else done = Call(thread, kUiSet, property, 2, kUiInt, hash, kind[0] == 'b' ? kUiBool : kUiInt, (uint32_t)strtoul(value, nullptr, 0));
+        Log("peek: ui set %d %s (%08X) %s %s: answer %d", property, piece, hash, kind, value, done.Int());
+    } else {
+        Log("peek: ui '%s' not understood", text);
+    }
+}
+
+// Works out a <where>; `text` is moved past it. False when a pointer on the way cannot be read.
+bool Where(const char*& text, uint32_t* out) {
+    uint32_t at = 0;
+    if (!strncmp(text, "exe", 3)) {  // where the game's program file sits in memory
+        text += 3;
+        at = (uint32_t)(uintptr_t)GetModuleHandleW(nullptr);
+    } else if (!strncmp(text, "manager", 7)) {
+        text += 7;
+        if (!(at = GameModeManager())) return false;
+    } else if (!strncmp(text, "lobby", 5) || !strncmp(text, "mode", 4)) {
+        const bool mode = text[0] == 'm';
+        text += mode ? 4 : 5;
+        if (!(at = GameLobby())) return false;
+        if (mode && (!ReadMemory((const uint8_t*)(uintptr_t)at + kLobbyList, &at) || !at)) return false;
+    } else if (!strncmp(text, "global", 6)) {  // "global6074": the mode script's global variable with that number
+        char* end = nullptr;
+        at = (uint32_t)(uintptr_t)BridgeGlobal((int)strtol(text + 6, &end, 10));
+        if (!at) return false;
+        text = end;
+    } else {
+        char* end = nullptr;
+        at = strtoul(text, &end, 16);
+        if (end == text) return false;
+        text = end;
+    }
+    for (;;) {
+        if (*text == '+') {
+            char* end = nullptr;
+            at += strtoul(text + 1, &end, 16);
+            text = end;
+        } else if (*text == '*') {
+            if (!ReadMemory((const void*)(uintptr_t)at, &at)) return false;
+            ++text;
+        } else {
+            break;
+        }
+    }
+    *out = at;
+    return true;
+}
+
+void Dump(uint32_t at, int bytes) {
+    if (bytes <= 0 || bytes > kMostBytes) bytes = kMostBytes;
+    for (int row = 0; row < bytes; row += 16) {
+        auto p = (const uint8_t*)(uintptr_t)(at + row);
+        if (!IsReadableMemory(p, 16)) {
+            Log("peek: %08X  cannot be read", at + row);
+            return;
+        }
+        char hex[16 * 3 + 1], ascii[17];
+        for (int i = 0; i < 16; ++i) {
+            snprintf(hex + i * 3, 4, "%02X ", p[i]);
+            ascii[i] = p[i] >= 32 && p[i] < 127 ? (char)p[i] : '.';
+        }
+        ascii[16] = 0;
+        Log("peek: %08X  %s|%s|", at + row, hex, ascii);
+    }
+}
+
+// Looks through the game's working memory (not the code or data of loaded files) for a run of bytes.
+void Find(const uint8_t* what, size_t length, const char* shown) {
+    int hits = 0;
+    const uint8_t* at = (const uint8_t*)0x10000;
+    MEMORY_BASIC_INFORMATION info;
+    while (hits < kMostHits && VirtualQuery(at, &info, sizeof info)) {
+        const uint8_t* begin = (const uint8_t*)info.BaseAddress;
+        const uint8_t* end = begin + info.RegionSize;
+        if (info.State == MEM_COMMIT && info.Type == MEM_PRIVATE && (info.Protect == PAGE_READWRITE) && info.RegionSize >= length) {
+            for (const uint8_t* p = begin; p + length <= end && hits < kMostHits; ++p) {
+                p = (const uint8_t*)memchr(p, what[0], (size_t)(end - p) - length + 1);
+                if (!p) break;
+                if (p == what || memcmp(p, what, length) != 0) continue;
+                Log("peek: '%s' at %08X", shown, (unsigned)(uintptr_t)p);
+                ++hits;
+            }
+        }
+        if (end <= at) break;
+        at = end;
+    }
+    Log("peek: '%s' found %d time(s)%s", shown, hits, hits == kMostHits ? " (stopped there)" : "");
+}
+
+// Writes bytes into the game's data (never into code): `poke <where> <hex bytes>`.
+void Poke(const char* text, const char* line) {
+    uint32_t at = 0;
+    if (!Where(text, &at)) {
+        Log("peek: '%s' leads nowhere", line);
+        return;
+    }
+    uint8_t bytes[32];
+    size_t count = 0;
+    for (;;) {
+        char* end = nullptr;
+        const unsigned long value = strtoul(text, &end, 16);
+        if (end == text || count == sizeof bytes) break;
+        bytes[count++] = (uint8_t)value;
+        text = end;
+    }
+    MEMORY_BASIC_INFORMATION info;
+    const bool data = count && VirtualQuery((const void*)(uintptr_t)at, &info, sizeof info) && info.State == MEM_COMMIT &&
+                      info.Protect == PAGE_READWRITE &&
+                      (const uint8_t*)(uintptr_t)at + count <= (const uint8_t*)info.BaseAddress + info.RegionSize;
+    if (!data) {
+        Log("peek: '%s' is not writable data", line);
+        return;
+    }
+    memcpy((void*)(uintptr_t)at, bytes, count);
+    Log("peek: wrote %u byte(s) at %08X", (unsigned)count, at);
+}
+
+void Line(void* thread, char* line) {
+    while (*line == ' ') ++line;
+    size_t length = strlen(line);
+    while (length && (line[length - 1] == '\r' || line[length - 1] == ' ')) line[--length] = 0;
+    if (!*line) return;
+    if (!strncmp(line, "ui ", 3)) {
+        if (UiPiece(line + 3)) return;
+        if (thread) Ui(thread, line + 3);
+        else Log("peek: '%s' needs a running match", line);
+        return;
+    }
+    if (!strncmp(line, "say ", 4)) {  // "say <name> <text>": a line in the game's chat window (chat.h)
+        char name[32] = "";
+        int used = 0;
+        if (sscanf(line + 4, "%31s %n", name, &used) == 1 && line[4 + used])
+            Log("peek: say '%s' as %s: %s", line + 4 + used, name, ChatSay(name, line + 4 + used, false, 10) ? "done" : "no chat window, or not as researched");
+        return;
+    }
+    if (!strncmp(line, "call ", 5)) {  // "call <command hash, hex> <argument>...": a script command; "f1.5" is a float
+        if (!thread) {
+            Log("peek: '%s' needs a running match", line);
+            return;
+        }
+        uint32_t slots[12] = {};
+        int count = -1;
+        uint32_t hash = 0;
+        for (char* word = strtok(line + 5, " "); word && count < 12; word = strtok(nullptr, " ")) {
+            if (count < 0) hash = (uint32_t)strtoul(word, nullptr, 16);
+            else if (word[0] == 's') slots[count] = BridgeSlotHandle((uint32_t)strtoul(word + 1, nullptr, 10));  // "s3": the body in slot 3
+            else slots[count] = word[0] == 'f' ? CommandSlot((float)atof(word + 1)) : (uint32_t)strtoul(word, nullptr, 0);
+            ++count;
+        }
+        if (count < 0) return;
+        const CommandResult got = CallCommand(thread, hash, slots, count);
+        Log("peek: call %08X with %d argument(s): %s, result %08X %08X %08X (%d, %.3f)", (unsigned)hash, count, got.ok ? "called" : "not a command",
+            (unsigned)got.slot[0], (unsigned)got.slot[1], (unsigned)got.slot[2], got.Int(), got.Float());
+        return;
+    }
+    if (!strncmp(line, "dodge ", 6)) {  // "dodge <bot slot> [0|1] [number] [number] [force]": the game's shootdodge task for that bot
+        unsigned slot = 0, flag = 1;
+        float a = 0, b = 0;
+        sscanf(line + 6, "%u %u %f %f", &slot, &flag, &a, &b);
+        SquadLabDodge(thread, slot, flag != 0, a, b, strstr(line + 6, "force") != nullptr, g_now);
+        return;
+    }
+    if (!strncmp(line, "follow ", 7)) {  // "follow <bot slot>": that bot gets no orders for 5 s and its body is logged
+        SquadLabFollow((uint32_t)strtoul(line + 7, nullptr, 10), g_now);
+        return;
+    }
+    if (!strncmp(line, "raise ", 6)) {  // "raise <event id, hex> <argument>...": one of the mode script's events (bridge.h)
+        uint32_t slots[8] = {};
+        int count = -1;
+        uint32_t eventId = 0;
+        for (char* word = strtok(line + 6, " "); word && count < 8; word = strtok(nullptr, " ")) {
+            if (count < 0) eventId = (uint32_t)strtoul(word, nullptr, 16);
+            else slots[count] = word[0] == 'f' ? CommandSlot((float)atof(word + 1)) : (uint32_t)strtoul(word, nullptr, 0);
+            ++count;
+        }
+        if (count >= 0) Log("peek: raise event %08X with %d argument(s): %s", (unsigned)eventId, count, thread && BridgeRaise(eventId, slots, (uint32_t)count) ? "raised" : "not raised");
+        return;
+    }
+    if (!strcmp(line, "pickups")) {  // the pick-ups that lie in the world (gangwars.h)
+        PickupsLog();
+        return;
+    }
+    if (!strncmp(line, "node ", 5)) {  // "node <number>": where that node of the level data is
+        const int node = (int)strtol(line + 5, nullptr, 0);
+        Place place;
+        const bool has = NodePlace(node, &place);
+        Log("peek: node %d %s (%.1f, %.1f, %.1f), radius %.1f", node, has ? "is at" : "has no place", place.x, place.y, place.z, NodeRadius(node));
+        return;
+    }
+    if (!strncmp(line, "take ", 5)) {  // "take <bot slot>": the bot takes the nearest bag on the ground, wherever it is
+        const uint32_t botSlot = (uint32_t)strtoul(line + 5, nullptr, 10);
+        GroundBag bags[8];
+        const int count = GroundBags(bags, 8);
+        uint8_t* body = BridgeBody(botSlot);
+        Log("peek: take: %d bag(s) on the ground, bot body %p: %s", count, body, count > 0 && body && TakeBag(bags[0].object, body) ? "taken" : "not taken");
+        return;
+    }
+    if (!strcmp(line, "avatars")) {  // the game's avatar slots (looks.h)
+        LooksLog();
+        return;
+    }
+    if (!strncmp(line, "look ", 5) || !strncmp(line, "lookgo ", 7)) {  // "look <bot slot> <avatar slot hash, hex> [sex]", then "lookgo <bot slot>"
+        const bool go = line[4] == 'g';
+        char* rest = line + (go ? 7 : 5);
+        const uint32_t botSlot = (uint32_t)strtoul(rest, &rest, 10);
+        if (go) {
+            LookGo(botSlot);
+        } else if (!thread) {
+            Log("peek: '%s' needs a running match", line);
+        } else {
+            const uint32_t hash = (uint32_t)strtoul(rest, &rest, 16);
+            LookAsk(thread, botSlot, hash, *rest ? (int)strtol(rest, nullptr, 10) : -1);
+        }
+        return;
+    }
+    if (!strncmp(line, "poke ", 5)) {
+        Poke(line + 5, line);
+        return;
+    }
+    if (!strncmp(line, "find ", 5)) {
+        static char text[64];
+        snprintf(text, sizeof text, "%s", line + 5);
+        Find((const uint8_t*)text, strlen(text), text);
+        return;
+    }
+    if (!strncmp(line, "findw ", 6)) {  // the text as the game keeps shown text: two bytes a letter
+        static char16_t wide[64];
+        size_t length = 0;
+        for (const char* p = line + 6; *p && length < 63; ++p) wide[length++] = (char16_t)(uint8_t)*p;
+        Find((const uint8_t*)wide, length * 2, line + 6);
+        return;
+    }
+    if (!strncmp(line, "findp ", 6)) {
+        const char* text = line + 6;
+        static uint32_t at;
+        if (!Where(text, &at)) {
+            Log("peek: '%s' leads nowhere", line);
+            return;
+        }
+        char shown[24];
+        snprintf(shown, sizeof shown, "pointer to %08X", at);
+        Find((const uint8_t*)&at, sizeof at, shown);
+        return;
+    }
+    const char* text = line;
+    uint32_t at = 0;
+    if (!Where(text, &at)) {
+        Log("peek: '%s' leads nowhere", line);
+        return;
+    }
+    Log("peek: %s", line);
+    Dump(at, (int)strtol(text, nullptr, 16));
+}
+
+}  // namespace
+
+void PeekWork(void* thread, unsigned long nowMs) {
+    static unsigned long lastLook = 0;
+    g_now = nowMs;
+    if (nowMs - lastLook < kLookEveryMs) return;
+    lastLook = nowMs;
+    if (!LabOption("peek")) return;
+    wchar_t path[MAX_PATH];
+    LogicFile(L"MP3Kex.peek", path);
+    HANDLE file = CreateFileW(path, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr, OPEN_EXISTING, 0, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return;
+    static char text[2048];
+    DWORD got = 0;
+    ReadFile(file, text, sizeof text - 1, &got, nullptr);
+    CloseHandle(file);
+    DeleteFileW(path);
+    text[got] = 0;
+    for (char* line = text; line;) {
+        char* next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        Line(thread, line);
+        line = next;
+    }
+}
+
+}  // namespace kex
