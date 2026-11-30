@@ -36,6 +36,9 @@ const uint32_t kTaskGoToCoordWhileShooting = 0x424FED42;  // (body, x, y, z, num
 // two bursts (from, to), and "every shot goes where it aims" (on/off). All plain setters of the fighter's AI record.
 const uint32_t kSetPedDucking = 0xB90353D7, kReloadPedWeapons = 0x9E1C4C76;  // (body, on), (body)
 const uint32_t kTaskAimGunAtPed = 0x3B4CA777;                               // (body, opponent, ms, yes/no)
+// The game's own order for walking a row of points one after the other without stopping at each: a script empties
+// the route, adds up to eight points and hands the route to a fighter (pace 2 walk, 3 run; the last number 0 = once).
+const uint32_t kTaskFlushRoute = 0x34219154, kTaskExtendRoute = 0x43271F69, kTaskFollowPointRoute = 0xB837C816;  // (), (x, y, z), (body, pace, 0)
 const uint32_t kOverridePedFiringPatternCustom = 0xD622F7DE, kSetPedCustomFiringPatternShotsPerBurst = 0x91ACB728,
                kSetPedCustomFiringPatternTimeBetweenShots = 0x86B5FF2B, kSetPedCustomFiringPatternTimeBetweenBursts = 0x8572A5F9,
                kSetPedPerfectAccuracyOverride = 0x136BA027;
@@ -77,6 +80,11 @@ const char* OrderName(uint32_t hash) {
         case kTaskMeleeLite: return "strike";
         case kTaskShootAtPed: return "shoot";
         case kTaskGoStraightToCoord: return "straight";
+        case kTaskFollowPointRoute: return "route";
+        case kTaskGoToCoordWhileAimingAtPed: return "move aiming";
+        case kTaskGoToCoordWhileShooting: return "move shooting";
+        case kTaskCombatMoveToCoverCoords: return "into cover";
+        case kTaskAimGunAtPed: return "aim";
         case kTaskJumpForward: return "jump";
         case kTaskJump: return "climb";
         case kClearPedTasksImmediately: return "clear";
@@ -91,7 +99,7 @@ void NoteOrder(uint32_t hash, const uint32_t* slots, int count) {
     OrderNote& note = g_orders[slot][g_orderCount[slot]++ % kOrderNotes];
     note.at = g_orderNow;
     note.hash = hash;
-    const bool place = count >= 4 && hash != kTaskMeleeLite && hash != kTaskShootAtPed && hash != kTaskCombatPed;
+    const bool place = count >= 4 && hash != kTaskMeleeLite && hash != kTaskShootAtPed && hash != kTaskCombatPed && hash != kTaskAimGunAtPed;
     note.x = place ? CommandResult{true, {slots[1]}}.Float() : 0;
     note.y = place ? CommandResult{true, {slots[2]}}.Float() : 0;
     note.z = place ? CommandResult{true, {slots[3]}}.Float() : 0;
@@ -117,6 +125,20 @@ bool JustSentStraightTo(uint32_t slot, float x, float y, float z, unsigned long 
     const OrderNote& note = g_orders[slot][(g_orderCount[slot] - 1) % kOrderNotes];
     return note.hash == kTaskGoStraightToCoord && now - note.at < withinMs && std::fabs(note.x - x) < 0.05f && std::fabs(note.y - y) < 0.05f &&
            std::fabs(note.z - z) < 0.05f;
+}
+
+// Was this the last order the body got, given at that time? (Then nothing else has been ordered since.)
+bool LastOrderWas(uint32_t slot, uint32_t hash, unsigned long at) {
+    if (slot >= (uint32_t)kNotedSlots || !g_orderCount[slot]) return false;
+    const OrderNote& note = g_orders[slot][(g_orderCount[slot] - 1) % kOrderNotes];
+    return note.hash == hash && note.at == at;
+}
+
+// The place that goes with the body's last order, for the log (an order that does not carry its place itself).
+void NoteOrderPlace(uint32_t slot, float x, float y, float z) {
+    if (slot >= (uint32_t)kNotedSlots || !g_orderCount[slot]) return;
+    OrderNote& note = g_orders[slot][(g_orderCount[slot] - 1) % kOrderNotes];
+    note.x = x, note.y = y, note.z = z;
 }
 
 template <typename... Args>
@@ -331,6 +353,25 @@ const float kOnLink = 3.0f;      // a bot that gets nowhere this near a link of 
 const float kCorridor = 0.6f;    // points this near a straight line are walked as one stretch
 const int kKeepHeading = 6;
 const unsigned long kKeepHeadingMs = 4000;
+// Walking a route with the game's point route (see kTaskFollowPointRoute): the body runs through up to eight points
+// without stopping, so the points can be asked for as exactly as the map knows them. That is what a door or a stair
+// head needs: with one straight order per stretch a point counted as reached a metre away, and from there the next
+// stretch led into the door frame or the railing.
+const int kRouteHolds = 8;                 // points in one order (the game's route has room for no more)
+const float kAtRoutePoint = 0.6f;          // a point is behind the bot when it is this near it,
+const float kOnStretch = 0.45f;            // ... or this near the straight line from it to the next point
+const float kRouteStraight = 0.15f;        // points this near a straight line need no order of their own
+const float kRejoinFrom = 0.5f;            // a bot farther than kOnStretch off its stretch goes back onto it first, when that is this far
+const int kRouteAhead = 2;                 // the next order is given when this many points of the last one are left
+const int kPassedAhead = 3;                // how many points beyond the next one a bot may have passed between two looks
+const unsigned long kRouteAgainMs = 1200;  // ... but no two orders nearer each other than this,
+const unsigned long kRouteLastsMs = 15000; // and an order this old is given again
+// Whether the game's point route moves these bodies at all is only seen in a match: after each order that should
+// move the bot a few metres it is looked at again, and when the first ones all leave bots standing, the straight
+// orders are used for the rest of the match.
+const unsigned long kRouteTrialMs = 2500;
+const float kRouteTrialFar = 2.5f, kRouteTrialMoved = 1.0f;
+const int kRouteTrials = 6;
 const float kGoalMoved = 3.0f;   // the goal moved this far: plan again
 const int kTrailTries = 3;
 // A bot that gets nowhere again and again, whatever it tries, is stuck in the map (in a pit, behind a pile): it first
@@ -601,6 +642,12 @@ struct Member {
     bool routeEnd = false;        // past the last point: the last steps go straight to the goal
     int toward = -1;            // the walk map point it was last sent to, and when: a new plan does not turn it back
     unsigned long towardAt = 0;
+    // Its present point route order: the walk map points in it (-1: a place on the way back to its stretch), when it
+    // was given, and the look at whether it moved the body (trialAt 0: none owed).
+    int ordered[kRouteHolds] = {};
+    int orderedCount = 0;
+    unsigned long orderedAt = 0, trialAt = 0;
+    Spot trialFrom;
     int nearPoint = -1;           // the map point it has been near since `nearSince` while sent to it (see kNearPoint)
     unsigned long nearSince = 0, nearSeen = 0;
     float nearBest = 0;           // ... and the nearest it has been to it (the clock starts again while it still gets nearer)
@@ -703,6 +750,9 @@ struct Squad {
     // move bodies on this map, a plain walk is used.
     int moves = 0, movesNowhere = 0, movesThatHurt = 0, movesNoRoom = 0, movesFired = 0;
     int nowhere = 0, hides = 0;  // bots started again somewhere else (GoesNowhere); times a bot waited out of sight (Hides)
+    int routeOrders = 0, routeMoved = 0, routeStood = 0;  // point route orders in this match; those looked at again that moved the bot, or left it standing
+    bool routeTaskOff = false;                            // ... the game's point route does not move bodies here: straight orders
+    int routesLogged = 0;
     float movedMetres = 0;
     bool movePlain = false;
     // Where fighters fell in this match, newest over oldest: bots are drawn there ("focus"), and a fallen fighter
@@ -1461,12 +1511,122 @@ bool OnLevel(const Spot& here, const Spot& a, const Spot& b) {
     return here.z >= std::min(a.z, b.z) - kOnLevel && here.z <= std::max(a.z, b.z) + kOnLevel;
 }
 
+// Routes are walked with the game's point route, unless that does not move bodies in this match or the lab says no.
+bool PointRoutes() { return !g.routeTaskOff && !LabOption("straightwalk"); }
+
 bool Passed(const Member& member, int i, const Spot& here) {
+    const bool exact = PointRoutes();
     const Spot at = WalkMapSpot(member.route[i]);
     // (Not a point on the floor above or below: a bot that fell from a ledge stood under its route.)
-    if (i + 1 >= member.routeCount) return BetweenFlat(here, at) <= kAtPoint && std::fabs(here.z - at.z) <= kStretchHeight;
+    if (i + 1 >= member.routeCount) return BetweenFlat(here, at) <= (exact ? kAtRoutePoint : kAtPoint) && std::fabs(here.z - at.z) <= kStretchHeight;
     const Spot next = WalkMapSpot(member.route[i + 1]);
-    return OnLevel(here, at, next) && (BetweenFlat(here, at) <= kAtPoint || OffLine(here, at, next) <= kAtPoint);
+    return OnLevel(here, at, next) && (BetweenFlat(here, at) <= (exact ? kAtRoutePoint : kAtPoint) || OffLine(here, at, next) <= (exact ? kOnStretch : kAtPoint));
+}
+
+// The route point the body is on its way to now (-1: none). With straight orders that is the end of the stretch it
+// was sent along; a point route order names several points, and the body is on its way to the first not yet passed.
+int WalkingTo(const Member& member) {
+    const int to = PointRoutes() ? member.routeNext : member.routeLeg;
+    return member.routeCount && to >= 0 && to < member.routeCount ? to : -1;
+}
+
+// Looks again at a point route order given a moment ago: did it move the body? (See kRouteTrialMs.)
+void RouteTrial(Member& member, const Spot& here, unsigned long now) {
+    if (!member.trialAt || now < member.trialAt) return;
+    member.trialAt = 0;
+    // (Not when something else was ordered since, or while the game holds everybody at a round's start.)
+    if (!LastOrderWas(member.slot, kTaskFollowPointRoute, member.orderedAt) || EverybodyHeld(now) || now - g.heldAt < kRouteTrialMs + kStuckAfterMs) return;
+    if (Between(here, member.trialFrom) >= kRouteTrialMoved) ++g.routeMoved;
+    else ++g.routeStood;
+    if (g.routeMoved || g.routeStood < kRouteTrials) return;
+    g.routeTaskOff = true;
+    Log("squad: the game's point route has left a bot standing %d times out of %d: bots walk their routes with straight orders in this match",
+        g.routeStood, g.routeStood);
+}
+
+// Hands the body the next points of its route as one point route (see kTaskFollowPointRoute). True always: the bot
+// is on its way.
+bool OrderRoute(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
+    RouteTrial(member, here, now);
+    const bool mine = member.orderedCount && LastOrderWas(member.slot, kTaskFollowPointRoute, member.orderedAt);
+    // A new plan (the goal moved, or it is simply planned again): when it goes on through the points the body was
+    // already sent along, the order stands. Giving it again would make the body start its run anew every time.
+    if (member.routeLeg < 0 && mine && now - member.orderedAt < kRouteLastsMs) {
+        int at = member.routeNext, matched = 0, last = -1;
+        bool same = true;
+        for (int i = 0; i < member.orderedCount && same; ++i) {
+            if (member.ordered[i] < 0) continue;
+            int found = -1;
+            for (int k = at; k < member.routeCount && k < at + kMaxRoute && found < 0; ++k) {
+                if (member.route[k] == member.ordered[i]) found = k;
+            }
+            if (found >= 0) at = found + 1, last = found, ++matched;
+            else if (matched) same = false;  // (before the first match: a point already behind the bot)
+        }
+        if (same && matched && last >= 0 && member.route[last] == member.ordered[member.orderedCount - 1]) member.routeLeg = last;
+    }
+    const bool onOrder = mine && member.routeLeg >= member.routeNext && member.routeLeg < member.routeCount;
+    if (onOrder) {
+        const bool more = member.routeLeg + 1 < member.routeCount;
+        const bool fresh = now - member.orderedAt < kRouteLastsMs;
+        if (fresh && (!more || member.routeLeg - member.routeNext + 1 > kRouteAhead || now - member.orderedAt < kRouteAgainMs)) return true;
+    }
+    Call(thread, kTaskFlushRoute);
+    int fed = 0;
+    Spot from = here, first{};
+    // Off the stretch it should be on (pushed aside in a fight, or it slid along a wall): back onto it the short
+    // way first, and on from there. A straight line to the stretch's end may lead through what the stretch goes round.
+    if (member.routeNext > 0) {
+        const Spot a = WalkMapSpot(member.route[member.routeNext - 1]), b = WalkMapSpot(member.route[member.routeNext]);
+        const float bx = b.x - a.x, by = b.y - a.y, length2 = bx * bx + by * by;
+        float t = length2 > 0.0001f ? ((here.x - a.x) * bx + (here.y - a.y) * by) / length2 : 0.0f;
+        t = t < 0 ? 0 : t > 1 ? 1 : t;
+        const Spot on{a.x + bx * t, a.y + by * t, a.z + (b.z - a.z) * t};
+        if (BetweenFlat(here, on) > kOnStretch && BetweenFlat(here, on) >= kRejoinFrom && std::fabs(here.z - on.z) <= kStretchHeight && Between(on, b) > kAtRoutePoint) {
+            Call(thread, kTaskExtendRoute, on.x, on.y, on.z);
+            member.ordered[fed++] = -1;
+            first = from = on;
+        }
+    }
+    int index = member.routeNext, last = member.routeNext;
+    while (index < member.routeCount && fed < kRouteHolds) {
+        // As far as the route runs straight from the last place ordered: the points between need no order. Not
+        // across a point where it starts or stops to climb (a stair head or foot is walked right up to), and not at
+        // all for a bot that got stuck on this route before (then every point is ordered).
+        int end = index;
+        while (end + 1 < member.routeCount && !member.careful && Steep(member, end) == Steep(member, end - 1)) {
+            const Spot beyond = WalkMapSpot(member.route[end + 1]);
+            bool straight = true;
+            for (int i = index; i <= end && straight; ++i) straight = OffLine(WalkMapSpot(member.route[i]), from, beyond) <= kRouteStraight;
+            if (!straight) break;
+            ++end;
+        }
+        const Spot to = WalkMapSpot(member.route[end]);
+        Call(thread, kTaskExtendRoute, to.x, to.y, to.z);
+        if (!fed) first = to;
+        member.ordered[fed++] = member.route[end];
+        from = to;
+        last = end;
+        index = end + 1;
+    }
+    Call(thread, kTaskFollowPointRoute, handle, member.careful ? kSlowPace : 3, 0);
+    NoteOrderPlace(member.slot, first.x, first.y, first.z);
+    ++g.routeOrders;
+    if (g.routesLogged < 12 || LabOption("routelog")) {
+        ++g.routesLogged;
+        const Spot end = WalkMapSpot(member.route[last]);
+        Log("squad: %s gets a point route of %d point(s): first (%.1f, %.1f, %.1f), %.1f m away%s, last (%.1f, %.1f, %.1f), route point %d of %d%s",
+            member.name, fed, first.x, first.y, first.z, Between(here, first), member.ordered[0] < 0 ? " (back onto its stretch)" : "", end.x, end.y, end.z,
+            last, member.routeCount, member.careful ? ", at a walk" : "");
+    }
+    member.orderedCount = fed;
+    member.routeLeg = last;
+    member.toward = member.route[last];
+    member.routeEnd = false;
+    member.lastOrder = member.orderedAt = member.towardAt = now;
+    member.trialAt = Between(here, WalkMapSpot(member.route[last])) >= kRouteTrialFar ? now + kRouteTrialMs : 0;
+    member.trialFrom = here;
+    return true;
 }
 
 // Sends the bot along its route: one order for each stretch that the trail runs straight enough. Called every tick
@@ -1474,7 +1634,10 @@ bool Passed(const Member& member, int i, const Spot& here) {
 // used up.
 bool WalkRoute(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
     // Points reached, or passed close by on a straight stretch, are behind the bot.
-    const int last = member.routeLeg >= member.routeNext && member.routeLeg < member.routeCount ? member.routeLeg : member.routeNext;
+    int last = member.routeLeg >= member.routeNext && member.routeLeg < member.routeCount ? member.routeLeg : member.routeNext;
+    // (A point route order reaches far ahead, and a route may come back past itself on the other side of a wall:
+    // only the next few points are looked at.)
+    if (PointRoutes() && last > member.routeNext + kPassedAhead) last = member.routeNext + kPassedAhead;
     for (int i = last; i >= member.routeNext && i < member.routeCount; --i) {
         if (!Passed(member, i, here)) continue;
         member.routeNext = i + 1;
@@ -1500,9 +1663,11 @@ bool WalkRoute(void* thread, Member& member, uint32_t handle, const Spot& here, 
                 at.y, at.z, BetweenFlat(here, at));
         }
         member.nearPoint = -1;
+        member.orderedCount = 0;  // (a point route that does not get the body to its point is given again from the next one)
         if (++member.routeNext >= member.routeCount) return false;
     }
     member.nearSeen = now;
+    if (PointRoutes()) return OrderRoute(thread, member, handle, here, now);
     int leg = member.routeNext;
     for (; leg + 1 < member.routeCount && !member.careful; ++leg) {
         if (Steep(member, leg) && !Steep(member, leg - 1)) break;
@@ -1554,7 +1719,7 @@ bool FollowTrail(void* thread, Member& member, uint32_t handle, const Spot& here
         // On its way to a point that the new route also passes soon: it keeps going there (a plan that began one
         // point back turned the bot round every few seconds, and it never got going). Not when it has left that
         // stretch: a bot that fell off a landing was sent to the point above it again and again.
-        for (int i = member.routeNext + 1; i < member.routeCount && i < kKeepHeading && now - member.towardAt < kKeepHeadingMs; ++i) {
+        for (int i = member.routeNext + 1; !PointRoutes() && i < member.routeCount && i < kKeepHeading && now - member.towardAt < kKeepHeadingMs; ++i) {
             if (member.route[i] != member.toward) continue;
             const Spot end = WalkMapSpot(member.route[i]);
             bool onIt = OnLevel(here, WalkMapSpot(member.route[i - 1]), end);
@@ -1623,8 +1788,9 @@ const unsigned long kVaultAfterMs = 1500, kVaultLiftMs = 450;
 const int kVaultLooksAhead = 3;  // route points looked at, from the one walked to
 
 bool Vault(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
-    if (!member.routeCount || member.routeLeg < 0) return false;
-    for (int i = member.routeLeg; i < member.routeCount && i < member.routeLeg + kVaultLooksAhead; ++i) {
+    const int walkingTo = WalkingTo(member);
+    if (walkingTo < 0) return false;
+    for (int i = walkingTo; i < member.routeCount && i < walkingTo + kVaultLooksAhead; ++i) {
         const Spot to = WalkMapSpot(member.route[i]);
         const float up = to.z - here.z;
         if (up < kVaultUpLeast || up > kVaultUp || BetweenFlat(here, to) > kVaultReach) continue;
@@ -1637,6 +1803,7 @@ bool Vault(void* thread, Member& member, uint32_t handle, const Spot& here, unsi
         member.vaultAt = now + kVaultLiftMs;
         member.vaultTo = to;
         member.routeNext = member.routeLeg = i;
+        member.orderedCount = 0;
         member.lastOrder = now;
         member.holdUntil = now + kJumpTakesMs;
         return true;
@@ -1663,11 +1830,17 @@ bool Unstick(void* thread, Member& member, uint32_t handle, unsigned long now) {
                      : WalkMapPointNear(here, farther ? kHopFarther : kHopAtLeast, farther ? 2.0f * kHopWithin : kHopWithin, kHopHeight);
     if (onto >= 0) {
         const Spot to = WalkMapSpot(onto);
-        Log("squad: %s is wedged at (%.1f, %.1f, %.1f) and is set on the walk map point %.1f m away%s", member.name, here.x, here.y, here.z,
-            Between(here, to), farther ? " (the last one, nearer by, did not help)" : "");
+        // While the human looks on, a body is not moved by hand the first time: it walks to that point (away from
+        // what holds it, with luck). Only when that did not help either is it set there.
+        const bool watched = !farther && g.player && Living(thread, g.player) && Call(thread, kHasPedClearLosToPed, g.player, handle).Bool();
+        Log("squad: %s is wedged at (%.1f, %.1f, %.1f) and %s the walk map point %.1f m away%s", member.name, here.x, here.y, here.z,
+            watched ? "walks to" : "is set on", Between(here, to), farther ? " (the last one, nearer by, did not help)" : watched ? " (the human can see it)" : "");
         Call(thread, kClearPedTasksImmediately, handle);
-        Call(thread, kSetPedCoordsNoOffset, handle, to.x, to.y, to.z);
-        member.hopSpot = to;
+        if (watched) Call(thread, kTaskGoStraightToCoord, handle, to.x, to.y, to.z, kSlowPace, 5000);
+        else Call(thread, kSetPedCoordsNoOffset, handle, to.x, to.y, to.z);
+        if (watched) member.holdUntil = now + kStepAsideMs;
+        member.orderedCount = 0;
+        member.hopSpot = watched ? here : to;  // (a walk that did not get it away counts as a hop that did not help)
         member.hopAt = now;
         member.routeCount = 0;
         member.careful = true;
@@ -2840,11 +3013,13 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     } else if (now - member.standSince >= kStoodTooLongMs) {
         Log("squad: %s has stood at (%.1f, %.1f, %.1f) for %lu s although sent somewhere", member.name, here.x, here.y, here.z,
             (now - member.standSince) / 1000);
-        if (member.routeCount && member.routeLeg >= 0 && member.routeLeg < member.routeCount) {
-            const Spot to = WalkMapSpot(member.route[member.routeLeg]);
-            Log("squad: ... its order was straight to (%.1f, %.1f, %.1f), %.1f m away, %.1f m up (route point %d of %d, next %d, order %lu ms ago); "
+        const int walkingTo = WalkingTo(member);
+        if (walkingTo >= 0) {
+            const Spot to = WalkMapSpot(member.route[walkingTo]);
+            Log("squad: ... its order was %s to (%.1f, %.1f, %.1f), %.1f m away, %.1f m up (route point %d of %d, next %d, order %lu ms ago); "
                 "it faces %.0f, the way there is %.0f; speed %.2f",
-                to.x, to.y, to.z, BetweenFlat(here, to), to.z - here.z, member.routeLeg, member.routeCount, member.routeNext, now - member.lastOrder,
+                PointRoutes() ? "a point route, now on its way" : "straight", to.x, to.y, to.z, BetweenFlat(here, to), to.z - here.z, walkingTo,
+                member.routeCount, member.routeNext, now - member.lastOrder,
                 Call(thread, kGetPedHeading, handle).Float(), std::atan2(-(to.x - here.x), to.y - here.y) * 57.29578f,
                 Call(thread, kGetPedSpeed, handle).Float());
         }
@@ -2862,8 +3037,8 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
                 g.player ? Between(here, Where(thread, g.player)) : -1.0f);
         }
         LogOrders(member.slot, now);
-        if (member.routeCount && member.routeLeg >= 0 && member.routeLeg < member.routeCount && Call(thread, kGetPedSpeed, handle).Float() < kNotMovingSpeed) {
-            const Spot to = WalkMapSpot(member.route[member.routeLeg]);
+        if (walkingTo >= 0 && Call(thread, kGetPedSpeed, handle).Float() < kNotMovingSpeed) {
+            const Spot to = WalkMapSpot(member.route[walkingTo]);
             float off = std::fabs(Call(thread, kGetPedHeading, handle).Float() - std::atan2(-(to.x - here.x), to.y - here.y) * 57.29578f);
             while (off >= 360.0f) off -= 360.0f;
             if (off > 180.0f) off = 360.0f - off;
@@ -2873,6 +3048,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
                 member.standSince = now;
                 member.lastOrder = 0;
                 member.routeLeg = -1;
+                member.orderedCount = 0;
                 return;
             }
         }
@@ -2887,8 +3063,8 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
             const float away = Between(here, Where(thread, BridgeSlotHandle(other.slot)));
             if (away < nearest) nearest = away, who = other.name;
         }
-        if (who && member.routeCount && member.routeLeg >= 0 && member.routeLeg < member.routeCount) {
-            const Spot to = WalkMapSpot(member.route[member.routeLeg]);
+        if (who && walkingTo >= 0) {
+            const Spot to = WalkMapSpot(member.route[walkingTo]);
             const float dx = to.x - here.x, dy = to.y - here.y, length = std::sqrt(dx * dx + dy * dy);
             if (length > 0.1f) {
                 Log("squad: ... %s is in its way (%.1f m): it steps aside", who, nearest);
@@ -2898,6 +3074,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
                 member.holdUntil = now + kStepAsideMs;
                 member.lastOrder = 0;
                 member.routeLeg = -1;
+                member.orderedCount = 0;
                 return;
             }
         }
@@ -3450,6 +3627,10 @@ void SquadWork(void* thread, unsigned long now) {
                 g.moves, g.movedMetres, g.movesNowhere, g.movesThatHurt, g.movesFired, g.movesNoRoom, g.movePlain ? "; plain walks were used" : "");
         }
         if (g.coversTried) Log("squad: cover in that match: %d bot(s) sent, %d got into cover", g.coversTried, g.coversTaken);
+        if (g.routeOrders) {
+            Log("squad: in that match bots got %d point route order(s); of those looked at again %d moved the bot and %d left it standing%s", g.routeOrders,
+                g.routeMoved, g.routeStood, g.routeTaskOff ? " (straight orders were used after that)" : "");
+        }
         if (g.hides || g.nowhere) Log("squad: in that match bots waited out of sight %d time(s); %d time(s) a bot that got nowhere started again elsewhere", g.hides, g.nowhere);
         BridgeMatchOver();
         WalkMapSave();

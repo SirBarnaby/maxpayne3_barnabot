@@ -437,7 +437,10 @@ void WalkMapWalked(int walker, const Spot& here, unsigned long now) {
     for (int i = 0; i < w.trailCount && !bends; ++i) bends = OffSegment(w.trail[i], g_points[w.point].at, end) > kBend;
     if (bends) {
         const int corner = PointAt(w.trail[w.trailCount - 1]);
-        if (corner == kNone) return;
+        if (corner == kNone) {  // (the map is full: the trail ends here, and no link is made across what was not kept)
+            w.point = kNone, w.trailCount = 0;
+            return;
+        }
         StepTo(w, corner);
         if (at == corner) return;
     }
@@ -452,7 +455,10 @@ void WalkMapWalked(int walker, const Spot& here, unsigned long now) {
             return;
         }
         at = PointAt(here);
-        if (at == kNone) return;
+        if (at == kNone) {
+            w.point = kNone, w.trailCount = 0;
+            return;
+        }
     }
     StepTo(w, at);
 }
