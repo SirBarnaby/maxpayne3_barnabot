@@ -589,6 +589,27 @@ void KEX_ROW_CALL RowUsedKept(uint8_t* self
     if (on & 0xFF) g_rowUsed(self, on);
 }
 
+// Whether an address lies in the game's code (the executable's .text section).
+bool InGameText(uint32_t address) {
+    auto base = (const uint8_t*)GetModuleHandleW(nullptr);
+    auto nt = (const IMAGE_NT_HEADERS*)(base + ((const IMAGE_DOS_HEADER*)base)->e_lfanew);
+    const IMAGE_SECTION_HEADER* section = IMAGE_FIRST_SECTION(nt);
+    for (int i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++section) {
+        if (memcmp(section->Name, ".text", 6) != 0) continue;
+        const uintptr_t begin = (uintptr_t)base + section->VirtualAddress;
+        return address >= begin && address < begin + section->Misc.VirtualSize;
+    }
+    return false;
+}
+
+// How many entries a method table has: the words from its start that point into the game's code (the word after
+// its last entry is the next table's type record, which lies in the data). At most `most`.
+int TableLength(const uint32_t* table, int most) {
+    int length = 0;
+    while (length < most && InGameText(table[length])) ++length;
+    return length;
+}
+
 // Gives a row item our table (`hold`) or the game's back. False when the item is not what the copy was made from.
 bool HoldRow(uint8_t* item, uint32_t name, bool hold) {
     uint32_t table = 0;
@@ -612,6 +633,15 @@ bool HoldRow(uint8_t* item, uint32_t name, bool hold) {
             Log("menu: the lobby's list items are not of the researched kind; bots stay out of the player list");
             return false;
         }
+        // The copy must be at least as long as the table: a call past its end ran into the heap (2026-11-30).
+        const int length = TableLength(game, kItemEntries);
+        if (length >= kItemEntries || length <= kRowShownEntry) {
+            g_rowsRefused = true;
+            Log("menu: the list item's method table measures %d entries, which the copy of %d cannot be trusted with; bots stay out of the player list",
+                length, kItemEntries);
+            return false;
+        }
+        Log("menu: the list item's method table has %d entries; the copy takes %d", length, kItemEntries);
         auto copy = (uint32_t*)HeapAlloc(GetProcessHeap(), 0, (kItemEntries + 1) * 4);
         if (!copy) return false;
         memcpy(copy, game - 1, (kItemEntries + 1) * 4);
