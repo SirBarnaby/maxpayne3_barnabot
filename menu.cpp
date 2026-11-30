@@ -544,12 +544,115 @@ void WriteAsItStands(uint8_t* text, const char* line) {
     PieceSetText(text, line);
 }
 
+// How the list hides a row. At each of its updates (the list's own method 117, which calls the game's 0xA05860) every
+// row without a player gets the row item's method 77 (the "shown" bit, 0x02 at +0xA6) and method 14 ("in use": off
+// dims its text) with "off"; the layout that follows places only shown rows. Both methods lie outside the protected
+// part of the game's code. A bot's row item gets a copy of the list item's method table in which those two take
+// no "off", so the list's update leaves it on and its layout places it like a player's row. (The scoreboard's bot
+// rows hang on a copied method table in the same way: board.cpp.) Every other entry of the copy is the game's.
+const int kRowShownEntry = 0x134 / 4, kRowUsedEntry = 0x38 / 4, kItemEntries = 160, kMostHeld = 16;
+const uint32_t kRowShownAt = 0x65BC70, kRowUsedAt = 0x636F60;  // in the executable (static 0xA5BC70, 0xA36F60)
+const char kRowShownBytes[] = "8A 44 24 04 02 C0 32 81 A6 00 00 00 24 02 30 81";
+const char kRowUsedBytes[] = "56 8B F1 8B 8E E0 00 00 00 85 C9 74 6D 8B 01 8B";
+#if defined(_WIN32) && !defined(_WIN64)
+using RowFlagFn = void(__thiscall*)(uint8_t* self, int on);
+#define KEX_ROW_CALL __fastcall
+#else
+using RowFlagFn = void (*)(uint8_t*, int);
+#define KEX_ROW_CALL
+#endif
+uint32_t* g_rowTable = nullptr;         // entry 0 of our copy (the word before it is copied too); kept for good
+const uint32_t* g_itemTable = nullptr;  // the game's table that it is a copy of
+RowFlagFn g_rowShown = nullptr, g_rowUsed = nullptr;
+bool g_rowsRefused = false;
+struct Held {
+    uint8_t* item = nullptr;
+    uint32_t name = 0;
+} g_held[kMostHeld];
+
+// (The game hands the flag over in a whole word of which only the lowest byte counts.)
+void KEX_ROW_CALL RowShownKept(uint8_t* self
+#if defined(_WIN32) && !defined(_WIN64)
+                               , void* /*edx*/
+#endif
+                               , int on) {
+    if (on & 0xFF) g_rowShown(self, on);
+}
+void KEX_ROW_CALL RowUsedKept(uint8_t* self
+#if defined(_WIN32) && !defined(_WIN64)
+                              , void* /*edx*/
+#endif
+                              , int on) {
+    if (on & 0xFF) g_rowUsed(self, on);
+}
+
+// Gives a row item our table (`hold`) or the game's back. False when the item is not what the copy was made from.
+bool HoldRow(uint8_t* item, uint32_t name, bool hold) {
+    uint32_t table = 0;
+    if (!item || !IsWritableMemory(item, 0xA8) || !ReadMemory(item, &table)) return false;
+    if (!hold) {
+        if (g_rowTable && table == (uint32_t)(uintptr_t)g_rowTable) WriteMemory(item, (uint32_t)(uintptr_t)g_itemTable);
+        for (Held& held : g_held) {
+            if (held.item == item) held = Held{};
+        }
+        return true;
+    }
+    if (g_rowsRefused) return false;
+    if (g_rowTable && table == (uint32_t)(uintptr_t)g_rowTable) return true;
+    if (!g_rowTable) {
+        const uint8_t* shown = CheckedCode(kRowShownAt, kRowShownBytes);
+        const uint8_t* used = CheckedCode(kRowUsedAt, kRowUsedBytes);
+        auto game = (const uint32_t*)(uintptr_t)table;
+        if (!shown || !used || !IsGameMemory(game - 1, (kItemEntries + 1) * 4) || game[kRowShownEntry] != (uint32_t)(uintptr_t)shown ||
+            game[kRowUsedEntry] != (uint32_t)(uintptr_t)used) {
+            g_rowsRefused = true;
+            Log("menu: the lobby's list items are not of the researched kind; bots stay out of the player list");
+            return false;
+        }
+        auto copy = (uint32_t*)HeapAlloc(GetProcessHeap(), 0, (kItemEntries + 1) * 4);
+        if (!copy) return false;
+        memcpy(copy, game - 1, (kItemEntries + 1) * 4);
+        g_rowTable = copy + 1;
+        g_rowTable[kRowShownEntry] = (uint32_t)(uintptr_t)&RowShownKept;
+        g_rowTable[kRowUsedEntry] = (uint32_t)(uintptr_t)&RowUsedKept;
+        g_itemTable = game;
+        g_rowShown = (RowFlagFn)shown;
+        g_rowUsed = (RowFlagFn)used;
+    }
+    if (table != (uint32_t)(uintptr_t)g_itemTable) return false;
+    Held* free = nullptr;
+    for (Held& held : g_held) {
+        if (!held.item && !free) free = &held;
+    }
+    if (!free || !WriteMemory(item, (uint32_t)(uintptr_t)g_rowTable)) return false;
+    *free = Held{item, name};
+    g_rowShown(item, 1);
+    g_rowUsed(item, 1);
+    return true;
+}
+
+// Every row item that still has our table gets the game's back before this library goes: the two methods of the
+// copy are this library's. (Called off the script thread, so the game's piece search is not used here; LobbyRows
+// forgets items of a thrown-away screen at every look, a few milliseconds apart, so what is held here is there.)
+void ReleaseRows() {
+    for (Held& held : g_held) {
+        uint32_t table = 0;
+        if (held.item && g_rowTable && IsWritableMemory(held.item, 4) && ReadMemory(held.item, &table) && table == (uint32_t)(uintptr_t)g_rowTable) {
+            WriteMemory(held.item, (uint32_t)(uintptr_t)g_itemTable);
+        }
+        held = Held{};
+    }
+}
+
 void LobbyRows(void* thread, bool hostLobby) {
     const bool on = thread && hostLobby && LabOption("lobbyrows");
     if (!on && !g_listRows) return;
     // The rank badge keeps its number in a text piece of its own and remembers the rank it last showed (board.cpp).
     const int kRankNumber = 0xDC, kRankShown = 0xE4;
     int shown = 0;
+    for (Held& held : g_held) {  // (items of a screen the game has thrown away)
+        if (held.item && FindPiece(held.name) != held.item) held = Held{};
+    }
     for (int row = 1; row <= 15; ++row) {
         const char* name = nullptr;
         const char* crew = "";
@@ -559,8 +662,8 @@ void LobbyRows(void* thread, bool hostLobby) {
         const uint32_t itemName = RowPiece("Name", row);
         uint8_t* item = FindPiece(itemName);
         if (!item) continue;
-        if (!bot) {  // (a row shown here earlier: as the game had it)
-            if (thread) ShowPiece(thread, itemName, false);
+        if (!bot) {  // (a row shown here earlier: as the game had it; its list hides it at its next update)
+            HoldRow(item, itemName, false);
             continue;
         }
         if (row <= g_listRows) {
@@ -584,6 +687,7 @@ void LobbyRows(void* thread, bool hostLobby) {
                 WriteMemory(rank + kRankShown, int32_t{0});
             }
         }
+        if (!LabOption("rowsbyset") && !HoldRow(item, itemName, true)) continue;
         ShowPiece(thread, itemName, true);
         ShowPiece(thread, nameName, true);
         ShowPiece(thread, rankName, true);
@@ -669,6 +773,8 @@ void MenuHandlers(bool on) {
     std::lock_guard<std::mutex> lock(g_lock);
     MarkOptions(0, false);
     OpenList(0, false);
+    ReleaseRows();
+    g_listRows = 0;
     g_line = nullptr;
     g_on = false;
     Log("menu: off (the game's own WAIT handler is back)");
