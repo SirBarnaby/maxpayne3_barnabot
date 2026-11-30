@@ -4325,6 +4325,14 @@ void SquadWork(void* thread, unsigned long now) {
         const int health = Call(thread, kGetPedHealth, player).Int();
         if (health > 0 && health < 150) Call(thread, kSetPedHealthLab, player, 200, 0);
     }
+    // Lab aid "botslive": the same for the bots (to see a partner free a captured human in Dead Men Walking).
+    const bool botsLive = LabOption("botslive") || LabFileThere(L"MP3Kex.botslive");  // (or the lab file, during a match)
+    for (int i = 0; botsLive && i < g.count; ++i) {
+        const uint32_t kSetPedHealthLab = 0x0A325D05;
+        const uint32_t body = BridgeSlotHandle(g.members[i].slot);
+        const int health = body && Call(thread, kDoesPedExist, body).Bool() ? Call(thread, kGetPedHealth, body).Int() : 0;
+        if (health > 0 && health < 150) Call(thread, kSetPedHealthLab, body, 200, 0);
+    }
     if (!player || !Living(thread, player)) g.playerSince = 0;
     else if (!g.playerSince) g.playerSince = now ? now : 1, g.appeared[0] = Where(thread, player), g.appearedKnown[0] = true;
     // Bots only join once the mode script has set the human on its first place in the map. Before that the script
