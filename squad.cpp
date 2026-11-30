@@ -218,6 +218,7 @@ const int kMaxBots = 15;
 // The player's fighter exists from the first seconds of the opening camera. Bots come in during it, one at a time:
 // the mode script's join code takes a moment for each.
 const unsigned long kFirstJoinAfterMs = 2000, kJoinEveryMs = 1500, kJoinAnywayMs = 20000;
+const unsigned long kTableWaitMs = 8000;  // bots wait this long after the human's placing for the player table to be found
 const float kPlacedFar = 3.0f;  // the human counts as set on its first place when it is this far from where it stood at first
 // A new body needs a moment in the world before it can hold a weapon.
 const unsigned long kArmAfterMs = 2000;
@@ -587,6 +588,7 @@ enum class Doing { Nothing, Exploring, ClosingIn, Walking, Trail, Straight, Shoo
 
 #include "toolkit_state.inc"
 #include "brain_state.inc"
+#include "modes_state.inc"
 
 struct Member {
     uint32_t slot = 0;
@@ -724,6 +726,7 @@ struct Member {
     uint32_t backOffFrom = 0;       // ... the slot it is backing off from
     Kit tk;                         // what it has of the player's toolkit (toolkit.inc)
     Brain br;                       // its judgement, role and play (brain.inc)
+    Modes md;                       // its hero look and last stand (modes.inc)
 };
 
 struct Squad {
@@ -797,6 +800,7 @@ struct Squad {
     bool specialsLooked = false;
     KitMatch tk;               // the toolkit's side of the match (toolkit.inc)
     BrainMatch br;             // the team brain's side of the match (brain.inc)
+    ModesMatch md;             // the modes' side of the match (modes.inc)
 };
 
 Squad g;
@@ -831,6 +835,12 @@ bool MatchMeOn();
 void BrainNewBody(Member& member);
 void BrainSay(Member& member, const char* text, bool urgent, unsigned long now);
 void FallBackPartner(Member& member, const Spot& to, uint32_t threat, unsigned long now);
+float ModesStakes(const Member& member);
+bool ModesPushSooner(int team);
+bool DeliveryDropOff(Spot* where, float* within);
+bool DeliveryCarrier(const Member& member, int team);
+void DeliveryHandedIn();
+int TurfFor(void* thread, const Member& member, int ordinal, int team, const Spot& here, Spot* where, float* within);
 
 Spot Where(void* thread, uint32_t handle) {
     CommandResult at = Call(thread, kGetPedCoords, handle);
@@ -2346,16 +2356,32 @@ bool PlayGoal(void* thread, Member& member, uint32_t handle, const Spot& here, b
     float within = 0;
     const int mission = GlobalInt(kMissionGlobal + kMissionKind / 4);
     const bool grab = mission >= kMissionGrab && mission <= kMissionGrabLast;
-    const bool carries = grab && Call(thread, kGetWeaponFromHolster, handle, kBagHolster).Int() != 0;
+    // (Delivery: each team carries its own bag to the one drop-off of the moment; an opponent's bag picked up is the
+    // mode's interception. A bag the mode script does not have the bot carry is taken off it after a while.)
+    const bool delivery = mission == kMissionDelivery, bags = grab || delivery;
+    const bool holds = bags && Call(thread, kGetWeaponFromHolster, handle, kBagHolster).Int() != 0;
+    const bool carries = holds && (!delivery || DeliveryCarrier(member, mine.team));
+    if (holds && !carries) {
+        if (!member.md.strayBagSince) member.md.strayBagSince = now;
+        if (now - member.md.strayBagSince >= 4000) {
+            Call(thread, kRemoveWeaponFromPed, handle, kBagWeapon);
+            Log("squad: %s held a bag the mode script does not have it carry; it is taken off it", member.name);
+            member.md.strayBagSince = 0;
+        }
+    } else {
+        member.md.strayBagSince = 0;
+    }
     const bool fightFirst = opponent && (carries ? member.lastClear && member.lastDistance <= kCarrierFightWithin : member.lastClear || member.lastDistance <= kGoalFightWithin);
     if (fightFirst && mission != kMissionBomb) return false;
     if (carries) {
-        if (!DropOff(mine.team, &spot, &within)) return false;
-        if (!GoForGoal(thread, member, handle, here, kGoalDropOff, "its team's drop-off with a bag", spot, within, now)) return true;
-        const uint32_t args[2] = {handle, (uint32_t)(kDropOffItemBase + mine.team)};
+        if (delivery ? !DeliveryDropOff(&spot, &within) : !DropOff(mine.team, &spot, &within)) return false;
+        if (!GoForGoal(thread, member, handle, here, kGoalDropOff, delivery ? "the drop-off with its team's bag" : "its team's drop-off with a bag", spot, within, now)) return true;
+        // (The delivery drop-off is the mode's item 0, a grab drop-off its team's.)
+        const uint32_t args[2] = {handle, (uint32_t)(kDropOffItemBase + (delivery ? 0 : mine.team))};
         const uint32_t handedIn = (uint32_t)Call(thread, kOnInteractionSucceeded).Int();
         const bool told = handedIn && BridgeRaise(handedIn, args, 2);
         if (told) Call(thread, kRemoveWeaponFromPed, handle, kBagWeapon);
+        if (told && delivery) DeliveryHandedIn();
         Log("squad: %s hands a bag in at its team's drop-off: %s", member.name, told ? "done" : "the mode script could not be told");
         if (!told) member.noGoalUntil = now + kGoalLeaveMs;
         member.doing = Doing::Nothing;
@@ -2364,28 +2390,30 @@ bool PlayGoal(void* thread, Member& member, uint32_t handle, const Spot& here, b
     const int ordinal = OrdinalInTeam(member, mine.team);
     if (mission == kMissionBomb) return PlayBombs(thread, member, handle, here, mine.team, ordinal, fightFirst, opponent && member.lastClear, now);
     if (mission == kMissionTarget) return GuardTarget(thread, member, handle, here, mine.team, ordinal, now);
-    GroundBag bags[kMaxBags];
-    const int bagCount = grab && ordinal % 3 != 2 ? GroundBags(bags, kMaxBags) : 0;
+    GroundBag ground[kMaxBags];
+    const int bagCount = bags && ordinal % 3 != 2 ? GroundBags(ground, kMaxBags) : 0;
     int nearest = -1;
     // (The bag it is already after is kept: the nearest one changes as the bot walks, and each change began a new way.)
     const bool afterBag = member.doing == Doing::Goal && member.modeGoal == kGoalBag;
     for (int i = 0; i < bagCount; ++i) {
-        if (afterBag && Between(SpotOf(bags[i].at), member.routeGoal) <= kSameBag) {
+        if (afterBag && Between(SpotOf(ground[i].at), member.routeGoal) <= kSameBag) {
             nearest = i;
             break;
         }
-        if (nearest < 0 || Between(SpotOf(bags[i].at), here) < Between(SpotOf(bags[nearest].at), here)) nearest = i;
+        if (nearest < 0 || Between(SpotOf(ground[i].at), here) < Between(SpotOf(ground[nearest].at), here)) nearest = i;
     }
     if (nearest >= 0) {
-        if (!GoForGoal(thread, member, handle, here, kGoalBag, "a bag on the ground", SpotOf(bags[nearest].at), kBagReach, now)) return true;
-        const bool taken = TakeBag(bags[nearest].object, BridgeBody(member.slot));
+        if (!GoForGoal(thread, member, handle, here, kGoalBag, "a bag on the ground", SpotOf(ground[nearest].at), kBagReach, now)) return true;
+        const bool taken = TakeBag(ground[nearest].object, BridgeBody(member.slot));
         Log("squad: %s picks a bag up: %s", member.name, taken ? "done" : "the game does not let it");
         if (!taken) member.noGoalUntil = now + kGoalLeaveMs;
         member.doing = Doing::Nothing;
         return taken;
     }
     char what[24];
-    const int territory = TerritoryFor(thread, ordinal, mine.team, here, &spot, &within);
+    const bool turf = mission == kMissionTurf || mission == kMissionTotalTurf;
+    int territory = turf ? TurfFor(thread, member, ordinal, mine.team, here, &spot, &within) : -1;
+    if (territory < 0) territory = TerritoryFor(thread, ordinal, mine.team, here, &spot, &within);
     if (territory < 0) return false;
     snprintf(what, sizeof what, "territory %d", territory);
     if (BrainRally(thread, member, handle, here, spot, now)) return true;  // (the best gather short of it first: brain.inc)
@@ -3185,6 +3213,7 @@ bool Hides(void* thread, Member& member, uint32_t handle, const Spot& here, uint
 
 #include "toolkit.inc"
 #include "brain.inc"
+#include "modes.inc"
 
 void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     if (member.vaultAt && now >= member.vaultAt) {
@@ -3350,6 +3379,11 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         }
     }
 
+    // Dead Men Walking: the human's partner against the mode script's own enemies (modes.inc).
+    if (g.md.coop && !g.learn) {
+        CoopPartner(thread, member, handle, here, now);
+        return;
+    }
     if (g.parade) {
         member.target = kSlots;
         member.doing = Doing::Exploring;
@@ -3373,7 +3407,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     }
     if (target == kSlots) {
         ToolkitStand(thread, member, handle);
-        if (!g.learn && (Loot(thread, member, handle, here, now) || BrainIdle(thread, member, handle, here, now) || Follow(thread, member, handle, here, now) ||
+        if (!g.learn && (Loot(thread, member, handle, here, now) || ModesIdle(thread, member, handle, here, now) || BrainIdle(thread, member, handle, here, now) || Follow(thread, member, handle, here, now) ||
                          Hold(thread, member, handle, here, now))) {
             return;
         }
@@ -3620,6 +3654,7 @@ void WorkOn(void* thread, Member& member, unsigned long now) {
             break;
         }
         case Step::Fighting:
+            BridgeSwapStep(thread, member.slot);  // (a hero's body change under way: modes.inc)
             if (!living) {
                 Log("squad: %s is down after %lu s (life %d)", member.name, (now - member.bodySince) / 1000, member.lives);
                 ToolkitDown(member);
@@ -3655,7 +3690,7 @@ void Report(void* thread, uint32_t player) {
     BridgeLogRows();
     BridgeWatchIdle(thread);
     g.askFloor = !LabFileThere(L"MP3Kex.nocoll");
-    if (!g.deathmatch) {
+    if (!g.deathmatch && !g.md.coop) {
         // Gang Wars: the round and what it asks for (the story, and with it the kinds of rounds, differs per match).
         static const char* const kKinds[] = {"hidden target", "bomb", "kidnap", "siege (checkpoints)", "transit (checkpoint)", "team deathmatch",
                                              "finale team deathmatch", "last man standing", "finale last man standing", "total turf", "turf",
@@ -3910,7 +3945,7 @@ void Summary() {
     }
     if (g.coversTried) Log("squad: cover in that match: %d bot(s) sent, %d got into cover", g.coversTried, g.coversTaken);
     if (g.count) ToolkitSummary();
-    if (g.count) BrainSummary();
+    if (g.count) BrainSummary(), ModesSummary();
     if (g.routeOrders) {
         Log("squad: in that match bots got %d point route order(s); of those looked at again %d moved the bot and %d left it standing%s", g.routeOrders,
             g.routeMoved, g.routeStood, g.routeTaskOff ? " (straight orders were used after that)" : "");
@@ -3946,6 +3981,7 @@ void SquadWork(void* thread, unsigned long now) {
     // (The player is being taken out of the match, or the pause menu asks whether to quit: the bots' bodies are
     // gone. A match that was left ends above once the next one starts.)
     BridgeWatchSession(thread);
+    BridgeLobbyStep(thread);
     g.lastWork = now;
     if (BridgeLeaving()) return;
     LabFollow(thread, now);
@@ -4024,7 +4060,11 @@ void SquadWork(void* thread, unsigned long now) {
         }
     }
 
-    if (g.count < g.wanted && g.playerSince && g.playerPlaced && now - g.placedAt >= kFirstJoinAfterMs && now - g.lastJoin >= kJoinEveryMs) {
+    // (Which mode script this is shows once its player table is found: the script asks for the players' names when it
+    // starts. A co-op match takes one partner; modes.inc.)
+    ModesCoopCheck(now);
+    const bool tableKnown = BridgeTableKnown() || now - g.placedAt >= kTableWaitMs;
+    if (g.count < g.wanted && g.playerSince && g.playerPlaced && tableKnown && now - g.placedAt >= kFirstJoinAfterMs && now - g.lastJoin >= kJoinEveryMs) {
         BringOneIn(thread, player, now);
     }
     if (g.payneKiller) {
@@ -4044,7 +4084,8 @@ void SquadWork(void* thread, unsigned long now) {
     }
     for (int i = 0; i < g.count; ++i) WorkOn(thread, g.members[i], now);
     ToolkitMatchTick(thread, player, now);
-    BrainTick(thread, now);
+    if (!g.md.coop) BrainTick(thread, now);  // (no teams of bots and opponents in co-op)
+    ModesTick(thread, now);
     LooksWork(thread, now);
     if (now - g.lastTally >= kTallyEveryMs) {
         g.lastTally = now;

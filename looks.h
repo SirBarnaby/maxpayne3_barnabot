@@ -20,6 +20,12 @@ bool LookAsk(void* thread, uint32_t botSlot, uint32_t slotHash, int sex);
 // `botSlot`. Gives the model of its body, 0 when the game has no look to give.
 uint32_t LookForBot(void* thread, uint32_t botSlot, int number);
 
+// A hero's look for the bot in player slot `botSlot` (Payne Killer's Max and Passos, Run and Stun's first stunner):
+// the avatar of the slot with this hash is asked for (once) and stands as the bot's look from now on, so the next
+// body of its model gets the outfit (LooksOnNewBody). Gives the model, 0 when the game has no such avatar; `ready`:
+// the game has it loaded, a body of it can be made now. LookForBot gives the bot its own look back.
+uint32_t LookHero(void* thread, uint32_t botSlot, uint32_t slotHash, bool* ready);
+
 // Lab: from its next life on, the bot's body is the one of the look asked for.
 void LookGo(uint32_t botSlot);
 

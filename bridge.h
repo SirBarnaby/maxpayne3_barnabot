@@ -27,6 +27,19 @@ uint32_t BridgeJoin(void* thread, uint32_t slot, uint32_t model, float x, float 
 // seconds, the bot gets the body it had.
 void BridgeSetBody(uint32_t slot, uint32_t model);
 
+// Changes the living body of the bot in `slot` for one of another model at this place, without a death: the old body
+// is taken out of the world (the mode script holds the bot for alive all the while) and the new one is made like a
+// respawned body. False when that cannot start now. BridgeSwapStep carries it on (call it every work round); while
+// BridgeSwapping, the bot has no body or its old one for a moment. Payne Killer's Max and Passos, Run and Stun's
+// first stunner: the look the mode script gives a player at this PC only.
+bool BridgeSwapBody(void* thread, uint32_t slot, uint32_t model, float x, float y, float z, float heading);
+bool BridgeSwapping(uint32_t slot);
+void BridgeSwapStep(void* thread, uint32_t slot);
+
+// At a match's natural end the step back to the lobby comes a moment after the bots' bodies are gone (see
+// ToLobbyHandler in bridge.cpp): this takes it, from the script work. Call it every work round.
+void BridgeLobbyStep(void* thread);
+
 // The game's own object of the living or dead body of the bot in `slot`, or null (found the checked way).
 uint8_t* BridgeBody(uint32_t slot);
 
@@ -64,7 +77,7 @@ struct SlotInfo {
     bool active, bot, alive;
     bool bodyOwed;       // a bot the mode script has brought back to life whose new body is still to be made
     uint32_t joinState;  // 0: plays; anything else: the mode script has not let the player into the match yet
-    int team;            // 0 or 1 in a team mode (the mode script puts a joining player on the smaller team), else -1
+    int team;            // 0 or 1 in a team mode (the mode script puts a joining player on the smaller team), else -1 (co-op: 0)
     int kills, deaths;
 };
 bool BridgeSlot(uint32_t slot, SlotInfo* out);
@@ -78,9 +91,19 @@ uint32_t BridgeSlotHandle(uint32_t slot);
 void BridgeWhileScriptWaits(void* thread, unsigned long quietMs);
 
 // Where the mode script keeps its global variable with this number, or null (worked out from the player table,
-// which is global 206 in the script the game runs; the older scripts on disk say 126).
-const int kPlayerTableGlobal = 206;
+// which is global 206 in the versus script the game runs (the older scripts on disk say 126), and global 12619 in
+// Dead Men Walking's co-op script).
+const int kPlayerTableGlobal = 206, kCoopTableGlobal = 12619;
 const uint8_t* BridgeGlobal(int number);
+
+// True once the mode script's player table has been found (the script asks for the players' names when it starts).
+bool BridgeTableKnown();
+// True when that table is Dead Men Walking's: a co-op match with the human's partners against the mode script's own
+// enemies. The versus modes' globals mean nothing there.
+bool BridgeCoop();
+// Co-op only, for each bot every tick: lets a bot that joined after the start into play, and answers its spawn
+// stream requests (see bridge.cpp).
+void BridgeCoopStep(void* thread, uint32_t slot, unsigned long now);
 
 // Lab aid: one log line per slot that is in use.
 void BridgeLogRows();

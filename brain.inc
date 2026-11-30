@@ -464,7 +464,8 @@ Judged Judge(void* thread, Member& member, uint32_t handle, const Spot& here, ui
     }
     const float role = b.role == Role::Point ? 0.1f : b.role == Role::Support && member.friendsNear ? 0.05f : 0.0f;
     const float tilt = (BanterTemper(member.slot, now).hurry - 1.0f) * 0.3f;
-    const float advantage = health + range + numbers + height + cover + unseen + burst + danger + objective + role;
+    const float stakes = ModesStakes(member);  // (a round without respawns: modes.inc)
+    const float advantage = health + range + numbers + height + cover + unseen + burst + danger + objective + role + stakes;
     // Its nerve: a cautious bot sees the fight as it is, a bold one better than it is; a sore one better still.
     const float caution = std::min(1.0f, (float)member.skill->backOffNerve * (float)member.traits->nerve / 10000.0f);
     const float sees = advantage + (1.0f - caution) * 0.3f + tilt;
@@ -514,8 +515,8 @@ Judged Judge(void* thread, Member& member, uint32_t handle, const Spot& here, ui
     ++g.br.judgedCount[(int)judged];
     if (LabOption("judgelog") || g.br.judgedCount[(int)judged] <= 3) {
         Log("squad: %s judges its fight with slot %u (%.0f m): advantage %+.2f (health %+.2f, range %+.2f, numbers %+.2f, height %+.2f, cover %+.2f, "
-            "unseen %+.2f, Burst %+.2f, danger %+.2f, objective %+.2f, role %+.2f), as it sees it %+.2f: %s, as %s",
-            member.name, (unsigned)target, distance, advantage, health, range, numbers, height, cover, unseen, burst, danger, objective, role, sees,
+            "unseen %+.2f, Burst %+.2f, danger %+.2f, objective %+.2f, role %+.2f, no respawns %+.2f), as it sees it %+.2f: %s, as %s",
+            member.name, (unsigned)target, distance, advantage, health, range, numbers, height, cover, unseen, burst, danger, objective, role, stakes, sees,
             JudgedName(judged), why);
     }
     return judged;
@@ -986,7 +987,10 @@ void Commander(void* thread, int team, unsigned long now) {
     }
     // A gathered push: after a longer quiet while the free bots of the best skills gather short of where fights
     // happen and go in together (in Gang Wars on the territory they go for: BrainRally).
-    if (!c.pushUntil && now >= c.noRallyUntil && quiet >= 25000 && idleCount >= 3 && BrainHotPlace(middle, &hot) && Between(middle, hot) > 30.0f && RallyFor(middle, hot, &c.rally)) {
+    // (In a round without respawns a team with more alive pushes sooner, and with fewer: modes.inc.)
+    const bool sooner = ModesPushSooner(team);
+    if (!c.pushUntil && now >= c.noRallyUntil && quiet >= (sooner ? 8000u : 25000u) && idleCount >= (sooner ? 2 : 3) && BrainHotPlace(middle, &hot) &&
+        Between(middle, hot) > 30.0f && RallyFor(middle, hot, &c.rally)) {
         c.pushTo = hot, c.pushSince = now, c.pushUntil = now + 45000, c.rallyUntil = now + 25000, c.pushGo = false;
         for (int i = 0; i < idleCount; ++i) GivePlay(*idle[i], Play::Gather, kSlots, c.pushUntil, now);
         snprintf(text, sizeof text, "Group up %s, then we push.", Compass(idle[0]->at, c.rally, way, sizeof way));

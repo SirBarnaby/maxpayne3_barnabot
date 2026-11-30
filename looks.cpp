@@ -256,6 +256,23 @@ uint32_t LookForBot(void* thread, uint32_t botSlot, int number) {
     return g_looks[botSlot].model;
 }
 
+uint32_t LookHero(void* thread, uint32_t botSlot, uint32_t slotHash, bool* ready) {
+    *ready = false;
+    uint8_t* manager = Manager();
+    const int index = SlotIndex(slotHash);
+    if (!manager || index < 0 || botSlot >= kBotSlots) return 0;
+    Look& look = g_looks[botSlot];
+    if (look.slotHash != slotHash || !look.record) {
+        // The sex chosen in the menus first; a hero that has only the other one is asked for in that.
+        const int chosen = ChosenSex(manager, index);
+        const int sex = Record(manager, index, chosen) ? chosen : Record(manager, index, 1 - chosen) ? 1 - chosen : -2;
+        if (sex < 0 || !LookAsk(thread, botSlot, slotHash, sex)) return 0;
+        look.watched = false;
+    }
+    *ready = look.record && Preloaded(manager, look.record);
+    return look.model;
+}
+
 void LookGo(uint32_t botSlot) {
     if (botSlot >= kBotSlots || !g_looks[botSlot].model) {
         Log("looks: no look was asked for bot slot %u", (unsigned)botSlot);

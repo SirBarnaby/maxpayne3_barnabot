@@ -779,6 +779,7 @@ void KEX_NATIVE_CALL WaitThenWork(NativeCall* call) {
     UnlockWork(call->thread, now);
     BridgeWhileScriptWaits(call->thread, ScriptTickQuietMs());
     BridgeWatchSession(call->thread);
+    BridgeLobbyStep(call->thread);
     if (now - g_lastWork < g_workEveryMs) return;
     g_lastWork = now;
     Work(call->thread, now);
