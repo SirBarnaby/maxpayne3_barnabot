@@ -1527,7 +1527,7 @@ uint32_t ChooseTarget(void* thread, Member& member, uint32_t handle, const Spot&
         // just hit or is already after them. One that shoots near by is heard.
         if (clear && member.skill->sees < 180.0f && distance > kNoticeWithin && slot != member.target && now - member.hurtAt > kHitAlertsMs && !LabOption("allround")) {
             float off = std::fabs(facing - std::atan2(-(theirs.x - here.x), theirs.y - here.y) * 57.29578f);
-            while (off >= 360.0f) off -= 360.0f;
+            off = std::isfinite(off) ? std::fmod(off, 360.0f) : 0.0f;  // (no loop: a huge value would never come down)
             if (off > 180.0f) off = 360.0f - off;
             if (off > member.skill->sees) clear = false;
         }
@@ -1552,7 +1552,11 @@ uint32_t ChooseTarget(void* thread, Member& member, uint32_t handle, const Spot&
         return temper.nemesis;
     }
     if (calledThere && (avenging || calledClear || seen == kSlots) && !(seen != kSlots && seen != called && seenAt <= kTargetYieldsWithin)) {
-        if (member.target != called) {
+        // (Its mode's goal can take it off that player again at once: the line is written once in a while only.)
+        static uint32_t loggedCall[kSlots] = {};
+        static unsigned long loggedCallAt[kSlots] = {};
+        if (member.target != called && (loggedCall[member.slot] != called + 1 || now - loggedCallAt[member.slot] >= 15000)) {
+            loggedCall[member.slot] = called + 1, loggedCallAt[member.slot] = now;
             Log("squad: %s goes for the player in slot %u (%.0f m away): %s", member.name, (unsigned)called, calledAt,
                 avenging ? "it has a score to settle" : duel ? "that one leads the score" : "a team mate is fighting them");
         }
@@ -3353,7 +3357,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         if (walkingTo >= 0 && Call(thread, kGetPedSpeed, handle).Float() < kNotMovingSpeed) {
             const Spot to = WalkMapSpot(member.route[walkingTo]);
             float off = std::fabs(Call(thread, kGetPedHeading, handle).Float() - std::atan2(-(to.x - here.x), to.y - here.y) * 57.29578f);
-            while (off >= 360.0f) off -= 360.0f;
+            off = std::isfinite(off) ? std::fmod(off, 360.0f) : 0.0f;  // (no loop: a huge value would never come down)
             if (off > 180.0f) off = 360.0f - off;
             if (off > kNotTurned && BetweenFlat(here, to) > kAtPoint) {
                 Log("squad: ... it has not even turned that way: it does not answer orders and is cut out of what it is doing");

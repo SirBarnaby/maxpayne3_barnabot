@@ -51,7 +51,7 @@ float HeadingTo(const Spot& from, const Spot& to) {
 
 float AngleOff(float a, float b) {
     float off = std::fabs(a - b);
-    while (off >= 360.0f) off -= 360.0f;
+    off = std::isfinite(off) ? std::fmod(off, 360.0f) : 0.0f;  // (no loop: a huge value would never come down)
     return off > 180.0f ? 360.0f - off : off;
 }
 

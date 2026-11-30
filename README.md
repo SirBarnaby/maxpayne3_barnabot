@@ -26,7 +26,7 @@ Offline bots for Max Payne 3 multiplayer. Host a LAN match alone and the empty s
 - *(new)* **The player's toolkit.**
   - Loadouts like a player's of the bot's level: weapon ranks, attachments, a second gun, body armour, items and weight.
   - Bursts (Bullet Time, Big Dog and the others) with adrenaline from kills.
-  - Rolls, a grab finisher and firing from a crouch.
+  - Rolls and firing from a crouch. (The grab finisher stays in the lab only: the game's own grab task can freeze the game.)
   - Grenade kinds, thrown by hand.
   - Voice taunts.
   - Your bullet time slows the bots down.

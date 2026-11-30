@@ -802,15 +802,20 @@ bool ToolkitRoll(void* thread, Member& member, uint32_t handle, const Spot& here
 
 // The grab finisher: from right next to an opponent who has their back to it, or who is nearly down, a bot of the
 // second skill up (a brawler always) takes them in the game's grab instead of a plain strike.
+// Only with the lab word "grapple": the game's grab task started by its command leaves the heading it turns the bot
+// to unset (the task held 0xCDCD0001 there), and the game's own turn toward it then never ends. The whole game froze
+// that way 4 minutes into the first Gang Wars test (2026-11-30, r215; a grab on a bot that had just come back 1 m
+// away). Nothing outside the task can stop that turn, so bots strike plainly.
 const float kGrappleWithin = 1.6f, kGrappleWeak = 0.35f;
 const unsigned long kGrappleTakesMs = 2000, kGrappleLookMs = 2500;
 const int kGrappleHurts = 20, kGrapplesToJudge = 3;
 bool ToolkitGrapple(void* thread, Member& member, uint32_t handle, uint32_t target, uint32_t targetHandle, int targetHealth, unsigned long now) {
     Kit& kit = member.tk;
-    if (g.tk.grappleOff || LabOption("nograpple") || member.special || g.runAndStun || member.lastDistance > kGrappleWithin) return false;
+    if (!LabOption("grapple") || g.tk.grappleOff || LabOption("nograpple") || member.special || g.runAndStun || member.lastDistance > kGrappleWithin) return false;
     if (member.skill - kSkills < 1 && TasteOf(member) != Persona::Brawler) return false;
     if (Well(targetHealth) > kGrappleWeak && Call(thread, kIsPedFacingPed, targetHandle, handle, 90.0f).Bool()) return false;
     ToolkitStand(thread, member, handle);
+    Log("squad: %s takes the player in slot %u in the game's grab (lab word grapple)", member.name, (unsigned)target);
     Call(thread, kTaskMeleeGrapple, handle, targetHandle, 1);
     kit.grappleAt = now;
     kit.grappleCheckAt = now + kGrappleLookMs;
