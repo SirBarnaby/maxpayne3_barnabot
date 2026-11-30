@@ -93,6 +93,12 @@ void ModesHero(void* thread, Member& member, unsigned long now) {
         const uint32_t handle = BridgeSlotHandle(member.slot);
         const Spot at = Where(thread, handle);
         const uint32_t before = (uint32_t)Call(thread, kGetPedModel, handle).Int();
+        if (before == model) {
+            // (It wears the hero's body already: a body change that ended while the hero was asked for again.)
+            m.heroSwapped = true;
+            Log("squad: %s has %s's body already", member.name, HeroName(member, want));
+            return;
+        }
         if (BridgeSwapBody(thread, member.slot, model, at.x, at.y, at.z, Call(thread, kGetPedHeadingNow, handle).Float())) {
             m.heroSwapped = true;
             m.ownModel = before;

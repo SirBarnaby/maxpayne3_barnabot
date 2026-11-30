@@ -548,6 +548,9 @@ void RecordsSave() {
 int g_roster[kMaxBots] = {};
 int g_rosterFor = -1;
 uint32_t g_rosterSeed = 0;
+// The host lobby has shown who comes to the next match while the last one was not closed yet (the squad closes a
+// match only once the next one's mode script runs): those are the ones who come, so the roster stays.
+bool g_rosterShown = false;
 void DrawRoster(int wanted, uint32_t seed) {
     const bool regulars = SettingsNow().regulars && !LabOption("samebots");
     const int key = regulars ? wanted : 0;
@@ -3768,7 +3771,18 @@ void WorkOn(void* thread, Member& member, unsigned long now) {
             break;
         }
         case Step::Fighting:
-            BridgeSwapStep(thread, member.slot);  // (a hero's body change under way: modes.inc)
+            if (BridgeSwapping(member.slot)) {
+                // A hero's body change under way (modes.inc): the old body goes without a death, and the new one
+                // carries on the same life.
+                BridgeSwapStep(thread, member.slot);
+                if (BridgeSwapping(member.slot)) break;
+                const uint32_t fresh = BridgeSlotHandle(member.slot);
+                if (Living(thread, fresh)) {
+                    Log("squad: %s carries on in its new body (life %d)", member.name, member.lives);
+                    NewBody(thread, member, fresh, now);
+                    break;
+                }
+            }
             if (!living) {
                 Log("squad: %s is down after %lu s (life %d)", member.name, (now - member.bodySince) / 1000, member.lives);
                 ToolkitDown(member);
@@ -4063,6 +4077,7 @@ void Tally(void* thread, unsigned long now) {
 bool SquadRoster(int index, const char** name, int* level, const char** crew) {
     const int wanted = SquadWanted();
     if (index < 0 || index >= wanted || index >= kMaxBots) return false;
+    if (g.match && !g_rosterShown) g_rosterFor = -1, g_rosterShown = true;  // (the last match is over for the lobby)
     DrawRoster(wanted, g_rosterSeed += 7919u);
     const Character& who = kCharacters[g_roster[index]];
     *name = who.name;
@@ -4220,7 +4235,8 @@ void SquadWork(void* thread, unsigned long now) {
         RecordsSave();
         ProfileSave();
         MatchMeEnd();
-        g_rosterFor = -1;  // (others come to the next match)
+        if (!g_rosterShown) g_rosterFor = -1;  // (others come to the next match, unless the lobby showed them already)
+        g_rosterShown = false;
         g = Squad{};
         LooksForget();
     }
