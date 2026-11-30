@@ -24,6 +24,7 @@
 #include "logichost.h"
 #include "log.h"
 #include "netwatch.h"
+#include "playlist.h"
 #include "quiet.h"
 #include "rotate.h"
 #include "scripttick.h"
@@ -33,7 +34,7 @@
 
 namespace {
 
-const char kVersion[] = "0.5.17-stage5 (logic library, bots in player slots, host lobby with match settings in LAN, unlock code guard, lab controls)";
+const char kVersion[] = "0.6.0 (logic library, bots in player slots, host lobby with match settings in LAN, Dead Men Walking in the LAN list, unlock code guard, lab controls)";
 HMODULE g_self = nullptr;
 LONG g_started = 0;
 
@@ -64,6 +65,7 @@ DWORD WINAPI Watch(LPVOID) {
     kex::LogRockstarProcesses();
     kex::SessionInit(knownBuild);
     kex::LobbyInit(knownBuild);
+    kex::PlaylistInit(knownBuild);
     if (kex::LabOption("nobody")) kex::Log("lab: no bot body in this run");
     else kex::ScriptTickInit(knownBuild, kex::LogicWork);
 
@@ -96,6 +98,7 @@ DWORD WINAPI Watch(LPVOID) {
             kex::LobbyTick();
             kex::RotateTick();
             kex::SoloTick();
+            kex::PlaylistTick();
             int work = kex::ScriptTickUpdate();
             if (work) bridgeWanted = work > 0;
             kex::LogicHostTick(bridgeWanted);
