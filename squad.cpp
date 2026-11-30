@@ -6,6 +6,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
 
 #include "banter.h"
 #include "bridge.h"
@@ -4079,6 +4080,7 @@ bool SquadRoster(int index, const char** name, int* level, const char** crew) {
     if (index < 0 || index >= wanted || index >= kMaxBots) return false;
     // (The host lobby's list stays during a match: only once the lobby is back after it is the last match over.)
     if (g.match && !g_rosterShown && LobbyVisits() != g.lobbyVisits) g_rosterFor = -1, g_rosterShown = true;
+    if (!g_rosterSeed) g_rosterSeed = (uint32_t)time(nullptr);  // (else every game opened with the same drawn bots)
     DrawRoster(wanted, g_rosterSeed += 7919u);
     const Character& who = kCharacters[g_roster[index]];
     *name = who.name;
