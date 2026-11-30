@@ -79,12 +79,14 @@ uint32_t PointerAt(const uint8_t* at) {
     return at && ReadMemory(at, &value) ? value : 0;
 }
 
-// The piece's method at `entry`, or null when the piece or its method table is not what it should be.
+// The piece's method at `entry`, or null when the piece or its method table is not what it should be, or when the
+// method lies in the protected part of the game's code (nothing there is called from here).
 const void* Method(uint8_t* piece, int entry) {
     uint32_t table = 0, method = 0;
     if (!piece || !ReadMemory(piece, &table) || !IsGameMemory((const void*)(uintptr_t)(table + entry * 4), 4)) return nullptr;
     memcpy(&method, (const void*)(uintptr_t)(table + entry * 4), sizeof method);
-    return IsGameMemory((const void*)(uintptr_t)method, 4) ? (const void*)(uintptr_t)method : nullptr;
+    const void* code = (const void*)(uintptr_t)method;
+    return IsGameMemory(code, 4) && !IsProtectedGameCode(code) ? code : nullptr;
 }
 
 // The game's function at this place in the executable, or null when its first bytes are not the researched ones.

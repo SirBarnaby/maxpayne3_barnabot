@@ -34,10 +34,8 @@ const int kUiInt = 513, kUiBool = 257, kUiFloat = 769;
 
 #if defined(_WIN32) && !defined(_WIN64)
 using SetTextFn = void (__thiscall*)(void* self, const char* text);
-using ShowFn = void (__thiscall*)(void* self, int shown);
 #else
 using SetTextFn = void (*)(void*, const char*);
-using ShowFn = void (*)(void*, int);
 #endif
 const int kItemText = 0xE0;  // a list item: its text piece
 
@@ -45,7 +43,7 @@ const int kItemText = 0xE0;  // a list item: its text piece
 // the piece is "raw"), "ui raw <piece> <text>" (marks the piece "raw" first), "ui item <piece> <text>" (the text of
 // a list item, as written): the piece itself, through the game's own functions (the script commands for text want
 // the text inside a script's memory).
-bool UiPiece(const char* text) {
+bool UiPiece(void* thread, const char* text) {
     char verb[8] = "", piece[64] = "";
     int used = 0;
     if (sscanf(text, "%7s %63s%n", verb, piece, &used) != 2 || (strcmp(verb, "isa") && strcmp(verb, "text") && strcmp(verb, "raw") && strcmp(verb, "show") && strcmp(verb, "item")))
@@ -62,9 +60,13 @@ bool UiPiece(const char* text) {
     Log("peek: ui %s (%08X) at %p, methods %p, any %d text %d picture %d", piece, hash, (void*)found, *(void**)found, PieceIsKind(found, kKindAny),
         isText, PieceIsKind(found, kKindPicture));
     if (!strcmp(verb, "show")) {
-        void** methods = *(void***)found;
-        ((ShowFn)methods[0x140 / 4])(found, atoi(rest) != 0);
-        Log("peek: ui show %s %d done", piece, atoi(rest) != 0);
+        // (With the game's own UI_SET command: the pieces' show method lies in the protected part of its code.)
+        if (!thread) {
+            Log("peek: ui show %s: no script thread now", piece);
+            return true;
+        }
+        Call(thread, kUiSet, 0, 2, kUiInt, hash, kUiBool, atoi(rest) != 0 ? 1u : 0u);
+        Log("peek: ui show %s %d done; the game now says shown %d", piece, atoi(rest) != 0, Call(thread, kUiGet, 0, 1, kUiInt, hash).Int());
         return true;
     }
     if (!strcmp(verb, "item")) {
@@ -233,7 +235,7 @@ void Line(void* thread, char* line) {
     while (length && (line[length - 1] == '\r' || line[length - 1] == ' ')) line[--length] = 0;
     if (!*line) return;
     if (!strncmp(line, "ui ", 3)) {
-        if (UiPiece(line + 3)) return;
+        if (UiPiece(thread, line + 3)) return;
         if (thread) Ui(thread, line + 3);
         else Log("peek: '%s' needs a running match", line);
         return;

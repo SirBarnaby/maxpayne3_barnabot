@@ -9,6 +9,7 @@
 
 #include "banter.h"
 #include "bridge.h"
+#include "command.h"
 #include "gamecode.h"
 #include "gamedata.h"
 #include "lab.h"
@@ -467,27 +468,26 @@ void Heading() {
 // a store of its own, with a setter of its own (researched build): the plain set-text does not reach it.
 const uint32_t kSetWritten = 0x61E8B0;
 const char kSetWrittenBytes[] = "56 57 8B 7C 24 0C 8B F1 85 FF 74 2A 80 3F 00 74 25 33 C0 8D 8E EC 01 00 00 66 89 41";
-const int kWrittenText = 0x1EC, kWrittenFlags = 0x248, kWrittenFlag = 0x04, kLineShowEntry = 0x140 / 4;
+const int kWrittenText = 0x1EC, kWrittenFlags = 0x248, kWrittenFlag = 0x04;
 #if defined(_WIN32) && !defined(_WIN64)
 using SetWrittenFn = void(__thiscall*)(uint8_t* self, const char* text, int flag);
-using LineShowFn = void(__thiscall*)(uint8_t* self, int shown);
 #else
 using SetWrittenFn = void (*)(uint8_t*, const char*, int);
-using LineShowFn = void (*)(uint8_t*, int);
 #endif
 uint8_t* g_line = nullptr;  // the piece that shows our line now
 int g_lineWrites = 0;
 
-void LineShow(uint8_t* piece, bool shown) {
-    uint32_t table = 0, method = 0;
-    if (!ReadMemory(piece, &table) || !ReadMemory((const uint8_t*)(uintptr_t)table + kLineShowEntry * 4, &method) ||
-        !IsGameMemory((const uint8_t*)(uintptr_t)method, 16)) {
-        return;
-    }
-    ((LineShowFn)(uintptr_t)method)(piece, shown);
+// Shows or hides the piece with this name the way the game's scripts do: with the UI_SET command. (A piece's own
+// show method lies in the protected part of the game's code and is not called from here.) `thread`: the script
+// whose WAIT the menu work runs in.
+const uint32_t kUiSet = 0xA2A179B2, kUiGet = 0x09608938;
+const int kUiShown = 0, kUiInt = 513, kUiBool = 257;
+void ShowPiece(void* thread, uint32_t name, bool shown) {
+    if (thread) Call(thread, kUiSet, kUiShown, 2, kUiInt, name, kUiBool, shown ? 1u : 0u);
 }
+bool PieceShown(void* thread, uint32_t name) { return thread && Call(thread, kUiGet, kUiShown, 1, kUiInt, name).Bool(); }
 
-void BotsLine(bool hostLobby) {
+void BotsLine(void* thread, bool hostLobby) {
     static const uint32_t kName = PieceNameHash("MPStatus.Gangs");
     // (Lab only for now, option "botsline": the line shows, but with the game's own "0 CREWS": what it draws comes
     // from neither of the two text stores written here.)
@@ -496,7 +496,7 @@ void BotsLine(bool hostLobby) {
     uint8_t* piece = FindPiece(kName);
     if (!bots || !piece || !PieceIsKind(piece, kKindText) || !IsWritableMemory(piece, kWrittenFlags + 1)) {
         // (Hidden again as the game had it; the game writes its own text when it shows the line.)
-        if (piece && piece == g_line) LineShow(piece, false);
+        if (piece && piece == g_line) ShowPiece(thread, kName, false);
         g_line = nullptr;
         return;
     }
@@ -510,7 +510,7 @@ void BotsLine(bool hostLobby) {
     if (!set) return;
     if (!same) ((SetWrittenFn)set)(piece, text, (piece[kWrittenFlags] & kWrittenFlag) != 0);
     if (piece != g_line) {
-        LineShow(piece, true);
+        ShowPiece(thread, kName, true);
         g_lineWrites = 0;
         Log("menu: the lobby's status shows '%s' under the player count", text);
     } else if (++g_lineWrites == 20) {
@@ -519,14 +519,36 @@ void BotsLine(bool hostLobby) {
     g_line = piece;
 }
 
-// The bots in the lobby's player list. The list (its code lies in the protected part and is not read) hides the rows
-// of player slots nobody has; here the rows after the human's are shown again at every look and filled in with the
-// bots that will play: name and level in the row's own text, the crew tag in its tag piece.
-// (Lab only for now, option "lobbyrows": whether the game leaves such a row on the screen is not known yet.)
-int g_listRows = 0;
-void LobbyRows(bool hostLobby) {
-    const bool on = hostLobby && LabOption("lobbyrows");
+// The bots in the lobby's player list. The list (class MP_PlayerList: its code lies in the protected part and is not
+// read) fills a row for each player of the session and leaves the rows of the other slots hidden. A row is the
+// game's "mp/players/listitem": a list item "MP_PList.Name.N", and inside it the rank badge "MP_PList.Rank.N", the
+// name as a text piece to the right of the badge ("MP_PList.FriendName.N"), the crew tag "MP_PList.ClanTag.N", and
+// marks for the host, the party leader and a microphone. Here the rows after the human's are filled in with the
+// bots that will play (name, level in the badge, crew tag) and shown with the game's own UI_SET at every look.
+// (Lab only for now, option "lobbyrows": whether the list leaves such a row on the screen is not known yet; the log
+// says how often the game had hidden a row again. With "rowtitle" the name is also written as the item's own
+// text.)
+int g_listRows = 0, g_rowLooks = 0, g_rowsHiddenAgain = 0;
+
+uint32_t RowPiece(const char* part, int row) {
+    char name[40];
+    snprintf(name, sizeof name, "MP_PList.%s.%d", part, row);
+    return PieceNameHash(name);
+}
+
+// Writes a text piece's text as it stands (not a key of the text table) when it is not that already.
+void WriteAsItStands(uint8_t* text, const char* line) {
+    if (!text || !PieceIsKind(text, kKindText) || !IsWritableMemory(text, kTextRaw + 1)) return;
+    if (text[kTextRaw] == 1 && TextIs(text + kTextKey, line)) return;
+    text[kTextRaw] = 1;
+    PieceSetText(text, line);
+}
+
+void LobbyRows(void* thread, bool hostLobby) {
+    const bool on = thread && hostLobby && LabOption("lobbyrows");
     if (!on && !g_listRows) return;
+    // The rank badge keeps its number in a text piece of its own and remembers the rank it last showed (board.cpp).
+    const int kRankNumber = 0xDC, kRankShown = 0xE4;
     int shown = 0;
     for (int row = 1; row <= 15; ++row) {
         const char* name = nullptr;
@@ -534,45 +556,67 @@ void LobbyRows(bool hostLobby) {
         int level = 0;
         const bool bot = on && SquadRoster(row - 1, &name, &level, &crew);
         if (!bot && row > g_listRows) break;
-        char piece[40];
-        snprintf(piece, sizeof piece, "MP_PList.Name.%d", row);
-        uint8_t* item = FindPiece(PieceNameHash(piece));
+        const uint32_t itemName = RowPiece("Name", row);
+        uint8_t* item = FindPiece(itemName);
         if (!item) continue;
-        uint8_t* text = RowTitle((uint32_t)(uintptr_t)item);
-        snprintf(piece, sizeof piece, "MP_PList.ClanTag.%d", row);
-        uint8_t* tag = FindPiece(PieceNameHash(piece));
         if (!bot) {  // (a row shown here earlier: as the game had it)
-            LineShow(item, false);
+            if (thread) ShowPiece(thread, itemName, false);
             continue;
         }
-        char line[48];
-        snprintf(line, sizeof line, "%s  (%d)", name, level);
-        if (text && !(text[kTextRaw] == 1 && TextIs(text + kTextKey, line))) {
-            text[kTextRaw] = 1;
-            PieceSetText(text, line);
+        if (row <= g_listRows) {
+            ++g_rowLooks;
+            if (!PieceShown(thread, itemName)) ++g_rowsHiddenAgain;
         }
-        if (tag && PieceIsKind(tag, kKindText) && IsWritableMemory(tag, kTextRaw + 1) && !(tag[kTextRaw] == 1 && TextIs(tag + kTextKey, crew))) {
-            tag[kTextRaw] = 1;
-            PieceSetText(tag, crew);
+        const uint32_t nameName = RowPiece("FriendName", row), rankName = RowPiece("Rank", row), tagName = RowPiece("ClanTag", row);
+        uint8_t* text = FindPiece(nameName);
+        WriteAsItStands(text, name);
+        if (LabOption("rowtitle")) WriteAsItStands(RowTitle((uint32_t)(uintptr_t)item), name);
+        WriteAsItStands(FindPiece(tagName), crew[0] ? crew : " ");
+        uint8_t* rank = FindPiece(rankName);
+        uint32_t number = 0, numberTable = 0, textTable = 0;
+        if (rank && text && level > 0 && IsWritableMemory(rank, kRankShown + 4) && ReadMemory(rank + kRankNumber, &number) && number &&
+            ReadMemory((const uint8_t*)(uintptr_t)number, &numberTable) && ReadMemory(text, &textTable) && numberTable == textTable) {
+            char digits[8];
+            snprintf(digits, sizeof digits, "%d", level);
+            auto piece = (uint8_t*)(uintptr_t)number;
+            if (IsReadableMemory(piece, kTextRaw + 1) && !TextIs(piece + kTextKey, digits)) {
+                PieceSetText(piece, digits);
+                WriteMemory(rank + kRankShown, int32_t{0});
+            }
         }
-        LineShow(item, true);
-        if (tag && crew[0]) LineShow(tag, true);
+        ShowPiece(thread, itemName, true);
+        ShowPiece(thread, nameName, true);
+        ShowPiece(thread, rankName, true);
+        ShowPiece(thread, tagName, crew[0] != 0);
+        ShowPiece(thread, RowPiece("Host", row), false);
+        ShowPiece(thread, RowPiece("Party", row), false);
+        ShowPiece(thread, RowPiece("Voice", row), false);
         ++shown;
     }
-    if (shown != g_listRows) Log("menu: %d bot row(s) kept shown in the lobby's player list", shown);
+    if (shown != g_listRows) {
+        Log("menu: %d bot row(s) kept shown in the lobby's player list", shown);
+        g_rowLooks = g_rowsHiddenAgain = 0;
+    } else if (shown && (g_rowLooks == 50 || g_rowLooks == 1000) ) {
+        Log("menu: of %d look(s) at a bot row in the lobby's player list, the game had hidden it again %d time(s)", g_rowLooks, g_rowsHiddenAgain);
+        ++g_rowLooks;  // (said once per mark)
+    }
     g_listRows = shown;
 }
 
-void Work(DWORD now) {
+void Work(void* thread, DWORD now) {
     std::unique_lock<std::mutex> lock(g_lock, std::try_to_lock);
     if (!lock.owns_lock()) return;
-    // Lab aid: between matches no mode script runs, so the peek file is done here.
-    if (ScriptTickQuietMs() >= 1000) PeekWork(nullptr, now);
+    // Lab aid: between matches no mode script runs, so the peek file is done here, on the thread of the script
+    // whose WAIT this is.
+    if (ScriptTickQuietMs() >= 1000) PeekWork(thread, now);
     // The bots' chat lines (banter.h); a few seconds after the mode script stopped, the match is over for them.
     // (A quiet script alone does not say so: see LobbySeen.)
     LobbySeen();
     const DWORD quiet = ScriptTickQuietMs();
-    if ((quiet >= kMatchOverQuietMs && GameLobbyState() > 0) || quiet >= kMatchGoneQuietMs) BanterMatchOver(now);
+    if ((quiet >= kMatchOverQuietMs && GameLobbyState() > 0) || quiet >= kMatchGoneQuietMs) {
+        BanterMatchOver(now);
+        SquadSummary();
+    }
     BanterWork(now);
     const uint32_t manager = GameModeManager(), lobby = GameLobby();
     uint32_t list = 0;
@@ -583,11 +627,11 @@ void Work(DWORD now) {
     MarkOptions(manager, hostLobby);
     OpenList(list, hostLobby);
     g_workEveryMs = kWorkEveryMs;
-    BotsLine(hostLobby);
-    LobbyRows(hostLobby);
+    BotsLine(thread, hostLobby);
+    LobbyRows(thread, hostLobby);
     if (!hostLobby) return;
     KeepValues(manager, list);
-    if (Rows()) g_workEveryMs = kWorkEveryMsOnScreen;
+    if (Rows() || g_listRows) g_workEveryMs = kWorkEveryMsOnScreen;
     Heading();
 }
 
@@ -600,7 +644,7 @@ void KEX_NATIVE_CALL WaitThenWork(NativeCall* call) {
     BridgeWatchSession(call->thread);
     if (now - g_lastWork < g_workEveryMs) return;
     g_lastWork = now;
-    Work(now);
+    Work(call->thread, now);
 }
 
 }  // namespace

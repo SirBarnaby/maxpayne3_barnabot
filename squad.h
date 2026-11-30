@@ -27,6 +27,10 @@ const char* SquadBotCrew(uint32_t slot);
 // The plugin's work on the script thread (see scripttick.h).
 void SquadWork(void* scriptThread, unsigned long nowMs);
 
+// Writes what the bots did in the present match to the log, when that has not been done yet: called when the lobby
+// is back and when the library is taken out (a match that was left only ends for the squad when the next starts).
+void SquadSummary();
+
 // Lab (peek.h, "follow"): the bot in this player slot gets no orders of its own for a few seconds, and what its body
 // does in that time is logged.
 void SquadLabFollow(uint32_t slot, unsigned long nowMs);

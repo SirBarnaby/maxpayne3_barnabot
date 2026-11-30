@@ -345,6 +345,7 @@ __declspec(dllexport) void KexLogicStop() {
     kex::MenuHandlers(false);
     kex::UnlockOff();
     kex::UiTickStop();
+    kex::SquadSummary();
     kex::WalkMapSave();
     kex::BoardStop();
     Sleep(150);

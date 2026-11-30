@@ -758,6 +758,7 @@ struct Squad {
     int nowhere = 0, hides = 0;  // bots started again somewhere else (GoesNowhere); times a bot waited out of sight (Hides)
     int hidesAside = 0, hidesByWay = 0, hidesBack = 0, hidesNone = 0;  // where hurt bots found their place out of sight (GoesToHide)
     int ducksSeen = 0;           // ... and how many of those waiting the game said had ducked
+    bool summed = false;         // the log has this match's summary (Summary)
     int routeOrders = 0, routeMoved = 0, routeStood = 0;  // point route orders in this match; those looked at again that moved the bot, or left it standing
     bool routeTaskOff = false;                            // ... the game's point route does not move bodies here: straight orders
     int routesLogged = 0;
@@ -3742,27 +3743,39 @@ void SquadLabDodge(void* thread, uint32_t slot, bool flag, float a, float b, boo
     SquadLabFollow(slot, now);
 }
 
+// What the bots did in the present match, for the log: once per match, at its end, or earlier when the lobby is back
+// or this library is taken out (a match that is left by the pause menu ends for the squad only when the next starts).
+void Summary() {
+    if (g.summed) return;
+    g.summed = true;
+    if (g.moves) {
+        Log("squad: shoot-outs of that match: %d move(s) between bursts, %.0f m in all; %d got the bot nowhere, during %d the opponent lost health, in %d the bot was seen firing, %d time(s) there was no room to move%s",
+            g.moves, g.movedMetres, g.movesNowhere, g.movesThatHurt, g.movesFired, g.movesNoRoom, g.movePlain ? "; plain walks were used" : "");
+    }
+    if (g.coversTried) Log("squad: cover in that match: %d bot(s) sent, %d got into cover", g.coversTried, g.coversTaken);
+    if (g.routeOrders) {
+        Log("squad: in that match bots got %d point route order(s); of those looked at again %d moved the bot and %d left it standing%s", g.routeOrders,
+            g.routeMoved, g.routeStood, g.routeTaskOff ? " (straight orders were used after that)" : "");
+    }
+    if (g.hides || g.nowhere || g.hidesNone) {
+        Log("squad: in that match hurt bots went for a place out of sight %d time(s) (%d a step or two aside, %d along a walked way, %d back "
+            "where they hid before) and waited there %d time(s), ducked %d time(s) by the game's word; %d time(s) they found no such place; "
+            "%d time(s) a bot that got nowhere started again elsewhere",
+            g.hidesAside + g.hidesByWay + g.hidesBack, g.hidesAside, g.hidesByWay, g.hidesBack, g.hides, g.ducksSeen, g.hidesNone, g.nowhere);
+    }
+}
+
+void SquadSummary() {
+    if (g.match) Summary();
+}
+
 void SquadWork(void* thread, unsigned long now) {
     // This work only runs from a mode script's event loop in an offline LAN session, and a mode script only runs
     // while its match does.
     if (g.match && (now - g.lastWork > kScriptQuietMs || LobbyVisits() != g.lobbyVisits)) {
         Log("squad: the mode script was quiet for %lu s%s, so that match is over (%d bot(s) were in)", (now - g.lastWork) / 1000,
             LobbyVisits() != g.lobbyVisits ? " and the lobby was back" : "", g.count);
-        if (g.moves) {
-            Log("squad: shoot-outs of that match: %d move(s) between bursts, %.0f m in all; %d got the bot nowhere, during %d the opponent lost health, in %d the bot was seen firing, %d time(s) there was no room to move%s",
-                g.moves, g.movedMetres, g.movesNowhere, g.movesThatHurt, g.movesFired, g.movesNoRoom, g.movePlain ? "; plain walks were used" : "");
-        }
-        if (g.coversTried) Log("squad: cover in that match: %d bot(s) sent, %d got into cover", g.coversTried, g.coversTaken);
-        if (g.routeOrders) {
-            Log("squad: in that match bots got %d point route order(s); of those looked at again %d moved the bot and %d left it standing%s", g.routeOrders,
-                g.routeMoved, g.routeStood, g.routeTaskOff ? " (straight orders were used after that)" : "");
-        }
-        if (g.hides || g.nowhere || g.hidesNone) {
-            Log("squad: in that match hurt bots went for a place out of sight %d time(s) (%d a step or two aside, %d along a walked way, %d back "
-                "where they hid before) and waited there %d time(s), ducked %d time(s) by the game's word; %d time(s) they found no such place; "
-                "%d time(s) a bot that got nowhere started again elsewhere",
-                g.hidesAside + g.hidesByWay + g.hidesBack, g.hidesAside, g.hidesByWay, g.hidesBack, g.hides, g.ducksSeen, g.hidesNone, g.nowhere);
-        }
+        Summary();
         BridgeMatchOver();
         WalkMapSave();
         RecordsSave();
