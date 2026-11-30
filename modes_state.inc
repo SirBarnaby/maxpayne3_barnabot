@@ -23,6 +23,9 @@ struct Modes {
     unsigned long standUntil = 0;
     unsigned long stickAt = 0;  // when it last went to its nearest team mate
     unsigned long strayBagSince = 0;  // delivery: since when it has held a bag the mode script does not have it carry
+    // Turf rounds: the territory it chose (-1 none) and since when (kept a while: see TurfFor).
+    int turf = -1;
+    unsigned long turfSince = 0;
     // Dead Men Walking: the enemy it fights (the game's handle, 0 none), since when; when it last went after the human.
     uint32_t coopFoe = 0;
     unsigned long coopFoeSince = 0, coopFollowAt = 0;

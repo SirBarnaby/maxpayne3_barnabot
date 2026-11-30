@@ -860,7 +860,7 @@ bool ModesPushSooner(int team);
 bool DeliveryDropOff(Spot* where, float* within);
 bool DeliveryCarrier(const Member& member, int team);
 void DeliveryHandedIn();
-int TurfFor(void* thread, const Member& member, int ordinal, int team, const Spot& here, Spot* where, float* within);
+int TurfFor(void* thread, Member& member, int ordinal, int team, const Spot& here, Spot* where, float* within, unsigned long now);
 
 Spot Where(void* thread, uint32_t handle) {
     CommandResult at = Call(thread, kGetPedCoords, handle);
@@ -2454,7 +2454,7 @@ bool PlayGoal(void* thread, Member& member, uint32_t handle, const Spot& here, b
     }
     char what[24];
     const bool turf = mission == kMissionTurf || mission == kMissionTotalTurf;
-    int territory = turf ? TurfFor(thread, member, ordinal, mine.team, here, &spot, &within) : -1;
+    int territory = turf ? TurfFor(thread, member, ordinal, mine.team, here, &spot, &within, now) : -1;
     if (territory < 0) territory = TerritoryFor(thread, ordinal, mine.team, here, &spot, &within);
     if (territory < 0) return false;
     snprintf(what, sizeof what, "territory %d", territory);

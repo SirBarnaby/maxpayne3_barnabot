@@ -150,7 +150,12 @@ void DeliveryHandedIn() { ++g.md.deliveries; }
 // Turf and total turf: of the territories the team wants (not its own, or opponents inside), sorted with the ones
 // to defend first and then by how near the team is, each bot takes one in turn (one in three keeps hunting, as in
 // TerritoryFor). -1 when there are fewer than two to share: TerritoryFor decides then.
-int TurfFor(void* thread, const Member& member, int ordinal, int team, const Spot& here, Spot* where, float* within) {
+// A territory once chosen is kept a while: the order of the near and the far ones swaps as the team's middle
+// moves, and a bot went to and fro between two of them every few seconds (first Gang Wars test). A territory to
+// defend still comes first.
+const unsigned long kTurfKeepMs = 20000;
+
+int TurfFor(void* thread, Member& member, int ordinal, int team, const Spot& here, Spot* where, float* within, unsigned long now) {
     const uint8_t* table = BridgeGlobal(kTerritoriesGlobal);
     int32_t count = 0;
     if (!table || !ReadMemory(table, &count) || count != kTerritoryCount || ordinal % 3 == 2) return -1;
@@ -206,10 +211,18 @@ int TurfFor(void* thread, const Member& member, int ordinal, int team, const Spo
         }
     }
     const int turn = ordinal - ordinal / 3;  // (the hunters are not counted)
-    const Want& pick = wants[turn % n];
+    int chosen = turn % n;
+    Modes& m = member.md;
+    for (int i = 0; i < n; ++i) {
+        if (wants[i].index != m.turf || now - m.turfSince >= kTurfKeepMs) continue;
+        if (!wants[0].defend || wants[i].defend) chosen = i;  // (kept, unless another one is to be defended)
+        break;
+    }
+    const Want& pick = wants[chosen];
+    if (pick.index != m.turf) m.turf = pick.index, m.turfSince = now;
     *where = pick.at;
     *within = turn >= kTerritoryCrowd * n ? pick.radius + kTerritoryRing : pick.radius > 2.0f ? pick.radius * 0.5f : kTerritoryHold;
-    if (member.modeGoal != pick.index && turn % n != 0) ++g.md.turfSpread;
+    if (member.modeGoal != pick.index && chosen != 0) ++g.md.turfSpread;
     return pick.index;
 }
 
