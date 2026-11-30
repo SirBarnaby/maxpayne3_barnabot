@@ -550,7 +550,10 @@ void WriteAsItStands(uint8_t* text, const char* line) {
 // part of the game's code. A bot's row item gets a copy of the list item's method table in which those two take
 // no "off", so the list's update leaves it on and its layout places it like a player's row. (The scoreboard's bot
 // rows hang on a copied method table in the same way: board.cpp.) Every other entry of the copy is the game's.
-const int kRowShownEntry = 0x134 / 4, kRowUsedEntry = 0x38 / 4, kItemEntries = 160, kMostHeld = 16;
+// (How many words of the table are copied: far more than it has methods. Its real length is not known: the item's
+// "in use" method itself calls entry 180, and a copy of 160 entries, the number a table lister stopped at, ended
+// the game on 2026-11-30 at the first call through it. The scoreboard's copy takes 1024 words for the same reason.)
+const int kRowShownEntry = 0x134 / 4, kRowUsedEntry = 0x38 / 4, kItemEntries = 1024, kMostHeld = 16;
 const uint32_t kRowShownAt = 0x65BC70, kRowUsedAt = 0x636F60;  // in the executable (static 0xA5BC70, 0xA36F60)
 const char kRowShownBytes[] = "8A 44 24 04 02 C0 32 81 A6 00 00 00 24 02 30 81";
 const char kRowUsedBytes[] = "56 8B F1 8B 8E E0 00 00 00 85 C9 74 6D 8B 01 8B";
