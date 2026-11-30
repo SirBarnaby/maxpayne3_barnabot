@@ -18,12 +18,16 @@ float Between(const Spot& a, const Spot& b);
 float BetweenFlat(const Spot& a, const Spot& b);
 
 // Starts the map of this level: empty, or what the file in `folder` (path ending in a backslash) has from earlier.
+// Without a file of its own there yet, the map shipped with the mod (the "ready" folder in `folder`) is read; what is learned on
+// top of it goes to the file of its own.
 void WalkMapOpen(const wchar_t* folder, int level);
+// Whether the last WalkMapOpen read the map shipped with the mod.
+bool WalkMapFromReady();
 // How many links the last WalkMapOpen put back (an older file's level links that bots had taken out one way).
 int WalkMapPutBack();
 
-// Whether an earlier match found the game's own route tasks useless on this level (no nav mesh), and the note of
-// that: an empty file beside the map's.
+// Whether an earlier match (or the ready map shipped with the mod) found the game's own route tasks useless on this
+// level (no nav mesh), and the note of that: an empty file beside the map's.
 bool WalkMapNoNavMesh();
 void WalkMapNoteNoNavMesh();
 

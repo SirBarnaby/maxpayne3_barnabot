@@ -4271,8 +4271,8 @@ void SquadWork(void* thread, unsigned long now) {
             g.navPoorLogged = true;
             Log("squad: an earlier match found no nav mesh on this level; bots use the walk map from the start");
         }
-        Log("squad: a LAN match's mode script is running; %d bot(s) wanted; level %d, walk map from earlier matches: %d point(s), %d link(s)",
-            g.wanted, g.level, WalkMapPoints(), WalkMapLinks());
+        Log("squad: a LAN match's mode script is running; %d bot(s) wanted; level %d, walk map %s: %d point(s), %d link(s)",
+            g.wanted, g.level, WalkMapFromReady() ? "shipped with the mod" : "from earlier matches", WalkMapPoints(), WalkMapLinks());
         TakeOver(thread, now);
     }
 

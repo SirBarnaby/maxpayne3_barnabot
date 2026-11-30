@@ -69,6 +69,10 @@ bool g_changed = false;
 bool g_checking = false;  // routes prefer links that were only seen
 Walker g_walkers[kWalkers];
 wchar_t g_file[300] = L"";
+// The same map as shipped with the mod ("ready" folder beside the walk files), read when there is no file of the
+// player's own yet; learning always writes the player's own file.
+wchar_t g_ready[320] = L"";
+bool g_fromReady = false;
 
 // Route search (A*): scratch arrays, one entry per point.
 float* g_cost = nullptr;
@@ -262,18 +266,19 @@ float BetweenFlat(const Spot& a, const Spot& b) {
 
 namespace {
 // The note's file: the map's name with ".nonav" behind it.
-bool NoNavFile(const wchar_t* mode) {
-    if (!g_file[0]) return false;
-    wchar_t note[320];
-    swprintf(note, sizeof note / sizeof note[0], L"%ls.nonav", g_file);
+bool NoNavFile(const wchar_t* base, const wchar_t* mode) {
+    if (!base[0]) return false;
+    wchar_t note[340];
+    swprintf(note, sizeof note / sizeof note[0], L"%ls.nonav", base);
     FILE* file = _wfopen(note, mode);
     if (file) fclose(file);
     return file != nullptr;
 }
 }  // namespace
 
-bool WalkMapNoNavMesh() { return NoNavFile(L"rb"); }
-void WalkMapNoteNoNavMesh() { NoNavFile(L"wb"); }
+bool WalkMapNoNavMesh() { return NoNavFile(g_file, L"rb") || NoNavFile(g_ready, L"rb"); }
+void WalkMapNoteNoNavMesh() { NoNavFile(g_file, L"wb"); }
+bool WalkMapFromReady() { return g_fromReady; }
 
 void WalkMapOpen(const wchar_t* folder, int level) {
     if (!Ready()) return;
@@ -285,8 +290,14 @@ void WalkMapOpen(const wchar_t* folder, int level) {
     g_putBack = 0;
     g_reachedFrom = kNone;
     swprintf(g_file, sizeof g_file / sizeof g_file[0], L"%lslevel%d.txt", folder, level);
+    swprintf(g_ready, sizeof g_ready / sizeof g_ready[0], L"%lsready\\level%d.txt", folder, level);
     FILE* file = _wfopen(g_file, L"rb");
-    if (!file) return;
+    g_fromReady = !file;
+    if (!file) file = _wfopen(g_ready, L"rb");
+    if (!file) {
+        g_fromReady = false;
+        return;
+    }
     int version = 0, fileLevel = 0, count = 0;
     if (fscanf(file, "KEXWALK %d %d %d", &version, &fileLevel, &count) == 3 && version >= 1 && version <= kFileVersion && count <= kMaxPoints) {
         for (int i = 0; i < count; ++i) {

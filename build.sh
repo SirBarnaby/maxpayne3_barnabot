@@ -7,7 +7,8 @@ OUT="${1:-build}"
 CXX="${CXX:-i686-w64-mingw32-g++}"
 STRIP="${STRIP:-i686-w64-mingw32-strip}"
 mkdir -p "$OUT"
-FLAGS="-std=c++20 -O2 -Wall -Wextra -Werror -shared -static"
+# No link time in the files, so that the same source gives the same files (a release can be checked by its hash).
+FLAGS="-std=c++20 -O2 -Wall -Wextra -Werror -shared -static -Wl,--no-insert-timestamp -frandom-seed=mp3kex"
 "$CXX" $FLAGS -o "$OUT/MP3Kex.asi" main.cpp log.cpp exeinfo.cpp netwatch.cpp pattern.cpp gamecode.cpp session.cpp lobby.cpp solo.cpp \
   quiet.cpp rotate.cpp natives.cpp scripttick.cpp logichost.cpp crashlog.cpp lab.cpp ghost.cpp frameshot.cpp framegrab.cpp profileguard.cpp \
   -lbcrypt -lshell32 -liphlpapi -lws2_32 -lole32 -ldxguid -ldwmapi -Wl,--kill-at

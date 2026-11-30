@@ -148,5 +148,22 @@ int main() {
     assert(WalkMapPoints() == points && WalkMapLinks() == links);
     n = WalkMapRoute(-1, {0.3f, 0.2f, 0}, -1, {20.2f, 19.6f, 0}, route, 8);
     assert(n == 8);
+    // A map shipped with the mod ("ready" folder): read while there is no file of the player's own (on Linux the
+    // Windows path's backslash is part of the file's name), and learning writes the player's own file only.
+    rename("/tmp/kexwalktest/level7.txt", "/tmp/kexwalktest/ready\\level7.txt");
+    remove("/tmp/kexwalktest/level7.txt.nonav");
+    if (FILE* note = fopen("/tmp/kexwalktest/ready\\level7.txt.nonav", "wb")) fclose(note);
+    WalkMapOpen(L"/tmp/kexwalktest/", 7);
+    assert(WalkMapFromReady() && WalkMapPoints() == points && WalkMapLinks() == links && WalkMapNoNavMesh());
+    WalkMapSave();  // nothing learned yet: no file of its own
+    assert(!fopen("/tmp/kexwalktest/level7.txt", "rb"));
+    for (float x = 300; x <= 310; x += 0.5f, now += 100) WalkMapWalked(3, {x, 300, 0}, now);
+    WalkMapSave();
+    WalkMapOpen(L"/tmp/kexwalktest/", 7);
+    assert(!WalkMapFromReady() && WalkMapPoints() > points);
+    printf("ready map: read while there was no own file (%d point(s)), the own file has %d\n", points, WalkMapPoints());
+    remove("/tmp/kexwalktest/ready\\level7.txt");
+    remove("/tmp/kexwalktest/ready\\level7.txt.nonav");
+    remove("/tmp/kexwalktest/level7.txt");
     puts("ok");
 }
