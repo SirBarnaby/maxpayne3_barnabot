@@ -1,8 +1,9 @@
 // Max Payne 3 KEX: the player's settings for bot matches, from the file "MP3Kex.ini" next to the plugin.
 //
 //   bots = 3          how many bots join a LAN match (0 to 15)
-//   skill = mixed     fugitive, hardboiled, deadonarrival, hardcore, oldschool, newyorkminute (rising), or mixed
-//                     (one after the other); the old words novice, normal and expert are still read
+//   skill = mixed     fugitive, hardboiled, deadonarrival, hardcore, oldschool, newyorkminute (rising), mixed
+//                     (one after the other), or matchme (follows your results: MP3Kex.matchme keeps the rating);
+//                     the old words novice, normal and expert are still read
 //   chat = on         on or off: the bots write in the game's text chat
 //   temper = normal   calm, normal or hot: how easily a bot gets sore and goes after the one who keeps killing it
 //   grenades = on     on or off: each bot has one grenade a life and throws it at opponents it cannot shoot
@@ -23,8 +24,8 @@
 namespace kex {
 
 // Rising; the names are the ones the game gives its own difficulty levels and arcade modes.
-enum class SkillChoice { Fugitive, HardBoiled, DeadOnArrival, Hardcore, OldSchool, NewYorkMinute, Mixed };
-const int kSkillChoices = 7;
+enum class SkillChoice { Fugitive, HardBoiled, DeadOnArrival, Hardcore, OldSchool, NewYorkMinute, Mixed, MatchMe };
+const int kSkillChoices = 8;
 enum class TemperChoice { Calm, Normal, Hot };
 enum class ToneChoice { Clean, Salty };
 enum class FocusChoice { Low, Normal, High };

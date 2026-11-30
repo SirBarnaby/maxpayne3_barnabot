@@ -1,6 +1,7 @@
 #include "squad.h"
 #include "settings.h"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -585,6 +586,7 @@ const int kMaxRoute = 48;
 enum class Doing { Nothing, Exploring, ClosingIn, Walking, Trail, Straight, Shooting, Melee, Goal, Running };
 
 #include "toolkit_state.inc"
+#include "brain_state.inc"
 
 struct Member {
     uint32_t slot = 0;
@@ -721,6 +723,7 @@ struct Member {
     Spot backOffTo;
     uint32_t backOffFrom = 0;       // ... the slot it is backing off from
     Kit tk;                         // what it has of the player's toolkit (toolkit.inc)
+    Brain br;                       // its judgement, role and play (brain.inc)
 };
 
 struct Squad {
@@ -793,6 +796,7 @@ struct Squad {
     bool regenerates = false;  // the match's rule: a player's health comes back (so no painkillers at the start)
     bool specialsLooked = false;
     KitMatch tk;               // the toolkit's side of the match (toolkit.inc)
+    BrainMatch br;             // the team brain's side of the match (brain.inc)
 };
 
 Squad g;
@@ -813,6 +817,20 @@ void ToolkitAdrenaline(Member& member, float amount);
 bool ToolkitCamper(uint32_t slot, unsigned long now);
 unsigned long ToolkitThrowBegins(void* thread, Member& member, uint32_t handle, const Spot& to, unsigned long now);
 const float kAdrenalineLoot = 0.4f;  // adrenaline for a painkiller from a fallen fighter (Loot)
+// The team brain (brain.inc), used before it comes in the file.
+uint32_t BrainCalled(const Member& member, int team);
+bool BrainFlanks(const Member& member, uint32_t target);
+int BrainFlankSide(const Member& member);
+float BrainFlankWide(const Member& member);
+bool BrainEscorts(const Member& member);
+bool BrainLead(void* thread, const Member& member, Spot* where);
+bool BrainRally(void* thread, Member& member, uint32_t handle, const Spot& here, const Spot& territory, unsigned long now);
+bool BrainHotPlace(const Spot& here, Spot* where);
+const Skill* MatchMeSkill(uint32_t slot);
+bool MatchMeOn();
+void BrainNewBody(Member& member);
+void BrainSay(Member& member, const char* text, bool urgent, unsigned long now);
+void FallBackPartner(Member& member, const Spot& to, uint32_t threat, unsigned long now);
 
 Spot Where(void* thread, uint32_t handle) {
     CommandResult at = Call(thread, kGetPedCoords, handle);
@@ -953,6 +971,7 @@ const Skill* SkillWanted(uint32_t slot) {
         if (LabOption(old.word)) return &kSkills[old.skill];
     }
     const SkillChoice choice = SettingsNow().skill;
+    if (MatchMeOn()) return MatchMeSkill(slot);  // (follows the human's results: brain.inc)
     return choice == SkillChoice::Mixed ? &kSkills[(slot + kSkillCount - 1) % kSkillCount] : &kSkills[(size_t)choice];
 }
 
@@ -1071,6 +1090,7 @@ void NewBody(void* thread, Member& member, uint32_t handle, unsigned long now) {
     member.step = Step::Fighting;
     member.since = member.bodySince = now;
     BanterSpawned(member.slot, now);
+    BrainNewBody(member);
     member.armed = member.hurt = false;
     member.doing = Doing::Nothing;
     member.target = kSlots;
@@ -2319,6 +2339,7 @@ bool GuardTarget(void* thread, Member& member, uint32_t handle, const Spot& here
 // to go for); with a bag on its back only an opponent right in front of it comes first. True when the bot is busy
 // with one of these.
 bool PlayGoal(void* thread, Member& member, uint32_t handle, const Spot& here, bool opponent, unsigned long now) {
+    if (BrainEscorts(member)) return false;  // (it stays with the human, who carries a bag: brain.inc)
     SlotInfo mine;
     if (!BridgeSlot(member.slot, &mine) || mine.team < 0 || mine.team > 1) return false;
     Spot spot;
@@ -2367,6 +2388,7 @@ bool PlayGoal(void* thread, Member& member, uint32_t handle, const Spot& here, b
     const int territory = TerritoryFor(thread, ordinal, mine.team, here, &spot, &within);
     if (territory < 0) return false;
     snprintf(what, sizeof what, "territory %d", territory);
+    if (BrainRally(thread, member, handle, here, spot, now)) return true;  // (the best gather short of it first: brain.inc)
     GoForGoal(thread, member, handle, here, territory, what, spot, within, now);
     return true;
 }
@@ -2564,6 +2586,8 @@ bool BackOff(void* thread, Member& member, uint32_t handle, const Spot& here, ui
     member.backOffTo = to;
     member.backOffFrom = target;
     ToolkitSmoke(thread, member, handle, here, now);
+    BrainSay(member, "Hurt, falling back!", false, now);
+    FallBackPartner(member, to, target, now);  // (its partner covers it: brain.inc)
     const unsigned long pause = member.noGoalUntil;
     GoForGoal(thread, member, handle, here, kGoalBackOff, "a place out of sight", to, kBackOffThere, now);
     member.noGoalUntil = pause;
@@ -2656,6 +2680,7 @@ Member* Partner(const Member& member, int team) {
 // Whom it stays with, and where they are. False: nobody (no team, the first of a pair without the human, a partner
 // that is down).
 bool LeadSpot(void* thread, const Member& member, Spot* where) {
+    if (BrainLead(thread, member, where)) return true;  // (escorting the human with a bag: brain.inc)
     const int team = TeamOf(member.slot);
     if (team < 0 || (g.openSeason && team == 0)) return false;
     const int ordinal = OrdinalInTeam(member, team);
@@ -2674,13 +2699,14 @@ bool Follow(void* thread, Member& member, uint32_t handle, const Spot& here, uns
     Spot lead{};
     const bool wanted = Teamwork(member) && now >= member.followNotBefore && LeadSpot(thread, member, &lead);
     const float away = wanted ? Between(here, lead) : 0;
-    if (!wanted || away <= (member.following ? kFollowNear : kFollowFar)) {
+    const float near = BrainEscorts(member) ? 3.5f : kFollowNear, far = BrainEscorts(member) ? 7.0f : kFollowFar;
+    if (!wanted || away <= (member.following ? near : far)) {
         if (member.following) member.following = false, member.doing = Doing::Nothing;
         return false;
     }
     member.following = true;
     const unsigned long pause = member.noGoalUntil;
-    const bool there = GoForGoal(thread, member, handle, here, kGoalPartner, "the one it stays with", lead, kFollowNear, now);
+    const bool there = GoForGoal(thread, member, handle, here, kGoalPartner, "the one it stays with", lead, near, now);
     member.noGoalUntil = pause;
     if (there || member.doing != Doing::Goal) {
         member.following = false;
@@ -2695,6 +2721,8 @@ bool Follow(void* thread, Member& member, uint32_t handle, const Spot& here, uns
 // of any bot of its team within calling distance. kSlots: none.
 uint32_t Called(const Member& member, int team, const Spot& here) {
     if (team < 0 || (g.openSeason && team == 0) || !Teamwork(member)) return kSlots;
+    const uint32_t play = BrainCalled(member, team);  // (a play of its team's commander, or the human's target: brain.inc)
+    if (play != kSlots) return play;
     const Member* partner = Partner(member, team);
     if (partner && partner->step == Step::Fighting && partner->target != kSlots && partner->lastClear) return partner->target;
     if (member.skill - kSkills < kSkillCount - 2) return kSlots;
@@ -2748,6 +2776,7 @@ bool Hold(void* thread, Member& member, uint32_t handle, const Spot& here, unsig
 const float kFlankFrom = 12.0f, kFlankWide = 8.0f;
 bool Flanks(const Member& member, uint32_t target) {
     if (LabOption("noflank")) return false;
+    if (BrainFlanks(member, target)) return true;  // (its judgement, play or role: brain.inc)
     if (member.who->persona == Persona::Flanker && member.traits != &kTraits[0]) return true;
     if (!Teamwork(member) || member.skill - kSkills < kSkillCount - 2) return false;
     for (int i = 0; i < g.count; ++i) {
@@ -2774,7 +2803,8 @@ bool FightPlace(const Spot& here, unsigned long now, Spot* where) {
         if (!one.when || now - one.when > kFightFreshMs || one.when <= newest || Between(one.at, here) < kPlaceFarEnough) continue;
         newest = one.when, *where = one.at;
     }
-    return newest != 0;
+    // (No fresh fight: where fights tend to happen on this map, from its profile: brain.inc.)
+    return newest != 0 || BrainHotPlace(here, where);
 }
 
 // Taking cover: a bot of the fourth skill up that is hurt in a shoot-out is handed to the game's own cover task (the
@@ -3154,6 +3184,7 @@ bool Hides(void* thread, Member& member, uint32_t handle, const Spot& here, uint
 }
 
 #include "toolkit.inc"
+#include "brain.inc"
 
 void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     if (member.vaultAt && now >= member.vaultAt) {
@@ -3342,7 +3373,10 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     }
     if (target == kSlots) {
         ToolkitStand(thread, member, handle);
-        if (!g.learn && (Loot(thread, member, handle, here, now) || Follow(thread, member, handle, here, now) || Hold(thread, member, handle, here, now))) return;
+        if (!g.learn && (Loot(thread, member, handle, here, now) || BrainIdle(thread, member, handle, here, now) || Follow(thread, member, handle, here, now) ||
+                         Hold(thread, member, handle, here, now))) {
+            return;
+        }
         Explore(thread, member, handle, here, now);
         return;
     }
@@ -3379,6 +3413,9 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         member.moveUntil = 0;
         return;
     }
+
+    // How it takes this fight (brain.inc): holding an angle, waiting, breaking off and lying in wait are the brain's.
+    if (BrainFight(thread, member, handle, here, target, targetHandle, now)) return;
 
     // Shoot or close in?
     const bool wasShooting = sameTarget && (member.doing == Doing::Shooting || member.doing == Doing::Melee);
@@ -3464,7 +3501,8 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         Spot toward = there;
         if (!member.lastClear && member.lastDistance > kFlankFrom && Flanks(member, target)) {
             const float dx = there.x - here.x, dy = there.y - here.y, length = std::sqrt(dx * dx + dy * dy);
-            const Spot beside{there.x - dy / length * kFlankWide * (float)member.moveSide, there.y + dx / length * kFlankWide * (float)member.moveSide, there.z};
+            const float wide = BrainFlankWide(member), side = (float)BrainFlankSide(member);
+            const Spot beside{there.x - dy / length * wide * side, there.y + dx / length * wide * side, there.z};
             if (length > 1.0f && HasFloor(beside)) toward = beside;
         }
         if (doing == Doing::Trail && !FollowTrail(thread, member, handle, here, there, (int)target, now)) doing = Doing::Straight;
@@ -3753,6 +3791,7 @@ void Tally(void* thread, unsigned long now) {
     Member* winner = MemberIn(killer);
     for (int i = 0; i < victimCount; ++i) {
         BanterKill(killer, BridgeBotName(killer), victims[i], BridgeBotName(victims[i]), now);
+        BrainKill(killer, victims[i], fellKnown[i] ? &fell[i] : nullptr, killerThere ? &killerAt : nullptr);
         if (winner) ToolkitKill(thread, *winner, fellKnown[i] ? &fell[i] : nullptr, now);
         // (The human has the first player slot.)
         if (winner && victims[i] == 0) ++g_records[winner->who - kCharacters].won, g_recordsChanged = true;
@@ -3871,6 +3910,7 @@ void Summary() {
     }
     if (g.coversTried) Log("squad: cover in that match: %d bot(s) sent, %d got into cover", g.coversTried, g.coversTaken);
     if (g.count) ToolkitSummary();
+    if (g.count) BrainSummary();
     if (g.routeOrders) {
         Log("squad: in that match bots got %d point route order(s); of those looked at again %d moved the bot and %d left it standing%s", g.routeOrders,
             g.routeMoved, g.routeStood, g.routeTaskOff ? " (straight orders were used after that)" : "");
@@ -3897,6 +3937,8 @@ void SquadWork(void* thread, unsigned long now) {
         BridgeMatchOver();
         WalkMapSave();
         RecordsSave();
+        ProfileSave();
+        MatchMeEnd();
         g_rosterFor = -1;  // (others come to the next match)
         g = Squad{};
         LooksForget();
@@ -3940,6 +3982,7 @@ void SquadWork(void* thread, unsigned long now) {
         wchar_t folder[260];
         LogicFolder(L"walk", folder);
         WalkMapOpen(folder, g.level);
+        BrainMatchStart();
         if (WalkMapPutBack()) Log("squad: walk map: %d level link(s) that bots had taken out one way are put back (older file)", WalkMapPutBack());
         if (WalkMapNoNavMesh()) {
             g.navScore = kNavWorst;
@@ -4001,6 +4044,7 @@ void SquadWork(void* thread, unsigned long now) {
     }
     for (int i = 0; i < g.count; ++i) WorkOn(thread, g.members[i], now);
     ToolkitMatchTick(thread, player, now);
+    BrainTick(thread, now);
     LooksWork(thread, now);
     if (now - g.lastTally >= kTallyEveryMs) {
         g.lastTally = now;
@@ -4020,6 +4064,7 @@ void SquadWork(void* thread, unsigned long now) {
         g.lastSave = now;
         WalkMapSave();
         RecordsSave();
+        ProfileSave();
         Log("squad: walk map of level %d: %d point(s), %d link(s)", g.level, WalkMapPoints(), WalkMapLinks());
     }
     if (now - g.lastReport >= kReportEveryMs) {

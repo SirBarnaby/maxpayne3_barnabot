@@ -48,9 +48,9 @@ struct Row {
     const char* (*text)(int choice, bool* raw);
 };
 const char* BotCountText(int choice, bool*) { return choice == 0 ? "MO_NONE" : nullptr; }
-// (The order of SkillChoice in settings.h: rising, then mixed.)
+// (The order of SkillChoice in settings.h: rising, then mixed, then Match Me.)
 const char* SkillText(int choice, bool* raw) {
-    static const char* const kWords[kSkillChoices] = {"Fugitive", "Hard-Boiled", "Dead on Arrival", "Hardcore", "Old School", "New York Minute", "Mixed"};
+    static const char* const kWords[kSkillChoices] = {"Fugitive", "Hard-Boiled", "Dead on Arrival", "Hardcore", "Old School", "New York Minute", "Mixed", "Match Me"};
     *raw = true;
     return kWords[choice];
 }

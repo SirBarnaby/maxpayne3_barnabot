@@ -22,7 +22,7 @@ const char kFileText[] =
     "bots = %d\r\n"
     "\r\n"
     "; How good they are, from easy to hard: fugitive, hardboiled, deadonarrival, hardcore, oldschool,\r\n"
-    "; newyorkminute, or mixed (some of each).\r\n"
+    "; newyorkminute, mixed (some of each), or matchme (follows your results).\r\n"
     "skill = %s\r\n"
     "\r\n"
     "; The bots write in the game's text chat: on or off.\r\n"
@@ -60,7 +60,7 @@ const char kFileText[] =
     "\r\n"
     "; Bots taunt with their voice after a kill: on or off.\r\n"
     "taunts = %s\r\n";
-const char* const kSkillWords[kSkillChoices] = {"fugitive", "hardboiled", "deadonarrival", "hardcore", "oldschool", "newyorkminute", "mixed"};
+const char* const kSkillWords[kSkillChoices] = {"fugitive", "hardboiled", "deadonarrival", "hardcore", "oldschool", "newyorkminute", "mixed", "matchme"};
 // The words of earlier versions of this file.
 const struct {
     const char* word;
