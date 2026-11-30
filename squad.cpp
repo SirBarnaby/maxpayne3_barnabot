@@ -771,6 +771,7 @@ struct Squad {
     bool deathmatch = false;  // every fighter for itself (Payne Killer too): each bot has its own look
     bool payneKiller = false, openSeason = false;  // (see kSpecialCount)
     bool runAndStun = false;                       // (see ArmForRunAndStun)
+    int gameMode = -1;                             // the lobby match's game mode (kGameMode..., gamedata.h), -1 not known
     unsigned lobbyVisits = 0;                      // LobbyVisits() when the match began
     const uint8_t* specials = nullptr;             // the mode script's table of specials, once found
     bool recover = false, gameRecovers = false;    // bots' health comes back (see kRecoverAfterMs); the game does it itself
@@ -3821,7 +3822,7 @@ void Report(void* thread, uint32_t player) {
     BridgeLogRows();
     BridgeWatchIdle(thread);
     g.askFloor = !LabFileThere(L"MP3Kex.nocoll");
-    if (!g.deathmatch && !g.md.coop) {
+    if (!g.deathmatch && !g.md.coop && (g.gameMode < 0 || g.gameMode == kGameModeGangWars)) {
         // Gang Wars: the round and what it asks for (the story, and with it the kinds of rounds, differs per match).
         static const char* const kKinds[] = {"hidden target", "bomb", "kidnap", "siege (checkpoints)", "transit (checkpoint)", "team deathmatch",
                                              "finale team deathmatch", "last man standing", "finale last man standing", "total turf", "turf",
@@ -4262,6 +4263,7 @@ void SquadWork(void* thread, unsigned long now) {
         g.level = Call(thread, kGetIndexOfCurrentLevel).Int();
         g.payneKiller = MatchIsPayneKiller();
         if (g.payneKiller) Log("squad: this match is a Payne Killer");
+        g.gameMode = MatchGameMode();
         g.runAndStun = MatchIsRunAndStun();
         if (g.runAndStun) Log("squad: this match is a Run and Stun");
         g.deathmatch = MatchIsDeathmatch();
@@ -4271,6 +4273,7 @@ void SquadWork(void* thread, unsigned long now) {
             g.wanted = g.wanted < kMaxBots ? g.wanted + 1 : g.wanted - 1;
             Log("squad: even teams: %d bot(s) instead of %d, %d players a team", g.wanted, was, (g.wanted + 1) / 2);
         }
+        ModesCoopCheck(now);  // (Dead Men Walking by its game mode: one partner, and no Gang Wars reading of its globals)
         {
             // A player's health comes back in this match (HEALTH REGENERATION on, and not hardcore aiming, as the
             // mode script asks): then a bot's does too.
@@ -4279,7 +4282,7 @@ void SquadWork(void* thread, unsigned long now) {
             g.regenerates = health == 1 && aim != kAimHardcore;
             g.tk.aim = aim;  // (soft lock, free aim or hardcore: how sharp the bots are, toolkit.inc)
             g.recover = g.regenerates && !LabOption("norecover");
-            Log("squad: game mode %d, health regeneration option %d, aiming option %d: a bot's health %s", mode, health, aim,
+            Log("squad: game mode %d (lobby match: %d), health regeneration option %d, aiming option %d: a bot's health %s", mode, g.gameMode, health, aim,
                 g.recover ? "comes back as a player's does" : "does not come back");
         }
         // The bots' looks are asked for now, so that the game has them loaded when the bots come in (bots take the
@@ -4312,6 +4315,13 @@ void SquadWork(void* thread, unsigned long now) {
         }
         if (health <= 0 || health >= g.playerHurtFrom) g.playerHurtSince = 0;
         g.playerHealth = health;
+    }
+    // Lab aid "humanlive": the human's health is put back while the human stands idle in a test (Dead Men Walking's
+    // enemies take an idle human down in the first wave, and the match ends with it).
+    if (player && LabOption("humanlive")) {
+        const uint32_t kSetPedHealthLab = 0x0A325D05;
+        const int health = Call(thread, kGetPedHealth, player).Int();
+        if (health > 0 && health < 150) Call(thread, kSetPedHealthLab, player, 200, 0);
     }
     if (!player || !Living(thread, player)) g.playerSince = 0;
     else if (!g.playerSince) g.playerSince = now ? now : 1, g.appeared[0] = Where(thread, player), g.appearedKnown[0] = true;

@@ -51,6 +51,9 @@ bool MatchIsPayneKiller();
 bool MatchIsRunAndStun();
 // The current match is a Deathmatch of any variant (Payne Killer too): no teams chosen by gang.
 bool MatchIsDeathmatch();
+// The game mode of the match the lobby's list plays now (its place in the manager's list of modes), or -1.
+const int kGameModeDeathmatch = 0, kGameModeTeams = 1, kGameModeGangWars = 2, kGameModeCoop = 3;  // (COOP: Dead Men Walking)
+int MatchGameMode();
 
 // A function of the game at a fixed place in its program file (researched build), or null when its first 28 bytes
 // are not the ones given ("8B 44 ?? ..": two question marks stand for any byte).

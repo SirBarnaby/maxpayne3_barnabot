@@ -200,6 +200,15 @@ bool MatchIsDeathmatch() {
     return MatchVariant() >= 0;
 }
 
+int MatchGameMode() {
+    const uint32_t lobby = GameLobby();
+    uint32_t list = 0;
+    int32_t mode = -1;
+    if (!lobby || !ReadMemory((const uint8_t*)(uintptr_t)lobby + kLobbyList, &list)) return -1;
+    const uint8_t* match = ListCurrentMatch(list);
+    return match && ReadMemory(match + kMatchMode, &mode) && mode >= 0 && mode < 16 ? mode : -1;
+}
+
 uint32_t PieceNameHash(const char* name) {
     uint32_t h = 0;
     for (; *name; ++name) {

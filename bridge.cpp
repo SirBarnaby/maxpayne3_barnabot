@@ -88,6 +88,7 @@ struct Bot {
     // has the new model; the mode script holds the bot for alive all the while.
     bool swapping = false;
     unsigned long waitingSince = 0;  // co-op: since when the mode script has held it for "joined, waiting" (BridgeCoopStep)
+    uint32_t waitingState = 0;       // (the join state it has held since then)
 };
 
 Bot g_bots[kSlots];                  // script thread only
@@ -256,8 +257,14 @@ const int kGameStartedGlobal = 196;  // (what the game's own rule answers with)
 const unsigned long kRefusedMs = 2000;
 unsigned long g_refusedSince = 0;  // since when a bot has waited although the game has started, 0 = none does
 
+bool g_coopMode = false;  // the match is Dead Men Walking (BridgeCoopMode), script thread only
+// A mode's own rule is one of its own functions, at the end of its script; the game's own rule is in the framework at
+// the start, at a place that differs per script build (0x75FF in the versus scripts, 0x7FCB in Dead Men Walking's,
+// where it is the rule already). A rule below this is left alone: kOwnJoinRule could be the middle of a function there.
+const uint32_t kModeRulesFrom = 0x10000;
+
 void KeepJoinRule() {
-    if (g_layout != &kVersus || !g_table) return;  // (the rule and the "started" flag are the versus scripts' globals)
+    if (g_layout != &kVersus || !g_table || g_coopMode) return;  // (the rule and the "started" flag are the versus scripts' globals)
     auto rule = (uint8_t*)BridgeGlobal(kJoinRuleGlobal);
     const uint8_t* started = BridgeGlobal(kGameStartedGlobal);
     if (!rule || !IsWritableMemory(rule, 4) || !started || !IsReadableMemory(started, 4)) return;
@@ -274,7 +281,7 @@ void KeepJoinRule() {
     else if (!g_refusedSince) g_refusedSince = tick;
     const bool refused = g_refusedSince && tick - g_refusedSince >= kRefusedMs;
     const uint32_t now = Word(rule);
-    if (refused && !g_modeJoinRule && now && now != kOwnJoinRule && now < kScriptCodeMost) {
+    if (refused && !g_modeJoinRule && now && now != kOwnJoinRule && now >= kModeRulesFrom && now < kScriptCodeMost) {
         g_modeJoinRule = now;
         WriteMemory(rule, kOwnJoinRule);
         Log("bridge: this mode lets nobody in after its start (rule 0x%X); the game's own rule stands in until the bots are in", (unsigned)now);
@@ -292,6 +299,7 @@ bool g_quitAsked = false;  // the bodies were taken out for the pause menu's "qu
 
 void ForgetBots(const char* why) {
     g_leaving = g_quitAsked = false;
+    g_coopMode = false;
     g_modeJoinRule = 0;
     g_refusedSince = 0;
     bool any = false;
@@ -1163,11 +1171,58 @@ void BridgeRespawnStep(void* thread, uint32_t slot, unsigned long deadForMs) {
 const uint32_t kCoopWaiting = 3;
 const unsigned long kCoopInAfterMs = 1500;
 
+void BridgeCoopMode(bool on) { g_coopMode = on; }
+
+// Dead Men Walking as the game runs it now (the update's script of the alleys map, payne_grit_startup) is built on the
+// versus scripts' framework and table. A player who joins gets join state 1 (the row set back), and the join callback
+// (sub_3702) places a player only once the game has started (global 196): state 2, then 3. Nothing takes a player on
+// from 1 or 3. Only those who were there when the script started are let in: they wait in state 4 (shown as down on
+// the score list) until the second chance 3 s after the start (JoinSecondChance: the join rule, state 0, a spawn
+// point; it sets global 196's third word when done) or the next placing of everybody. A bot always joins after the
+// script started, so once the script is done with its joining (the row's died event made):
+//   state 1: 4, as if it had been there from the start; the game's second chance lets it in when the waves begin.
+//            When that chance has passed already: 0 (it is in play beside the human, where its body was made).
+//   state 3: 0, as the second chance does (the callback has placed it already).
+// The test of 2026-11-30 (r227): seven bots joined 20 s before the start and stayed in state 1 all match.
+const uint32_t kGritJoined = 1, kGritPlaced = 3, kGritWaiting = 4;
+const int kSecondChanceDoneGlobal = kGameStartedGlobal + 2;
+
+void GritJoinStep(uint32_t slot, const uint8_t* row, const uint8_t* human, unsigned long now) {
+    Bot& bot = g_bots[slot];
+    const uint32_t state = Word(row + Lay().joinState);
+    const bool settable = (state == kGritJoined && Word(row + Lay().diedEvent)) || state == kGritPlaced;
+    if (!settable || !Word(human + Lay().active) || Word(human + Lay().joinState) != 0 || LabOption("nocoopin")) {
+        bot.waitingSince = 0;
+        return;
+    }
+    if (!bot.waitingSince || bot.waitingState != state) {
+        bot.waitingSince = now ? now : 1;
+        bot.waitingState = state;
+        return;
+    }
+    if (now - bot.waitingSince < kCoopInAfterMs) return;
+    const uint8_t* done = BridgeGlobal(kSecondChanceDoneGlobal);
+    const bool chancePassed = done && Word(done) != 0;
+    const uint32_t next = state == kGritJoined && !chancePassed ? kGritWaiting : 0;
+    uint8_t* at = (uint8_t*)row + Lay().joinState;
+    if (IsWritableMemory(at, 4) && WriteMemory(at, next)) {
+        Log("bridge: slot %u joined Dead Men Walking after its start and was held in join state %u for %lu ms; now %u (%s)", (unsigned)slot, (unsigned)state,
+            now - bot.waitingSince, (unsigned)next,
+            next == kGritWaiting ? "waits as a player there from the start does; the game's second chance lets it in" : "in play, as the second chance does");
+    }
+    bot.waitingSince = 0;
+}
+
 void BridgeCoopStep(void* thread, uint32_t slot, unsigned long now) {
-    if (g_layout != &kCoop || g_leaving || !IsBot(slot)) return;
+    if (g_leaving || !IsBot(slot)) return;
     const uint8_t* row = Row(slot);
     const uint8_t* human = Row(0);
     if (!row || !human || !Word(row + Lay().active)) return;
+    if (g_layout == &kVersus) {
+        if (g_coopMode) GritJoinStep(slot, row, human, now);
+        return;
+    }
+    if (g_layout != &kCoop) return;
     Bot& bot = g_bots[slot];
     if (Word(row + Lay().joinState) == kCoopWaiting && Word(human + Lay().active) && Word(human + Lay().joinState) == 0) {
         if (!bot.waitingSince) {

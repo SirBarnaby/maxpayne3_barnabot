@@ -341,17 +341,38 @@ struct CoopFoeSeen {
 
 bool IsCoopFoe(int group) { return group == 3 || group == 4; }
 
+// The update's Dead Men Walking script (versus framework, payne_grit_startup) keeps its enemies in global 6134: ten
+// rows of 16 words, the ped first, then "made" (1) and its state (2: in the fight; 1 and 3 are held for spawning
+// and released). Every one of them is in relationship group 3 (sub_206D4).
+const int kGritEnemiesGlobal = 6134, kGritEnemyWords = 16, kGritEnemyMade = 1, kGritEnemyState = 2, kGritEnemyFighting = 2, kGritEnemyMost = 10;
+
+// The enemy in row `i` of the script's own table, or 0 (one that is not there, or not in the fight).
+uint32_t CoopFoeAt(int i) {
+    if (BridgeCoop()) {
+        const int row = kCoopEnemiesGlobal + 1 + i * kCoopEnemyWords;
+        const uint32_t foe = (uint32_t)GlobalInt(row, 0);
+        return foe && GlobalInt(row + kCoopEnemyIn, 0) && IsCoopFoe(GlobalInt(row + kCoopEnemyGroup, -1)) ? foe : 0;
+    }
+    const int row = kGritEnemiesGlobal + 1 + i * kGritEnemyWords;
+    const uint32_t foe = (uint32_t)GlobalInt(row, 0);
+    return foe && GlobalInt(row + kGritEnemyMade, 0) && GlobalInt(row + kGritEnemyState, -1) == kGritEnemyFighting ? foe : 0;
+}
+
+int CoopFoeRows() {
+    if (BridgeCoop()) return std::min(std::min(GlobalInt(kCoopEnemyCountGlobal, 0), GlobalInt(kCoopEnemiesGlobal, 0)), kCoopEnemyMost);
+    return std::min(GlobalInt(kGritEnemiesGlobal, 0), kGritEnemyMost);
+}
+
 // The enemy to fight: one in sight before one out of sight, the nearer before the farther, and the one it fights
 // already unless another is clearly nearer.
 bool CoopFoe(void* thread, Member& member, uint32_t handle, const Spot& here, bool humanThere, const Spot& human, CoopFoeSeen* out) {
-    const int count = std::min(std::min(GlobalInt(kCoopEnemyCountGlobal, 0), GlobalInt(kCoopEnemiesGlobal, 0)), kCoopEnemyMost);
+    const int count = CoopFoeRows();
     CoopFoeSeen best, current;
     bool haveBest = false, haveCurrent = false;
     int seen = 0;
     for (int i = 0; i < count; ++i) {
-        const int row = kCoopEnemiesGlobal + 1 + i * kCoopEnemyWords;
-        const uint32_t foe = (uint32_t)GlobalInt(row, 0);
-        if (!foe || !GlobalInt(row + kCoopEnemyIn, 0) || !IsCoopFoe(GlobalInt(row + kCoopEnemyGroup, -1))) continue;
+        const uint32_t foe = CoopFoeAt(i);
+        if (!foe) continue;
         if (!Living(thread, foe) || Call(thread, kGetPedHealth, foe).Int() <= 0) continue;
         ++seen;
         const Spot at = Where(thread, foe);
@@ -461,16 +482,18 @@ void CoopPartner(void* thread, Member& member, uint32_t handle, const Spot& here
 // with the lab word "nocoop".
 void ModesCoopCheck(unsigned long now) {
     (void)now;
-    if (g.md.coop || !BridgeCoop()) return;
+    if (g.md.coop || !(BridgeCoop() || g.gameMode == kGameModeCoop)) return;
     g.md.coop = true;
     const int before = g.wanted;
     g.wanted = LabOption("nocoop") ? g.count : std::min(g.wanted, std::max(kCoopPartners, g.count));
-    Log("squad: this is a Dead Men Walking match (co-op): %d partner bot(s) for the human (%d were wanted); bots fight the mode's enemies", g.wanted, before);
+    Log("squad: this is a Dead Men Walking match (co-op, %s): %d partner bot(s) for the human (%d were wanted); bots fight the mode's enemies",
+        g.gameMode == kGameModeCoop ? "by the lobby's game mode" : "by its script's table", g.wanted, before);
 }
 
 // ---- Hooks from squad.cpp -------------------------------------------------------------------------------------
 
 void ModesTick(void* thread, unsigned long now) {
+    BridgeCoopMode(g.md.coop);
     if (g.md.coop) {
         for (int i = 0; i < g.count; ++i) BridgeCoopStep(thread, g.members[i].slot, now);
         return;

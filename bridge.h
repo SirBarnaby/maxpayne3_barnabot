@@ -101,6 +101,9 @@ bool BridgeTableKnown();
 // True when that table is Dead Men Walking's: a co-op match with the human's partners against the mode script's own
 // enemies. The versus modes' globals mean nothing there.
 bool BridgeCoop();
+// The match is Dead Men Walking by its game mode (the lobby's match), whichever table its script has: set by the
+// squad each tick. The update's DMW script keeps the versus scripts' table and globals.
+void BridgeCoopMode(bool on);
 // Co-op only, for each bot every tick: lets a bot that joined after the start into play, and answers its spawn
 // stream requests (see bridge.cpp).
 void BridgeCoopStep(void* thread, uint32_t slot, unsigned long now);
