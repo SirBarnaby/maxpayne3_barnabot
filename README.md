@@ -13,7 +13,9 @@ Offline bots for Max Payne 3 multiplayer. Host a LAN match alone and the empty s
   - In Payne Killer a bot can become Max or Passos and gets their weapons, *(new)* and their look.
   - In Run and Stun a bot can be the stunner, *(new)* with the stunner's look.
   - In Gang Wars bots fetch and carry the bags, go for the checkpoints, plant, guard and defuse the bombs, and go for the hidden target. *(new)* In turf and total turf rounds they spread over the territories. In delivery rounds one carrier per team takes the bag to the drop-off. In last man standing rounds they stay with a team mate and the last one holds a strong spot.
-- *(new)* **Dead Men Walking.** One bot joins you as a co-op partner. It keeps beside you, aims where you look, and fights the mode's own enemies near you.
+- **Dead Men Walking.** The co-op mode is in the LAN list (Soft Lock and Free Aim), with its own card and both maps, Hoboken Alleys and Tietê River Docks. The game leaves it out of LAN; the plugin adds it from the game's own data and texts. One bot joins you as your partner.
+  - It keeps beside you, aims where you look, and fights the mode's own enemies near you. It holds its ground within a few metres of you rather than charging, and takes cover or falls back to you when hurt.
+  - When you are captured it comes to free you, and when it is captured it waits for you to free it.
 - *(new)* **Even teams.** In team modes one bot more joins when needed, so both teams have as many players.
 
 ### How bots play
