@@ -109,6 +109,37 @@ int main() {
         printf("door frame: route of %d point(s), cuts the corner by %.2f m\n", m, worst);
         assert(m >= 4 && worst <= 0.45f);
     }
+    {   // what a fighter can reach from where it stands: only along walked links, the nearest by way first, and
+        // the way to each. From the door frame's start: the corner comes before the far side of the door.
+        int reach[16], way[8];
+        const int reached = WalkMapReach(-1, {200, 0, 0}, 7.0f, reach, 16);
+        assert(reached >= 3);
+        float before = 0;
+        for (int i = 0; i < reached; ++i) {
+            const int count = WalkMapWayTo(reach[i], way, 8);
+            assert(count >= 2 && way[count - 1] == reach[i]);
+            float length = 0;
+            for (int k = 0; k + 1 < count; ++k) {
+                assert(WalkMapLinked(way[k], way[k + 1]) && !WalkMapLinkSeen(way[k], way[k + 1]));
+                length += Between(WalkMapSpot(way[k]), WalkMapSpot(way[k + 1]));
+            }
+            assert(length <= 7.0f && length >= before - 0.001f);
+            before = length;
+        }
+        const Spot far = WalkMapSpot(reach[reached - 1]);
+        printf("reach: %d point(s) within 7 m of way from the door frame's start, the farthest at (%.1f, %.1f) after %.1f m\n", reached, far.x, far.y, before);
+        assert(far.y > 2.0f && far.x > 201.0f);
+        // a way with more points than asked for is not given, and none after another search
+        assert(WalkMapWayTo(reach[reached - 1], way, 2) == 0);
+        int r[8];
+        WalkMapRoute(-1, {200, 0, 0}, -1, {201.4f, 6, 0}, r, 8);
+        assert(WalkMapWayTo(reach[0], way, 8) == 0);
+        // across the glass (seen links only) nothing is reached: from one lane only that lane's points
+        const int lane = WalkMapReach(-1, {34, 12.2f, 0}, 4.0f, reach, 16);
+        for (int i = 0; i < lane; ++i) assert(WalkMapSpot(reach[i]).y > 11.0f);
+        printf("reach: %d point(s) from the lane beside the glass, none beyond it\n", lane);
+        assert(lane >= 2);
+    }
     // save, load, same answers
     int points = WalkMapPoints(), links = WalkMapLinks();
     WalkMapSave();

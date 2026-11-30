@@ -47,6 +47,13 @@ Spot WalkMapSpot(int point);
 // than `height` higher or lower; -1 when there is none.
 int WalkMapPointNear(const Spot& at, float atLeast, float within, float height);
 
+// The points this fighter can walk to from where it stands along links that somebody has walked, no more than
+// `within` metres of way off, the nearest by way first (at most `max`). For a place to step to in a fight.
+int WalkMapReach(int walker, const Spot& here, float within, int* out, int max);
+// The way to one of those points: the points from the one the fighter stands at (first) to that one (last). 0 when
+// the way has more than `max` points, or when another search was made since WalkMapReach.
+int WalkMapWayTo(int point, int* out, int max);
+
 // Links by sight. A walker standing on a point of its own trail asks which near points on its level are not linked
 // to that point yet (the nearest first, into `out`); the caller checks which of them the fighter can see, and each
 // one seen is linked with WalkMapSightLink. A link that turns out not to be walkable is not made by sight again.

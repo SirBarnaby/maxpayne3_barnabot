@@ -35,6 +35,7 @@ const uint32_t kTaskGoToCoordWhileShooting = 0x424FED42;  // (body, x, y, z, num
 // How a fighter fires: its own pattern (on/off), shots in a burst (from, to), seconds between two shots and between
 // two bursts (from, to), and "every shot goes where it aims" (on/off). All plain setters of the fighter's AI record.
 const uint32_t kSetPedDucking = 0xB90353D7, kReloadPedWeapons = 0x9E1C4C76;  // (body, on), (body)
+const uint32_t kIsPedDucking = 0x9199C77D;  // (body)
 const uint32_t kTaskAimGunAtPed = 0x3B4CA777;                               // (body, opponent, ms, yes/no)
 // The game's own order for walking a row of points one after the other without stopping at each: a script empties
 // the route, adds up to eight points and hands the route to a fighter (pace 2 walk, 3 run; the last number 0 = once).
@@ -616,7 +617,12 @@ struct Member {
     unsigned long hideUntil = 0;      // cover: until then it stays out of its opponent's sight (Hides)
     uint32_t hideTarget = 0;          // ... the opponent it hides from
     Spot hideFrom;                    // ... where it stood before, and steps out to again
+    bool hideStraight = false;        // ... and whether the way between the two is a straight one
     bool ducked = false;              // ... it has been told to duck
+    unsigned long duckAskAt = 0;      // ... and the game is asked then whether it did (0: not asked)
+    unsigned long hideNotBefore = 0;  // ... a place is not looked for again before then
+    Spot hidPlace;                    // ... the place it hid in last, good until the opponent finds it there
+    unsigned long hidAt = 0;          // ... and when (0: none)
     unsigned long followNotBefore = 0;
     Spot anchorAt;                    // an anchor: the place it holds until anchorUntil (Hold)
     unsigned long anchorUntil = 0, anchorNotBefore = 0;
@@ -750,6 +756,8 @@ struct Squad {
     // move bodies on this map, a plain walk is used.
     int moves = 0, movesNowhere = 0, movesThatHurt = 0, movesNoRoom = 0, movesFired = 0;
     int nowhere = 0, hides = 0;  // bots started again somewhere else (GoesNowhere); times a bot waited out of sight (Hides)
+    int hidesAside = 0, hidesByWay = 0, hidesBack = 0, hidesNone = 0;  // where hurt bots found their place out of sight (GoesToHide)
+    int ducksSeen = 0;           // ... and how many of those waiting the game said had ducked
     int routeOrders = 0, routeMoved = 0, routeStood = 0;  // point route orders in this match; those looked at again that moved the bot, or left it standing
     bool routeTaskOff = false;                            // ... the game's point route does not move bodies here: straight orders
     int routesLogged = 0;
@@ -1004,9 +1012,10 @@ void NewBody(void* thread, Member& member, uint32_t handle, unsigned long now) {
     member.doing = Doing::Nothing;
     member.target = kSlots;
     member.exploringSince = member.progressAt = member.lastOrder = member.pushUntil = member.lyingSince = 0;
-    member.nowhereSince = member.hideUntil = 0;
+    member.nowhereSince = member.hideUntil = member.hideNotBefore = member.hidAt = 0;
     member.ducked = false;
-    member.routeCount = 0;
+    member.routeCount = member.orderedCount = 0;
+    member.trialAt = 0;
     member.exploreOnTrail = false;
     WalkMapLost((int)member.slot);
     Call(thread, kRequestWeapon, WeaponWanted(member)->hash);  // so that the game has it loaded when the body is armed
@@ -2728,7 +2737,8 @@ bool TakeCover(void* thread, Member& member, uint32_t handle, const Spot& here, 
 //  - from the third step up a bot also keeps the distance that suits its weapon: closer with a shotgun, away from
 //    an opponent that is upon it with a rifle, and nobody can tell which side it takes next;
 //  - from the fourth it turns round when it is hit on the move;
-//  - the top two step to where the opponent cannot see them when they are hurt, and come out again gun up.
+//  - the top three go to where the opponent cannot see them when they are hurt, and come out again gun up
+//    (GoesToHide).
 // On a map where that task moves nobody a plain walk is used instead: learned per match (kMovesToJudge).
 const unsigned long kMoveTakesMs = 1500;
 const float kMoveThere = 0.8f, kMovedAtLeast = 0.7f, kMoveBias = 0.6f;
@@ -2751,7 +2761,7 @@ bool MovePlace(void* thread, uint32_t handle, const Spot& here, float towardX, f
 
 // True while a move between two bursts is under way: the bot gets no other order then. `sameTarget`: it was
 // already fighting this opponent at its last thought.
-bool FightMove(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t target, uint32_t targetHandle, int targetHealth,
+bool FightMove(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t targetHandle, int targetHealth,
                bool sameTarget, unsigned long now) {
     bool turn = false;
     if (member.moveUntil) {
@@ -2801,17 +2811,7 @@ bool FightMove(void* thread, Member& member, uint32_t handle, const Spot& here, 
     along = std::max(-1.0f, std::min(1.0f, along + member.traits->leans));
     const float step = wild ? member.skill->step * (0.6f + 0.1f * (float)Dice(9)) : member.skill->step;
     Spot to{};
-    bool found = false, hides = false;
-    if (kHideMs[member.skill - kSkills] && Well(member.health) < kHurtHides && !LabOption("nohide")) {
-        // Hurt: out of the opponent's sight, to either side, straight or falling back.
-        for (int i = 0; i < 4 && !found; ++i) {
-            const int tried = i & 1 ? -side : side;
-            Spot place{};
-            if (!MovePlace(thread, handle, here, towardX, towardY, tried, i < 2 ? 0.0f : -kMoveBias, step, &place)) continue;
-            if (Call(thread, kHasPedClearLosToSphere, targetHandle, place.x, place.y, place.z, 0.5f).Bool()) continue;
-            to = place, side = tried, found = hides = true;
-        }
-    }
+    bool found = false;
     for (int i = 0; i < 4 && !found; ++i) {
         const int tried = i & 1 ? -side : side;
         if (!MovePlace(thread, handle, here, towardX, towardY, tried, along, i < 2 ? step : step * 0.5f, &to)) continue;
@@ -2835,12 +2835,6 @@ bool FightMove(void* thread, Member& member, uint32_t handle, const Spot& here, 
     } else {
         // (The values after the opponent are the ones the story's scripts pass for their enemies.)
         Call(thread, kTaskGoToCoordWhileAimingAtPed, handle, to.x, to.y, to.z, targetHandle, 3, 1, 0.5f, 0, 1, 0);
-    }
-    if (hides && LabOption("movelog")) Log("squad: %s (health %d) steps out of the sight of the player in slot %u", member.name, member.health, (unsigned)target);
-    if (hides) {
-        member.hideUntil = now + kMoveTakesMs + kHideMs[member.skill - kSkills];
-        member.hideTarget = target;
-        member.hideFrom = here;
     }
     member.moveSide = side;
     member.moveFrom = here;
@@ -2897,10 +2891,20 @@ bool GoesNowhere(void* thread, Member& member, uint32_t handle, const Spot& here
 }
 
 // Cover by a bot's own judgement. The game's cover task puts none of these bodies into cover, so a hurt bot of the
-// better skills uses what the map gives it: it steps to where its opponent cannot see it (FightMove), ducks there
-// with its gun toward them, reloads, takes a painkiller if it has one, and steps out again to fire. It comes out
-// early when the opponent comes round or close, and at once when it is well again.
+// better skills uses what the map gives it. It looks for the nearest place its opponent cannot see: the place it
+// hid in a moment ago, a step to either side, a place that somebody has walked to from where it stands (the walk
+// map knows the way: round a corner, through a door), or failing those two steps off or straight back. It runs
+// there, ducks with its gun toward the opponent, reloads, takes a painkiller if it has one, and comes out again
+// to fire a burst; still hurt, it goes back in. It gives the place up when the opponent comes round or close, and
+// at once when it is well again.
 const float kHideWell = 0.85f, kHideBreak = 5.0f;
+const float kHideWithin = 9.0f;            // how long a way it takes to a place out of sight
+const float kHideApart = 1.5f;             // a place along a walked way lies at least this far from where it stands
+const float kHideRunsAt = 3.0f;            // the metres a second it is trusted to make on that way
+const unsigned long kHideSoughtMs = 1200;  // a place is looked for this often at most
+const unsigned long kHideKnownMs = 30000;  // the place it hid in last is tried first for this long
+const int kHideReach = 24, kHideSights = 14;  // per search: walk map points looked at, looks from the opponent's eyes
+const unsigned long kDuckTakesMs = 700;    // after this long a body told to duck is down
 
 void StandUp(void* thread, Member& member, uint32_t handle) {
     if (member.ducked) Call(thread, kSetPedDucking, handle, 0);
@@ -2908,23 +2912,140 @@ void StandUp(void* thread, Member& member, uint32_t handle) {
     member.hideUntil = 0;
 }
 
+// Whether the opponent, standing `there` and `apart` from the bot, cannot see this place, and it is not so near
+// them that the bot would have to fight at once. Each look from the opponent's eyes is taken off `sights`.
+bool OutOfSight(void* thread, uint32_t targetHandle, const Spot& there, float apart, const Spot& place, int* sights) {
+    if (*sights <= 0 || Between(place, there) < std::max(kHideBreak + 1.0f, 0.6f * apart)) return false;
+    --*sights;
+    return !Call(thread, kHasPedClearLosToSphere, targetHandle, place.x, place.y, place.z, 0.5f).Bool();
+}
+
+// A hurt bot that its opponent can see looks for a place out of their sight and sets off for it. True: it is on
+// its way (Hides takes it from there).
+bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t target, uint32_t targetHandle, unsigned long now) {
+    const unsigned long waits = kHideMs[member.skill - kSkills];
+    if (!waits || member.hideUntil || member.special || now < member.hideNotBefore || LabOption("nohide")) return false;
+    if (!member.lastClear || !member.health || Well(member.health) >= kHurtHides || member.lastDistance < kHideBreak + 1.0f) return false;
+    member.hideNotBefore = now + kHideSoughtMs;
+    const Spot there = Where(thread, targetHandle);
+    float towardX = there.x - here.x, towardY = there.y - here.y;
+    const float apart = std::sqrt(towardX * towardX + towardY * towardY);
+    if (apart < 0.5f) return false;
+    towardX /= apart, towardY /= apart;
+    const float step = member.skill->step;
+    const int first = Dice(2) ? 1 : -1;
+    int sights = kHideSights;
+    Spot to{};
+    int way[kRouteHolds + 1], wayCount = 0;  // the walk map's points to the place, the one it stands at first (none: straight there)
+    const char* how = nullptr;
+    int* counted = nullptr;
+    // The place it hid in last.
+    if (member.hidAt && now - member.hidAt < kHideKnownMs && member.hideTarget == target && BetweenFlat(here, member.hidPlace) <= step + 1.0f &&
+        std::fabs(member.hidPlace.z - here.z) < 1.0f && BetweenFlat(here, member.hidPlace) > kMoveThere &&
+        Call(thread, kHasPedClearLosToSphere, handle, member.hidPlace.x, member.hidPlace.y, member.hidPlace.z, 0.5f).Bool() &&
+        OutOfSight(thread, targetHandle, there, apart, member.hidPlace, &sights)) {
+        to = member.hidPlace, how = "back where it hid before", counted = &g.hidesBack;
+    }
+    // A step to a side, straight or falling back.
+    for (int i = 0; i < 4 && !how; ++i) {
+        Spot place{};
+        if (!MovePlace(thread, handle, here, towardX, towardY, i & 1 ? -first : first, i < 2 ? 0.0f : -kMoveBias, step, &place)) continue;
+        if (OutOfSight(thread, targetHandle, there, apart, place, &sights)) to = place, how = "a step aside", counted = &g.hidesAside;
+    }
+    // Where somebody has walked to from here, the nearest by way first.
+    if (!how && PointRoutes()) {
+        int reach[kHideReach];
+        const int reached = WalkMapReach((int)member.slot, here, kHideWithin, reach, kHideReach);
+        for (int i = 0; i < reached && !how && sights > 0; ++i) {
+            const Spot place = WalkMapSpot(reach[i]);
+            if (BetweenFlat(here, place) < kHideApart || !OutOfSight(thread, targetHandle, there, apart, place, &sights)) continue;
+            wayCount = WalkMapWayTo(reach[i], way, kRouteHolds + 1);
+            if (wayCount >= 2) to = place, how = "along a walked way", counted = &g.hidesByWay;
+        }
+        if (!how) wayCount = 0;
+    }
+    // Two steps off to a side, or straight back.
+    for (int i = 0; i < 6 && !how; ++i) {
+        Spot place{};
+        const int side = i >= 4 ? 0 : i & 1 ? -first : first;
+        const float along = i >= 4 ? -1.0f : i < 2 ? 0.0f : -kMoveBias;
+        const float far = std::min(kHideWithin, i == 4 ? step : 2.0f * step);
+        if (!MovePlace(thread, handle, here, towardX, towardY, side, along, far, &place)) continue;
+        if (OutOfSight(thread, targetHandle, there, apart, place, &sights)) to = place, how = i >= 4 ? "straight back" : "two steps aside", counted = &g.hidesAside;
+    }
+    if (!how) {
+        ++g.hidesNone;
+        if (LabOption("movelog")) Log("squad: %s (health %d) finds no place out of the sight of the player in slot %u", member.name, member.health, (unsigned)target);
+        return false;
+    }
+    ++*counted;
+    float length = BetweenFlat(here, to);
+    if (wayCount) {
+        // Along the way: from the point it stands at when it is off the first stretch (round a corner the straight
+        // line to the stretch's end may lead through the wall), else from the stretch's end.
+        const Spot a = WalkMapSpot(way[0]), b = WalkMapSpot(way[1]);
+        const bool onStretch = OffLine(here, a, b) <= kOnStretch || BetweenFlat(here, a) <= kAtRoutePoint;
+        Call(thread, kTaskFlushRoute);
+        Spot from = here;
+        length = 0;
+        for (int i = onStretch ? 1 : 0; i < wayCount; ++i) {
+            const Spot point = WalkMapSpot(way[i]);
+            Call(thread, kTaskExtendRoute, point.x, point.y, point.z);
+            length += Between(from, point);
+            from = point;
+        }
+        Call(thread, kTaskFollowPointRoute, handle, 3, 0);
+    } else if (length <= step + 0.5f && !g.movePlain && !LabOption("moveplain")) {
+        // (The values after the opponent are the ones the story's scripts pass for their enemies.)
+        Call(thread, kTaskGoToCoordWhileAimingAtPed, handle, to.x, to.y, to.z, targetHandle, 3, 1, 0.5f, 0, 1, 0);
+    } else {
+        Call(thread, kTaskGoStraightToCoord, handle, to.x, to.y, to.z, 3, 20000);
+    }
+    const unsigned long takes = std::max(kMoveTakesMs, 500 + (unsigned long)(length / kHideRunsAt * 1000.0f));
+    if (LabOption("movelog")) {
+        Log("squad: %s (health %d) goes out of the sight of the player in slot %u: %s, %.1f m of way to (%.1f, %.1f, %.1f)", member.name,
+            member.health, (unsigned)target, how, length, to.x, to.y, to.z);
+    }
+    member.hideUntil = now + takes + waits;
+    member.hideTarget = target;
+    member.hideFrom = here;
+    member.hideStraight = wayCount <= 2;
+    member.moveFrom = here;
+    member.moveTo = to;
+    member.moveUntil = now + takes;
+    member.routeCount = member.orderedCount = 0;
+    member.lastOrder = now;
+    return true;
+}
+
 // True while the bot is on its way out of sight or waits there.
 bool Hides(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t target, uint32_t targetHandle, unsigned long now) {
     if (!member.hideUntil) return false;
     const bool arrived = !member.moveUntil || now >= member.moveUntil || BetweenFlat(here, member.moveTo) <= kMoveThere;
-    if (target != member.hideTarget || now >= member.hideUntil || Well(member.health) >= kHideWell || member.lastDistance < kHideBreak ||
-        (arrived && member.lastClear)) {
-        const bool out = target == member.hideTarget && !member.lastClear && member.lastDistance >= kHideBreak;
+    const bool found = arrived && member.lastClear;
+    if (target != member.hideTarget || now >= member.hideUntil || Well(member.health) >= kHideWell || member.lastDistance < kHideBreak || found) {
+        // Out again to fire, the way it came, when the opponent is still where they were; else it fights from here.
+        const bool out = target == member.hideTarget && !member.lastClear && member.lastDistance >= kHideBreak && member.hideStraight &&
+                         BetweenFlat(here, member.moveTo) <= kMoveThere;
         if (LabOption("movelog")) {
             Log("squad: %s (health %d) %s", member.name, member.health, out ? "steps out again to fire" : "gives its place out of sight up");
         }
+        // (A place the opponent has found, or that it never got to, is no place to come back to.)
+        if (found || BetweenFlat(here, member.moveTo) > kMoveThere) member.hidAt = 0;
+        else member.hidPlace = member.moveTo, member.hidAt = now;
         StandUp(thread, member, handle);
         member.moveUntil = 0;
+        member.lastOrder = 0;
+        // (Still hurt, it may go back in after a burst.)
+        member.hideNotBefore = now + member.skill->burstMs + kHideSoughtMs;
         if (!out) return false;
+        const float length = BetweenFlat(here, member.hideFrom);
+        const unsigned long takes = std::max(kMoveTakesMs, 500 + (unsigned long)(length / kHideRunsAt * 1000.0f));
         Call(thread, kTaskGoToCoordWhileAimingAtPed, handle, member.hideFrom.x, member.hideFrom.y, member.hideFrom.z, targetHandle, 3, 1, 0.5f, 0, 1, 0);
+        member.hideNotBefore += takes;
         member.moveFrom = here;
         member.moveTo = member.hideFrom;
-        member.moveUntil = now + kMoveTakesMs;
+        member.moveUntil = now + takes;
         member.moveFired = false;
         member.moveHealth = member.health;
         member.moveTargetHealth = member.targetHealth;
@@ -2938,7 +3059,11 @@ bool Hides(void* thread, Member& member, uint32_t handle, const Spot& here, uint
         Call(thread, kSetPedDucking, handle, 1);
         Call(thread, kTaskAimGunAtPed, handle, targetHandle, (int)(member.hideUntil - now), 0);
         Call(thread, kReloadPedWeapons, handle);
+        member.duckAskAt = now + kDuckTakesMs;
         if (LabOption("movelog")) Log("squad: %s (health %d) waits out of the sight of the player in slot %u", member.name, member.health, (unsigned)target);
+    } else if (member.ducked && member.duckAskAt && now >= member.duckAskAt) {
+        member.duckAskAt = 0;
+        if (Call(thread, kIsPedDucking, handle).Bool()) ++g.ducksSeen;
     }
     return true;
 }
@@ -3135,7 +3260,8 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     member.exploringSince = 0;
     if (member.lastClear) member.lastClearAt = now, member.lastClearWhom = target;
     if (ThrowGrenade(thread, member, handle, here, target, targetHandle, now)) return;
-    if (Hides(thread, member, handle, here, target, targetHandle, now)) {
+    if (Hides(thread, member, handle, here, target, targetHandle, now) ||
+        (!g.runAndStun && GoesToHide(thread, member, handle, here, target, targetHandle, now))) {
         member.doing = Doing::Shooting;
         member.target = target;
         return;
@@ -3193,7 +3319,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         } else if (doing == Doing::Melee) {
             Call(thread, kTaskMeleeLite, handle, targetHandle, 1);
             member.lastMelee = member.lastOrder = now;
-        } else if (FightMove(thread, member, handle, here, target, targetHandle, targetHealth, sameTarget && member.doing == Doing::Shooting, now)) {
+        } else if (FightMove(thread, member, handle, here, targetHandle, targetHealth, sameTarget && member.doing == Doing::Shooting, now)) {
             // (on the move between two bursts)
         } else if (!sameTarget || member.doing != Doing::Shooting || now - member.lastOrder >= member.skill->burstMs + member.skill->pauseMs) {
             Call(thread, kAddAmmoToPed, handle, member.weapon->hash, kStartAmmo / 10, 0);
@@ -3631,7 +3757,12 @@ void SquadWork(void* thread, unsigned long now) {
             Log("squad: in that match bots got %d point route order(s); of those looked at again %d moved the bot and %d left it standing%s", g.routeOrders,
                 g.routeMoved, g.routeStood, g.routeTaskOff ? " (straight orders were used after that)" : "");
         }
-        if (g.hides || g.nowhere) Log("squad: in that match bots waited out of sight %d time(s); %d time(s) a bot that got nowhere started again elsewhere", g.hides, g.nowhere);
+        if (g.hides || g.nowhere || g.hidesNone) {
+            Log("squad: in that match hurt bots went for a place out of sight %d time(s) (%d a step or two aside, %d along a walked way, %d back "
+                "where they hid before) and waited there %d time(s), ducked %d time(s) by the game's word; %d time(s) they found no such place; "
+                "%d time(s) a bot that got nowhere started again elsewhere",
+                g.hidesAside + g.hidesByWay + g.hidesBack, g.hidesAside, g.hidesByWay, g.hidesBack, g.hides, g.ducksSeen, g.hidesNone, g.nowhere);
+        }
         BridgeMatchOver();
         WalkMapSave();
         RecordsSave();

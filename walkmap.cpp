@@ -167,6 +167,8 @@ const int kMaxShut = 128;
 Shut g_shut[kMaxShut];
 int g_shutCount = 0, g_shutNext = 0;
 int g_putBack = 0;  // links put back when the present file was read (see WalkMapOpen)
+// The point the last WalkMapReach started from, while its ways still stand (kNone after any other search).
+int g_reachedFrom = kNone;
 unsigned long g_now = 0;
 
 bool ShutNow(int a, int b) {
@@ -281,6 +283,7 @@ void WalkMapOpen(const wchar_t* folder, int level) {
     for (Walker& walker : g_walkers) walker = Walker{};
     g_shutCount = g_shutNext = 0;
     g_putBack = 0;
+    g_reachedFrom = kNone;
     swprintf(g_file, sizeof g_file / sizeof g_file[0], L"%lslevel%d.txt", folder, level);
     FILE* file = _wfopen(g_file, L"rb");
     if (!file) return;
@@ -527,6 +530,7 @@ void Reach(int& size, int at, int next, float cost, int goal) {
 // The cheapest way from `start` to `goal` along the links (A*), left in g_from. With `guess`, steps between near
 // points without a link count too. False: there is none; g_state then says which points can be reached at all.
 bool Search(int start, int goal, bool guess) {
+    g_reachedFrom = kNone;
     memset(g_state, 0, (size_t)g_count);
     if (guess) SortIntoCells();
     int size = 0;
@@ -589,6 +593,47 @@ int WalkMapRoute(int walker, const Spot& from, int toWalker, const Spot& to, int
         if (--index < max) out[index] = at;
     }
     return length < max ? length : max;
+}
+
+int WalkMapReach(int walker, const Spot& here, float within, int* out, int max) {
+    if (!g_points || max <= 0) return 0;
+    const int start = StartPoint(walker, here);
+    if (start == kNone) return 0;
+    memset(g_state, 0, (size_t)g_count);
+    int size = 0, found = 0;
+    g_cost[start] = g_rank[start] = 0;
+    g_from[start] = kNone;
+    g_state[start] = 1;
+    HeapPush(size, start);
+    while (size > 0 && found < max) {
+        const int at = HeapPop(size);
+        if (g_state[at] == 2) continue;
+        g_state[at] = 2;
+        if (at != start) out[found++] = at;
+        const Point& p = g_points[at];
+        for (int k = 0; k < p.count; ++k) {
+            const int next = p.links[k];
+            if ((p.seen & (1u << k)) || g_state[next] == 2 || (g_shutCount && ShutNow(at, next)) || TooSteepUp(p.at, g_points[next].at)) continue;
+            const float cost = g_cost[at] + Between(p.at, g_points[next].at);
+            if (cost > within || (g_state[next] == 1 && cost >= g_cost[next])) continue;
+            g_cost[next] = g_rank[next] = cost;
+            g_from[next] = at;
+            g_state[next] = 1;
+            if (size < kMaxPoints) HeapPush(size, next);
+        }
+    }
+    g_reachedFrom = start;
+    return found;
+}
+
+int WalkMapWayTo(int point, int* out, int max) {
+    if (!g_points || g_reachedFrom == kNone || point < 0 || point >= g_count || g_state[point] != 2) return 0;
+    int length = 0;
+    for (int at = point; at != kNone && length <= max; at = g_from[at]) ++length;
+    if (length > max) return 0;
+    int index = length;
+    for (int at = point; at != kNone && index > 0; at = g_from[at]) out[--index] = at;
+    return index == 0 && out[0] == g_reachedFrom ? length : 0;
 }
 
 int WalkMapSightCandidates(int walker, const Spot& here, int* out, int max) {
