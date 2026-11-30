@@ -813,6 +813,7 @@ struct Squad {
     // Experience the mode script gave the human in this match (SquadExperience).
     int xpAwards = 0, xpAsked = 0, xpGiven = 0;
     int quits = 0, replaced = 0, replaceFails = 0;  // bots that left in a huff, and those that came in their place
+    bool vendettaMode = false;                      // the mode script had Vendettas on during the match
     Squad() {
         for (int& v : vendetta) v = -1;
         for (int& v : vendettaNext) v = -1;
@@ -3947,6 +3948,7 @@ void VendettaKill(uint32_t killer, uint32_t victim, unsigned long now) {
     // A new one? (Against the same opponent: it has killed the bot more often than the mode's number of kills, and
     // the bot has hardly paid it back.)
     const int needed = BridgeVendettaKills();
+    if (needed > 0) g.vendettaMode = true;
     if (!IsOurs(victim) || needed <= 0 || !SettingsNow().vendettas || LabOption("novendettas") || g.vendetta[victim] >= 0 || g.vendettaNext[victim] >= 0) return;
     const int team = TeamOf(victim);
     if (team >= 0 && TeamOf(killer) == team) return;
@@ -4186,7 +4188,7 @@ void Summary() {
         Log("squad: native finish in that match: experience %d award(s), %d asked, %d counted (xp %s); Vendettas: %d declared by bots, %d won, %d lost, "
             "%d declared on bots by the human; %d bot(s) left in a huff, %d came in their place%s",
             g.xpAwards, g.xpAsked, g.xpGiven, kXpWords[(int)SettingsNow().xp], g.vendettasDeclared, g.vendettasWon, g.vendettasLost, g.vendettasOnBots,
-            g.quits, g.replaced, BridgeVendettaKills() > 0 ? "" : " (no Vendettas in this mode)");
+            g.quits, g.replaced, g.vendettaMode || g.vendettasDeclared ? "" : " (no Vendettas in this mode)");
     }
     if (g.count) ToolkitSummary();
     if (g.count) BrainSummary(), ModesSummary();

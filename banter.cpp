@@ -28,12 +28,14 @@ const Character kCharacters[] = {
 const float kPerDeath = 0.10f, kSameKillerAgain = 0.20f, kDiedSoonAfterSpawn = 0.15f, kPerKill = -0.15f, kPerRevenge = -0.30f;
 const unsigned long kSoonAfterSpawnMs = 5000, kCalmEveryMs = 10000;
 const float kCalmStep = 0.03f;
-const float kSoreFrom = 0.45f, kHuntFrom = 0.75f;
+// (Tuned 2026-11-30 after the first Deathmatch with 7 bots: about one death a bot every 70 s; with 0.75 and 0.85 a
+// simulation of that match reached the huff in about 1 match of 9 before its dice, and the match had none.)
+const float kSoreFrom = 0.45f, kHuntFrom = 0.65f;
 const unsigned long kGrudgeMs = 60000, kHuntMs = 25000;
 const int kHuntOneIn = 6;      // of the deaths above kHuntFrom
 // Leaving in a huff: from this temper, after dying to the same opponent again, with this many deaths in the match,
 // one time in this many (and one bot a match at most). The line comes at once, the bot goes a moment later.
-const float kQuitFrom = 0.85f;
+const float kQuitFrom = 0.70f;
 const int kQuitDeaths = 5, kQuitOneIn = 3;
 const unsigned long kQuitAfterMinMs = 1500, kQuitAfterSpanMs = 2500;
 // Declaring a Vendetta: from this temper or this grudge.
@@ -93,6 +95,8 @@ unsigned long g_lastLine = 0;
 uint32_t g_dice = 0x9E3779B9u;
 bool g_saidOff = false;
 bool g_quitAllowed = false, g_quitDone = false;  // this match lets one bot leave in a huff; one has
+float g_peakTemper = 0;                           // the highest temper of the match, and whose (for the summary)
+char g_peakName[32] = "";
 
 // Lobby life: the lines of the lobby wait here until they are due, then go to the chat like the others.
 const int kLobbyKept = 16, kLobbyBots = 16;
@@ -195,13 +199,17 @@ void BanterKill(uint32_t killer, const char* killerName, uint32_t victim, const 
         loser.lastKiller = killer;
         loser.streak = 0;
         ++loser.deaths;
+        if (loser.temper > g_peakTemper) g_peakTemper = loser.temper, snprintf(g_peakName, sizeof g_peakName, "%s", loser.name);
+        if (LabOption("moodlog")) Log("banter: %s's temper %.2f after death %d (slot %u%s)", loser.name, loser.temper, loser.deaths, (unsigned)killer, again ? ", again" : "");
         if (share > 0 && Roll(0.3f + 0.7f * loser.character->grudge)) loser.nemesis = killer, loser.nemesisUntil = now + kGrudgeMs;
         if (SettingsNow().rogue && share > 0 && loser.temper >= kHuntFrom && loser.nemesis == killer && Dice(kHuntOneIn) == 0) {
             loser.huntUntil = now + kHuntMs;
             Log("banter: %s has had enough and goes after slot %u for a while (temper %.2f)", loser.name, (unsigned)killer, loser.temper);
         }
-        if (SettingsNow().rogue && share > 0 && g_quitAllowed && !g_quitDone && !LabOption("noquit") && again && loser.temper >= kQuitFrom &&
-            loser.deaths >= kQuitDeaths && (LabOption("quitnow") || Dice(kQuitOneIn) == 0)) {
+        // (Lab word "quitnow": the first bot with 3 deaths leaves, whatever its temper, to see the leaving work.)
+        const bool wants = LabOption("quitnow") ? loser.deaths >= 3
+                                                : again && loser.temper >= kQuitFrom && loser.deaths >= kQuitDeaths && Dice(kQuitOneIn) == 0;
+        if (SettingsNow().rogue && share > 0 && g_quitAllowed && !g_quitDone && !LabOption("noquit") && wants) {
             g_quitDone = true;
             loser.quitAt = now + kQuitAfterMinMs + Dice(kQuitAfterSpanMs);
             Log("banter: %s has had enough of slot %u and leaves the match in a huff (temper %.2f, %d deaths)", loser.name, (unsigned)killer, loser.temper,
@@ -225,6 +233,10 @@ void BanterKill(uint32_t killer, const char* killerName, uint32_t victim, const 
 }
 
 void BanterMatchOver(unsigned long now) {
+    if (Moods() && g_peakName[0])
+        Log("banter: tempers in that match: highest %.2f (%s); bots go after one opponent from %.2f, leave in a huff from %.2f%s", g_peakTemper,
+            g_peakName, kHuntFrom, kQuitFrom, g_quitDone ? " (one did)" : "");
+    g_peakTemper = 0, g_peakName[0] = 0;
     for (Mind& mind : g_minds) {
         if (!mind.in) continue;
         mind.saidAt = 0;

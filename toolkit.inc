@@ -21,6 +21,10 @@ const uint32_t kSetAmmoInClip = 0xA54B0B10, kGetAmmoInPedWeapon = 0x0C755733;  /
 const uint32_t kAddArmourToPed = 0xF686B26E, kGetPedArmour = 0x2CE311A7;     // (body, amount), (body)
 const uint32_t kTaskCombatRoll = 0x8BB401CE;                                  // (body, 0): a roll the way it faces
 const uint32_t kTaskMeleeGrapple = 0x51B6927F, kIsPedFacingPed = 0x0B775838;  // (body, opponent, 1), (body, other, degrees)
+
+// What a whole match showed never works on this computer is not tried again in later matches of the same game
+// (the game's roll moved no bot in the first Deathmatch test, 0 of 5; the roll made the bot stand still under fire).
+bool g_rollsNeverMoved = false, g_throwsNeverLeft = false;
 const uint32_t kPlayPedAmbientSpeech = 0xB4EB114E, kIsAmbientSpeechPlaying = 0x1972E8AA;
 const uint32_t kGetIsPlayerInBulletTime = 0x8E5084AD, kGetIsPlayerShootDodging = 0x1E8970C1;  // (player)
 const uint32_t kTaskSelectWeaponToHand = 0xEF4D8FD9, kSetCurrentPedWeapon = 0xB8278882;         // (body, weapon, 0), (body, weapon, 1)
@@ -717,7 +721,7 @@ uint32_t GrenadeFor(const Member& member) {
 const unsigned long kTakeInHandMs = 600, kThrowTakesMs = 1500;
 unsigned long ToolkitThrowBegins(void* thread, Member& member, uint32_t handle, const Spot& to, unsigned long now) {
     Kit& kit = member.tk;
-    if (g.tk.throwOff || LabOption("nothrowanim") || member.special || kit.grenade == kBetty) return 0;
+    if (g.tk.throwOff || g_throwsNeverLeft || LabOption("nothrowanim") || member.special || kit.grenade == kBetty) return 0;
     Call(thread, kGiveWeaponToPedHolster, handle, kit.grenade, 1, kGrenadeHolster);
     if (Call(thread, kGetAmmoInPedWeapon, handle, kit.grenade).Int() <= 0) {
         g.tk.throwOff = true;
@@ -749,8 +753,8 @@ bool ToolkitThrown(void* thread, Member& member, uint32_t handle) {
     Call(thread, kRemoveWeaponFromPed, handle, kit.grenade);
     Call(thread, kSetCurrentPedWeapon, handle, member.weapon->hash, 1);
     if (!g.tk.throwOff && !g.tk.throwsNative && g.tk.throwsTried >= 3) {
-        g.tk.throwOff = true;
-        Log("squad: none of %d grenades left a bot's hand; bots throw the plugin's way this match", g.tk.throwsTried);
+        g.tk.throwOff = g_throwsNeverLeft = true;
+        Log("squad: none of %d grenades left a bot's hand; bots throw the plugin's way this match and later ones of this game", g.tk.throwsTried);
     }
     return false;
 }
@@ -773,7 +777,7 @@ void ToolkitStand(void* thread, Member& member, uint32_t handle) {
 
 bool ToolkitRoll(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t targetHandle, unsigned long now) {
     Kit& kit = member.tk;
-    if (kit.drop < 5 || g.tk.rollOff || LabOption("noroll") || member.special || g.runAndStun) return false;
+    if (kit.drop < 5 || g.tk.rollOff || (g_rollsNeverMoved && !LabOption("rolllog")) || LabOption("noroll") || member.special || g.runAndStun) return false;
     if ((kit.rollAt && now - kit.rollAt < kRollEveryMs) || member.hideUntil || member.coverUntil || member.moveUntil) return false;
     if (member.lastDistance < kRollFrom || member.lastDistance > kRollTo || Dice(100) >= (uint32_t)kRollChance[member.skill - kSkills]) return false;
     const Spot there = Where(thread, targetHandle);
@@ -980,7 +984,9 @@ void ToolkitEarly(void* thread, Member& member, uint32_t handle, unsigned long n
         if (LabOption("rolllog") || g.tk.rollsJudged <= 2) Log("squad: %s rolled %.1f m", member.name, moved);
         if (!g.tk.rollOff && g.tk.rollsJudged >= kRollsToJudge && g.tk.rollsMoved * 2 < kRollsToJudge) {
             g.tk.rollOff = true;
-            Log("squad: the game's roll moved %d of %d bots; bots do not roll in this match", g.tk.rollsMoved, g.tk.rollsJudged);
+            if (!g.tk.rollsMoved) g_rollsNeverMoved = true;
+            Log("squad: the game's roll moved %d of %d bots; bots do not roll in this match%s", g.tk.rollsMoved, g.tk.rollsJudged,
+                g.tk.rollsMoved ? "" : " or later ones of this game");
         }
     }
     if (kit.grappleCheckAt && now >= kit.grappleCheckAt) {
