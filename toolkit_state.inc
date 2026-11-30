@@ -1,0 +1,95 @@
+// Max Payne 3 KEX, squad.cpp: what a bot has of the player's toolkit (toolkit.inc), kept per bot and per match.
+// Included inside squad.cpp's own namespace, before Member and Squad.
+
+// Bursts, the game's multiplayer streaks. The game keeps a Burst per network player (its record hangs off the
+// player's body), so bots, which are not network players, get the same ones made here. Grounded is left out: it
+// works on the game's own radar and ticker, which bots do not use.
+enum class Burst : int { None = -1, BulletTime, Paranoia, Sneaky, BigDog, TriggerHappy, Intuition, WeaponDealer, DoubleDealer, FreshBlood, Unstoppable, Count };
+const int kBurstKinds = (int)Burst::Count;
+
+// Grenades besides the frag (kGrenade); the flash grenade is what Run and Stun's stunners carry holstered.
+const uint32_t kFlashGrenade = 0xB5028882, kFireGrenade = 0x169E41B2, kSmokeGrenade = 0x89957454, kGasGrenade = 0x9EE23BF3, kBetty = 0x7F689A91;
+
+// Items a player takes into a match besides the weapons, as a bot's bits (Kit::items); what each does is with
+// kItems in toolkit.inc.
+enum : uint32_t {
+    kItemSutures = 1, kItemPills = 2, kItemWalkie = 4, kItemFirstAid = 8, kItemInjector = 16, kItemWatch = 32, kItemIdCard = 64, kItemListener = 128
+};
+
+// A bot's toolkit. Loadout and effects are for the present life; the adrenaline and the Burst it plays with stay
+// for the match (a player keeps full segments through a death).
+struct Kit {
+    // What it carries (ToolkitGive).
+    int weaponLevel = 1;           // its gun's own level, from how long the bot has had it
+    uint32_t attachments = 0;      // the game's attachment numbers asked for on its gun, as bits
+    uint32_t attachmentsOn = 0;    // ... those the game says it has
+    bool dual = false;             // a second one of its gun in the other hand
+    uint32_t items = 0;            // kItem... bits
+    int armour = 0;                // 0 none, 1 light, 2 medium, 3 heavy
+    int weight = 1;                // 0 light, 1 medium, 2 heavy, 3 very heavy: how fast health comes back
+    float regenRate = 11.0f;       // health a second, and after how long without damage
+    unsigned long regenDelay = 6000;
+    int sureBonus = 0;             // added to its skill's sure bursts, of 100
+    float rangeTimes = 1.0f, burstTimes = 1.0f, pauseTimes = 1.0f;
+    bool suppressed = false;       // its shots are heard from half as far
+    const struct Weapon* ownWeapon = nullptr;  // its own gun while Trigger Happy lends it another
+    // Bursts (ToolkitBurst).
+    Burst burst = Burst::None;     // the one it plays with, and how many of its three levels it has
+    int burstLevels = 0;
+    float adrenaline = 0;          // segments, 0 to 3
+    Burst active = Burst::None;    // the one running now, its level, and until when
+    int activeLevel = 0;
+    unsigned long activeUntil = 0, lastBurstAt = 0, noTargetSince = 0;
+    // What others' Bursts (and the human's bullet time) do to it, until then.
+    unsigned long slowUntil = 0, paranoidUntil = 0, sneakyUntil = 0, intuitionUntil = 0, dealerUntil = 0, sureUntil = 0;
+    bool slowRate = false;         // its trigger is the slowed one now
+    bool happyGun = false, happyRounds = false;  // Trigger Happy: the lent gun, or armour-piercing rounds on its own
+    bool stripped = false;         // someone's Weapon Double-Dealer took its attachments for this life
+    // A roll out of the line of fire (ToolkitRoll), and the look at how far it got.
+    unsigned long rollAt = 0, rollCheckAt = 0;
+    Spot rollFrom;
+    int lastHealth = 0, drop = 0;  // its health at the last think, and how much it lost since the one before
+    // A grab finisher (ToolkitGrapple).
+    unsigned long grappleAt = 0, grappleCheckAt = 0;
+    uint32_t grappleWhom = 0;
+    int grappleFrom = 0;
+    // Firing from a crouch (ToolkitCrouch).
+    bool crouched = false;
+    unsigned long crouchAskAt = 0;
+    // Grenades: the kind it has this life, and a throw by its own hand (ToolkitThrowBegins).
+    uint32_t grenade = 0;
+    int throwStage = 0;            // 1 the grenade is being taken in hand, 2 the throw is ordered
+    unsigned long throwAt = 0;
+    Spot throwTo;
+    // Its voice (ToolkitSpeak) and a crouch taunt over a fallen opponent.
+    const char* voice = nullptr;
+    unsigned long voiceAt = 0, voiceCheckAt = 0, swearAt = 0;
+    int duckTaunt = 0;
+    unsigned long duckTauntAt = 0;
+};
+
+// The toolkit's side of a match.
+struct KitMatch {
+    int aim = -1;                  // the match's aiming option: 0 soft lock, 1 free aim, 2 hardcore (-1 not read)
+    bool rollOff = false, grappleOff = false, crouchOff = false, throwOff = false, speechOff = false;
+    int rolls = 0, rollsMoved = 0, rollsJudged = 0;
+    int grapples = 0, grapplesHurt = 0, grapplesMissed = 0;
+    int crouches = 0, crouchesSeen = 0;
+    int throwsTried = 0, throwsNative = 0;
+    int voices = 0, voicesPlayed = 0, voiceVariant = 0, voiceTries = 0;
+    bool voiceKnown = false;
+    int bursts[kBurstKinds] = {};
+    int attachAsked = 0, attachTaken = 0, armourLogged = 0;
+    int smokes = 0, duckTaunts = 0;
+    int notLoaded[24] = {};        // per weapon of kWeapons: how often it was not loaded when a body was armed
+    struct Cloud {
+        Spot at;
+        unsigned long until = 0;
+    } clouds[6];                   // smoke a bot dropped: nobody sees through it until then
+    struct Still {
+        Spot at;
+        unsigned long since = 0;
+    } still[16];                   // where each player has stood since when (campers get gas)
+    unsigned long lastLook = 0, humanDodgeUntil = 0;
+    bool humanSlow = false;        // the human's bullet time was on at the last look
+};

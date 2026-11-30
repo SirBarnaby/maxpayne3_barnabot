@@ -154,28 +154,39 @@ CommandResult NotedCall(void* thread, uint32_t hash, Args... args) {
 // the weapon's class (game). The other two are for the bot's own decisions: inside which distance it stands and
 // shoots when the line of fire is clear, and how far from an opponent in the open its attack move stops (the co-op
 // scripts pass 15 m there, which suits the start weapon).
+// Like a player's, a weapon is there from a rank on (`rank`; the ranks are estimates where the game's unlock table
+// was not read), weighs something (0 light to 3 very heavy: with the armour, how fast health comes back), and a
+// one-handed one can be carried twice from the weapon level `dual` on (0: never).
 struct Weapon {
     const char* name;  // the game's own name for it, without "WEAPON_"
     uint32_t hash;
     float range, shootWithin, stopShort;
+    int rank, weight, dual;
 };
 const Weapon kWeapons[] = {
-    {"SMG_MAC10", 0xD6CA055B, 40, 22, 15},  // what the mode scripts hand a player; also for when another is not loaded
-    {"SMG_MP5", 0x5818A173, 40, 22, 15},
-    {"RIFLE_AK47", 0xBFF084B9, 50, 32, 22},
-    {"SHOTGUN_MOSSBERG590", 0xF5F785A7, 20, 12, 8},
-    {"SMG_UZI", 0x4731AEA4, 40, 22, 15},
-    {"RIFLE_FAL", 0x4DFE88CD, 50, 32, 22},
-    {"SHOTGUN_BENELLIM3", 0x19E69EBD, 20, 12, 8},
-    {"PISTOL_DEAGLE", 0x1B38D183, 30, 18, 12},
-    {"RIFLE_G36K", 0x036DE6A2, 50, 32, 22},
-    {"PISTOL_PT92", 0x040DE373, 30, 18, 12},
-    {"SMG_PM12", 0xAC4A0D35, 40, 22, 15},
-    {"RIFLE_RUG30", 0x2B351E15, 50, 32, 22},
-    {"SHOTGUN_SPAS15", 0xF4F9FED1, 20, 12, 8},
-    {"PISTOL_COLT1911", 0xCC9B512F, 30, 18, 12},
-    {"MG_RPD", 0xF964263C, 60, 32, 22},
+    {"SMG_MAC10", 0xD6CA055B, 40, 22, 15, 1, 1, 6},  // what the mode scripts hand a player; also for when another is not loaded
+    {"SMG_MP5", 0x5818A173, 40, 22, 15, 10, 1, 0},
+    {"RIFLE_AK47", 0xBFF084B9, 50, 32, 22, 1, 2, 0},
+    {"SHOTGUN_MOSSBERG590", 0xF5F785A7, 20, 12, 8, 1, 1, 0},
+    {"SMG_UZI", 0x4731AEA4, 40, 22, 15, 14, 1, 9},
+    {"RIFLE_FAL", 0x4DFE88CD, 50, 32, 22, 18, 2, 0},
+    {"SHOTGUN_BENELLIM3", 0x19E69EBD, 20, 12, 8, 12, 1, 0},
+    {"PISTOL_DEAGLE", 0x1B38D183, 30, 18, 12, 40, 0, 9},
+    {"RIFLE_G36K", 0x036DE6A2, 50, 32, 22, 26, 2, 0},
+    {"PISTOL_PT92", 0x040DE373, 30, 18, 12, 1, 0, 6},
+    {"SMG_PM12", 0xAC4A0D35, 40, 22, 15, 22, 1, 0},
+    {"RIFLE_RUG30", 0x2B351E15, 50, 32, 22, 8, 2, 0},
+    {"SHOTGUN_SPAS15", 0xF4F9FED1, 20, 12, 8, 30, 1, 0},
+    {"PISTOL_COLT1911", 0xCC9B512F, 30, 18, 12, 4, 0, 5},
+    {"MG_RPD", 0xF964263C, 60, 32, 22, 34, 3, 0},
+    // (Seen among the game's weapon names; a weapon the game does not load three times is left out for the match.)
+    {"PISTOL_38", 0x183AA38D, 30, 18, 12, 1, 0, 3},
+    {"PISTOL_TAURUS608", 0xDB7A2147, 30, 18, 12, 16, 0, 8},
+    {"SNIPER_SG1", 0x00A27A53, 80, 45, 30, 20, 2, 0},
+    {"SNIPER_M82", 0x48F8EAEC, 90, 50, 35, 36, 3, 0},
+    {"MG_21E", 0x130E6DFC, 60, 32, 22, 40, 3, 0},
 };
+const int kWeaponCount = (int)(sizeof kWeapons / sizeof kWeapons[0]);
 const int kStartAmmo = 300;
 
 // The mode scripts give the fighter of the player in slot N the relationship group 8 + N and make all those groups
@@ -573,6 +584,8 @@ const int kMaxRoute = 48;
 
 enum class Doing { Nothing, Exploring, ClosingIn, Walking, Trail, Straight, Shooting, Melee, Goal, Running };
 
+#include "toolkit_state.inc"
+
 struct Member {
     uint32_t slot = 0;
     const char* name = "";
@@ -707,6 +720,7 @@ struct Member {
     bool moveFired = false;       // seen firing during its present move
     Spot backOffTo;
     uint32_t backOffFrom = 0;       // ... the slot it is backing off from
+    Kit tk;                         // what it has of the player's toolkit (toolkit.inc)
 };
 
 struct Squad {
@@ -778,9 +792,27 @@ struct Squad {
     bool coverOff = false;                 // ... the game's cover task does nothing for bots here
     bool regenerates = false;  // the match's rule: a player's health comes back (so no painkillers at the start)
     bool specialsLooked = false;
+    KitMatch tk;               // the toolkit's side of the match (toolkit.inc)
 };
 
 Squad g;
+
+// The toolkit (toolkit.inc), used before it comes in the file.
+Member* MemberIn(uint32_t slot);
+void ToolkitNewBody(void* thread, Member& member, unsigned long now);
+uint32_t ToolkitGive(void* thread, Member& member, uint32_t handle);
+uint32_t ToolkitSure(const Member& member, uint32_t target, unsigned long now);
+unsigned long ToolkitBurstMs(const Member& member);
+bool ToolkitParanoid(const Member& member, unsigned long now);
+bool ToolkitIntuition(const Member& member, unsigned long now);
+bool ToolkitSneakedPast(void* thread, const Member& looker, uint32_t slot, uint32_t handle, float distance, unsigned long now);
+float ToolkitHears(const Member& member, uint32_t slot);
+bool ToolkitSmokeBetween(const Spot& a, const Spot& b, unsigned long now);
+void ToolkitSmoke(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now);
+void ToolkitAdrenaline(Member& member, float amount);
+bool ToolkitCamper(uint32_t slot, unsigned long now);
+unsigned long ToolkitThrowBegins(void* thread, Member& member, uint32_t handle, const Spot& to, unsigned long now);
+const float kAdrenalineLoot = 0.4f;  // adrenaline for a painkiller from a fallen fighter (Loot)
 
 Spot Where(void* thread, uint32_t handle) {
     CommandResult at = Call(thread, kGetPedCoords, handle);
@@ -892,11 +924,24 @@ void SetFire(void* thread, const Member& member, uint32_t handle, unsigned long 
     Call(thread, kSetPedCustomFiringPatternTimeBetweenBursts, handle, fire.burstFrom, fire.burstTo);
 }
 
-// Before each burst: is this one sure?
-void SetSure(void* thread, const Member& member, uint32_t handle, unsigned long now) {
+// Before each burst: is this one sure? (Its skill, the attachments the game has put on its weapon, the match's aiming
+// option and others' Bursts: ToolkitSure.)
+void SetSure(void* thread, const Member& member, uint32_t handle, uint32_t target, unsigned long now) {
     const int trial = FireTrial(now);
-    const bool sure = trial >= 0 ? trial == 2 : LabOption("perfect") || (!LabOption("noperfect") && Dice(100) < kFire[member.skill - kSkills].sure);
+    const bool sure = trial >= 0 ? trial == 2 : LabOption("perfect") || (!LabOption("noperfect") && Dice(100) < ToolkitSure(member, target, now));
     Call(thread, kSetPedPerfectAccuracyOverride, handle, sure ? 1 : 0);
+}
+
+// How fast its body pulls the trigger, of 100 (game); lab words rate150 ... rate400 set it for every bot, to measure.
+int ShootRateOf(const Member& member) {
+    int rate = member.skill->shootRate;
+    static const int kRates[] = {150, 200, 300, 400};
+    for (const int tried : kRates) {
+        char word[16];
+        snprintf(word, sizeof word, "rate%d", tried);
+        if (LabOption(word)) rate = tried;
+    }
+    return rate;
 }
 
 const Skill* SkillWanted(uint32_t slot) {
@@ -955,23 +1000,40 @@ uint32_t Dice(uint32_t sides) {
 
 // The weapon a bot likes to carry: each bot its own, by its place in the squad. Lab option "startweapon": all carry
 // the weapon the mode scripts hand out.
+// (Sniper rifles and machine guns go with the rifles.)
 int KitOf(const Weapon& weapon) {
-    return !strncmp(weapon.name, "SMG", 3) ? kSmg : !strncmp(weapon.name, "RIFLE", 5) ? kRifle : !strncmp(weapon.name, "SHOTGUN", 7) ? kShotgun : kPistol;
+    return !strncmp(weapon.name, "SMG", 3) ? kSmg : !strncmp(weapon.name, "SHOTGUN", 7) ? kShotgun : !strncmp(weapon.name, "PISTOL", 6) ? kPistol : kRifle;
+}
+
+// Whether a bot may carry this weapon: a player of its level has it (lab word "anyrank": every bot has all), and
+// the game has not failed to load it again and again in this match.
+const int kNotLoadedGivesUp = 3;
+static_assert(kWeaponCount <= (int)(sizeof(KitMatch::notLoaded) / sizeof(int)), "a not-loaded count per weapon");
+bool WeaponAllowed(const Member& member, int index) {
+    return g.tk.notLoaded[index] < kNotLoadedGivesUp && (LabOption("anyrank") || LevelOf(member.skill, member.name) >= kWeapons[index].rank);
 }
 
 // A bot of the lowest two skills has a low level and carries what a new player has: a pistol or a small gun. The
-// others carry the kind their persona likes, or the kind they have changed to (KitAfterDeath).
+// others carry the kind their persona likes, or the kind they have changed to (KitAfterDeath); a marksman its best
+// sniper rifle. Only what its level has.
 const Weapon* WeaponWanted(const Member& member) {
-    const int others = (int)(sizeof kWeapons / sizeof kWeapons[0]) - 1, place = (int)(&member - g.members);
+    const int others = kWeaponCount - 1, place = (int)(&member - g.members);
     if (LabOption("startweapon")) return &kWeapons[0];
     int kit = member.kit != kAnyKit ? member.kit : member.traits->kit;
     if (member.skill - kSkills < 2 && member.kit == kAnyKit && kit != kPistol) kit = place % 2 ? kPistol : kSmg;
-    if (kit == kAnyKit || LabOption("anykit")) return &kWeapons[1 + place % others];
-    for (int i = 0; i < others; ++i) {
-        const Weapon& weapon = kWeapons[1 + (place + i) % others];
-        if (KitOf(weapon) == kit) return &weapon;
+    const bool any = kit == kAnyKit || LabOption("anykit");
+    if (!any && kit == kRifle && member.who->persona == Persona::Marksman && member.traits != &kTraits[0]) {
+        const Weapon* best = nullptr;
+        for (int i = 1; i < kWeaponCount; ++i) {
+            if (!strncmp(kWeapons[i].name, "SNIPER", 6) && WeaponAllowed(member, i) && (!best || kWeapons[i].rank > best->rank)) best = &kWeapons[i];
+        }
+        if (best) return best;
     }
-    return &kWeapons[1 + place % others];
+    for (int i = 0; i < others; ++i) {
+        const int index = 1 + (place + i) % others;
+        if (WeaponAllowed(member, index) && (any || KitOf(kWeapons[index]) == kit)) return &kWeapons[index];
+    }
+    return &kWeapons[0];
 }
 
 void AddPlace(const Spot& spot) {
@@ -1032,6 +1094,7 @@ void NewBody(void* thread, Member& member, uint32_t handle, unsigned long now) {
     member.pills = g.regenerates ? 0 : kPillsAtStart;
     member.following = false;
     member.anchorUntil = member.pushAfter = member.coverUntil = member.coverNotBefore = 0;
+    ToolkitNewBody(thread, member, now);
 }
 
 // The body's relationship group: its team's, or its own where everybody fights everybody (a free-for-all, and
@@ -1145,7 +1208,7 @@ void ArmSpecial(void* thread, Member& member, uint32_t handle) {
 // table that holds Payne Killer's specials.
 const uint32_t kStunGun = 0x73C97D3E, kStunHolstered = 0xB5028882;
 const int kStunHolster = 5, kFirstStunnerCharges = 3, kStunnerCharges = 1;
-const Weapon kStunWeapon = {"STUN_GUN", kStunGun, 10, 4, 1.5f};  // (from 7 m its shots did nothing)
+const Weapon kStunWeapon = {"STUN_GUN", kStunGun, 10, 4, 1.5f, 1, 0, 0};  // (from 7 m its shots did nothing)
 void ArmForRunAndStun(void* thread, Member& member, uint32_t handle, bool stunner) {
     if (!stunner) {
         Call(thread, kRemoveAllPedWeapons, handle);
@@ -1195,6 +1258,9 @@ void Arm(void* thread, Member& member, uint32_t handle, const Spot& here) {
     const Weapon* wanted = WeaponWanted(member);
     const bool loaded = Call(thread, kHasWeaponLoaded, wanted->hash).Bool();
     member.weapon = loaded ? wanted : &kWeapons[0];
+    if (!loaded && wanted != &kWeapons[0] && ++g.tk.notLoaded[wanted - kWeapons] == kNotLoadedGivesUp) {
+        Log("squad: the game has not loaded %s for a bot %d times; bots leave it alone in this match", wanted->name, kNotLoadedGivesUp);
+    }
     Call(thread, kSetPedCombatRangeMax, handle, member.weapon->range);
     Call(thread, kSetPedSeeingRange, handle, kSeeingRange);
     uint32_t inHand = 0;
@@ -1202,23 +1268,12 @@ void Arm(void* thread, Member& member, uint32_t handle, const Spot& here) {
         // A learning run can begin in a running match (the library is loaded again with other lab options): a body
         // that still carries a weapon would go on fighting by itself, the game's fight AI needs no orders for that.
         Call(thread, kRemoveAllPedWeapons, handle);
-    } else {
-        Call(thread, kGiveWeaponToPedHand, handle, member.weapon->hash, kStartAmmo, 0);
-        const int held = Call(thread, kGetWeaponFromHand, handle, 0, 0).Int();
-        if (held) inHand = (uint32_t)Call(thread, kGetWeaponType, held).Int();
     }
     member.skill = SkillWanted(member.slot);
+    // (Its loadout as a player of its level has it: attachments, a second gun, armour, items.)
+    if (!g.learn) inHand = ToolkitGive(thread, member, handle);
     SetAiTemplate(handle, member.skill->aiTemplate);
-    if (!LabOption("noshootrate")) {
-        int rate = member.skill->shootRate;
-        static const int kRates[] = {150, 200, 300, 400};
-        for (const int tried : kRates) {  // (lab words rate150 ... rate400: every bot, to measure)
-            char word[16];
-            snprintf(word, sizeof word, "rate%d", tried);
-            if (LabOption(word)) rate = tried;
-        }
-        Call(thread, kSetPedShootRate, handle, rate);
-    }
+    if (!LabOption("noshootrate")) Call(thread, kSetPedShootRate, handle, ShootRateOf(member));
     SetFire(thread, member, handle, g.lastWork);
     if (member.skill->steady && !LabOption("nosteady")) {
         Call(thread, kSetPedEnableDistanceInaccuracy, handle, 0, 0.0f);
@@ -1292,8 +1347,12 @@ bool ThrowCanGetThere(uint32_t handle, const Spot& to) {
 }
 
 // True when the bot has thrown its grenade at this opponent (nothing else is ordered in this thought).
+// A grenade of another kind than the frag (toolkit.inc) is thrown the same way: a flash grenade is followed by a push
+// (Think), and gas and fire are also for a player who camps in one place. Smoke is not thrown at anybody: a bot drops
+// it when it backs off (ToolkitSmoke).
 bool ThrowGrenade(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t target, uint32_t targetHandle, unsigned long now) {
     if (member.grenades <= 0 || member.special || g.runAndStun || !SettingsNow().grenades || LabOption("nogrenades")) return false;
+    if (member.tk.grenade == kSmokeGrenade) return false;
     if (now - member.bodySince < kThrowAfterBodyMs || member.lastDistance < kThrowFrom || member.lastDistance > kThrowTo) return false;
     SlotInfo mine;
     const int team = BridgeSlot(member.slot, &mine) ? mine.team : -1;
@@ -1315,8 +1374,13 @@ bool ThrowGrenade(void* thread, Member& member, uint32_t handle, const Spot& her
     }
     const bool hidden = !member.lastClear && member.lastClearWhom == target && now - member.lastClearAt >= kThrowHiddenMs &&
                         now - member.lastClearAt <= kThrowSeenWithinMs;
-    if (!hidden && group == 0) return false;
-    if (!Call(thread, kHasWeaponLoaded, kGrenade).Bool()) return false;
+    const bool camper = (member.tk.grenade == kFireGrenade || member.tk.grenade == kGasGrenade) && ToolkitCamper(target, now) && member.lastDistance >= 10.0f &&
+                        member.lastDistance <= 24.0f;
+    if (!hidden && group == 0 && !camper) return false;
+    if (!member.tk.grenade || !Call(thread, kHasWeaponLoaded, member.tk.grenade).Bool()) {
+        if (!Call(thread, kHasWeaponLoaded, kGrenade).Bool()) return false;
+        member.tk.grenade = kGrenade;  // (the kind it wanted is not loaded: a frag)
+    }
     const float miss = member.skill->throwMiss * (float)Dice(101) / 100.0f, turn = (float)Dice(360) / 57.29578f;
     const Spot place = {there.x + miss * std::cos(turn), there.y + miss * std::sin(turn), there.z + kThrowOver};
     if (!ThrowCanGetThere(handle, place)) {
@@ -1327,13 +1391,23 @@ bool ThrowGrenade(void* thread, Member& member, uint32_t handle, const Spot& her
     // The game's command makes the grenade where it lands, so it is made when the flight would be over: the
     // opponent has moved on by then, as with a real throw.
     const float flight = member.lastDistance / kThrowSpeed;
-    member.grenadeLandsAt = now + (unsigned long)(flight * 1000.0f);
+    // (A throw by its own hand first takes the grenade in hand: toolkit.inc.)
+    const unsigned long byHand = ToolkitThrowBegins(thread, member, handle, place, now);
+    member.grenadeLandsAt = now + byHand + (unsigned long)(flight * 1000.0f);
     member.grenadePlace = place;
     member.grenadeFuse = std::max(kThrowFuse - flight, kThrowFuseLeast);
-    Log("squad: %s throws its grenade at the player in slot %u (%.0f m away, %s; it lands %.1f m beside them)", member.name, (unsigned)target,
-        member.lastDistance, hidden ? (group ? "out of sight, in a group" : "out of sight") : "in a group", miss);
+    Log("squad: %s throws its %s grenade at the player in slot %u (%.0f m away, %s; it lands %.1f m beside them)%s", member.name,
+        member.tk.grenade == kGrenade ? "frag" : member.tk.grenade == kFlashGrenade ? "flash" : member.tk.grenade == kFireGrenade ? "incendiary"
+        : member.tk.grenade == kGasGrenade ? "tear gas" : "other",
+        (unsigned)target, member.lastDistance, camper && !hidden && !group ? "camping" : hidden ? (group ? "out of sight, in a group" : "out of sight") : "in a group",
+        miss, byHand ? "; by its own hand" : "");
     --member.grenades;
     threwAt = now;
+    if (byHand) {
+        member.lastOrder = now;
+        member.holdUntil = member.grenadeLandsAt + kThrowStaysMs;
+        return true;
+    }
     // Until it has gone off the bot stays where it is and keeps the opponent's head down (walking on would take it into its own blast).
     const int stays = (int)((flight + member.grenadeFuse) * 1000.0f) + (int)kThrowStaysMs;
     Call(thread, kTaskShootAtPed, handle, targetHandle, stays, kFiringPattern, 1, 0, 0);
@@ -1366,11 +1440,14 @@ uint32_t ChooseTarget(void* thread, Member& member, uint32_t handle, const Spot&
     const float facing = Call(thread, kGetPedHeading, handle).Float();
     uint32_t heard = kSlots;
     float heardAt = 0;
+    // Others' Bursts (toolkit.inc): with Paranoia its own team's bots look like opponents; with Intuition it knows
+    // where the nearest opponent is; a bot playing Sneaky is not noticed from afar; nobody sees through smoke.
+    const bool paranoid = ToolkitParanoid(member, now);
     for (uint32_t slot = 0; slot < kSlots; ++slot) {
         SlotInfo info;
         if (slot == member.slot || !BridgeSlot(slot, &info) || !info.active || !info.alive || info.joinState != 0) continue;
         if (huntMe && slot != 0) continue;
-        if (team >= 0 && info.team == team && !(g.openSeason && team == 0)) {  // a team mate
+        if (team >= 0 && info.team == team && !(g.openSeason && team == 0) && !(paranoid && slot != 0 && IsOurs(slot))) {  // a team mate
             const uint32_t mate = BridgeSlotHandle(slot);
             if (Living(thread, mate) && Between(Where(thread, mate), here) <= kFriendNear) ++member.friendsNear;
             continue;
@@ -1380,7 +1457,8 @@ uint32_t ChooseTarget(void* thread, Member& member, uint32_t handle, const Spot&
         if (!Living(thread, other) || Call(thread, kGetPedHealth, other).Int() <= 0) continue;
         const Spot theirs = Where(thread, other);
         const float distance = Between(theirs, here);
-        bool clear = distance <= kSeeWithin && Call(thread, kHasPedClearLosToPed, handle, other).Bool();
+        if (ToolkitSneakedPast(thread, member, slot, other, distance, now)) continue;
+        bool clear = distance <= kSeeWithin && !ToolkitSmokeBetween(here, theirs, now) && Call(thread, kHasPedClearLosToPed, handle, other).Bool();
         // Honest senses: an opponent outside what the bot looks at is not noticed from afar, unless the bot was
         // just hit or is already after them. One that shoots near by is heard.
         if (clear && member.skill->sees < 180.0f && distance > kNoticeWithin && slot != member.target && now - member.hurtAt > kHitAlertsMs && !LabOption("allround")) {
@@ -1389,7 +1467,7 @@ uint32_t ChooseTarget(void* thread, Member& member, uint32_t handle, const Spot&
             if (off > 180.0f) off = 360.0f - off;
             if (off > member.skill->sees) clear = false;
         }
-        if (!clear && distance <= kHearWithin && (heard == kSlots || distance < heardAt) && Call(thread, kIsPedShooting, other).Bool()) heard = slot, heardAt = distance;
+        if (!clear && distance <= ToolkitHears(member, slot) && (heard == kSlots || distance < heardAt) && Call(thread, kIsPedShooting, other).Bool()) heard = slot, heardAt = distance;
         if (clear && distance <= kFoeNear) ++member.foesSeen;
         if (clear && (seen == kSlots || distance < seenAt)) seen = slot, seenAt = distance;
         if (nearest == kSlots || distance < nearestAt) nearest = slot, nearestAt = distance, nearestClear = clear;
@@ -1432,7 +1510,7 @@ uint32_t ChooseTarget(void* thread, Member& member, uint32_t handle, const Spot&
         chosen = member.target, member.lastDistance = currentAt, member.lastClear = currentClear;
     } else if (heard != kSlots) {
         chosen = heard, member.lastDistance = heardAt, member.lastClear = false;
-    } else if (nearest != kSlots && member.exploringSince && now - member.exploringSince >= kExploreBeforeHuntMs) {
+    } else if (nearest != kSlots && (ToolkitIntuition(member, now) || (member.exploringSince && now - member.exploringSince >= kExploreBeforeHuntMs))) {
         chosen = nearest, member.lastDistance = nearestAt, member.lastClear = nearestClear;
     }
     return chosen;
@@ -2400,8 +2478,9 @@ void Recover(void* thread, Member& member, uint32_t handle, unsigned long now) {
     member.health = health;
     const unsigned long since = member.recoverAt ? std::min(now - member.recoverAt, 1000UL) : 0;
     member.recoverAt = now;
-    if (!g.recover || g.gameRecovers || member.special || health >= kFullHealth || health <= kHealthNone || now - member.hurtAt < kRecoverAfterMs) return;
-    member.recoverOwed += kRecoverPerSecond * (float)since / 1000.0f;
+    // (How soon and how fast goes with what it carries, as a player's does: its weight class and items, toolkit.inc.)
+    if (!g.recover || g.gameRecovers || member.special || health >= kFullHealth || health <= kHealthNone || now - member.hurtAt < member.tk.regenDelay) return;
+    member.recoverOwed += member.tk.regenRate * (float)since / 1000.0f;
     const int more = (int)member.recoverOwed;
     if (more <= 0) return;
     member.recoverOwed -= (float)more;
@@ -2484,6 +2563,7 @@ bool BackOff(void* thread, Member& member, uint32_t handle, const Spot& here, ui
     member.backOffUntil = now + kBackOffMs;
     member.backOffTo = to;
     member.backOffFrom = target;
+    ToolkitSmoke(thread, member, handle, here, now);
     const unsigned long pause = member.noGoalUntil;
     GoForGoal(thread, member, handle, here, kGoalBackOff, "a place out of sight", to, kBackOffThere, now);
     member.noGoalUntil = pause;
@@ -2505,7 +2585,7 @@ int TeamOf(uint32_t slot) {
 // Painkillers, as the mode script gives them to a player: none at the start of a life when health comes back by
 // itself (one can then be had from a fallen fighter: Loot), kPillsAtStart when it does not. A bot takes
 // one the way Rockstar's own bot script does: when its health is below kPillBelow.
-const int kPillsHeld = 1, kPillBelow = 150;
+const int kPillsHeld = 1, kPillsHeldWithBottle = 3, kPillBelow = 150;
 const unsigned long kPillAfterMs = 700;
 void Painkiller(void* thread, Member& member, uint32_t handle, unsigned long now) {
     if (member.pills <= 0 || member.special || member.health <= kHealthNone || member.health >= kPillBelow || now - member.hurtAt < kPillAfterMs) return;
@@ -2522,7 +2602,8 @@ const unsigned long kLootWithinMs = 45000, kLootAgainMs = 20000;
 bool Loot(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
     const bool after = member.doing == Doing::Goal && member.modeGoal == kGoalLoot;
     int nearest = -1;
-    if (!LabOption("noloot") && !member.special && member.pills < kPillsHeld && now >= member.lootNotBefore) {
+    const int holds = member.tk.items & kItemPills ? kPillsHeldWithBottle : kPillsHeld;  // (the pill bottle item: toolkit.inc)
+    if (!LabOption("noloot") && !member.special && member.pills < holds && now >= member.lootNotBefore) {
         float best = member.who->persona == Persona::Scavenger ? kLootFar : kLootNear;
         for (int i = 0; i < kFallenKept; ++i) {
             const Squad::Fallen& one = g.fallen[i];
@@ -2544,6 +2625,7 @@ bool Loot(void* thread, Member& member, uint32_t handle, const Spot& here, unsig
     }
     g.fallen[nearest].looted = true;
     ++member.pills;
+    ToolkitAdrenaline(member, kAdrenalineLoot);
     Call(thread, kAddAmmoToPed, handle, member.weapon->hash, kStartAmmo / 2, 0);
     Log("squad: %s takes a painkiller and bullets from where a fighter fell", member.name);
     member.doing = Doing::Nothing;
@@ -2619,7 +2701,7 @@ uint32_t Called(const Member& member, int team, const Spot& here) {
     for (int i = 0; i < g.count; ++i) {
         const Member& mate = g.members[i];
         if (&mate == &member || mate.step != Step::Fighting || mate.target == kSlots || !mate.lastClear || TeamOf(mate.slot) != team) continue;
-        if (Between(mate.at, here) <= kCallWithin) return mate.target;
+        if (Between(mate.at, here) <= (member.tk.items & kItemWalkie ? 2.0f : 1.0f) * kCallWithin) return mate.target;  // (a walkie-talkie: twice as far)
     }
     return kSlots;
 }
@@ -2791,7 +2873,7 @@ bool FightMove(void* thread, Member& member, uint32_t handle, const Spot& here, 
     } else {
         // Time for a move: when a standing burst has run its time; thought about once per burst.
         if (!sameTarget || member.doing != Doing::Shooting || !member.burstAt || member.moveThoughtAt == member.burstAt) return false;
-        if (now - member.burstAt < member.skill->burstMs) return false;
+        if (now - member.burstAt < ToolkitBurstMs(member)) return false;
         member.moveThoughtAt = member.burstAt;
         if (Dice(100) >= (member.who->persona == Persona::Newcomer ? member.skill->moves / 2 : member.skill->moves)) return false;
     }
@@ -3071,6 +3153,8 @@ bool Hides(void* thread, Member& member, uint32_t handle, const Spot& here, uint
     return true;
 }
 
+#include "toolkit.inc"
+
 void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     if (member.vaultAt && now >= member.vaultAt) {
         member.vaultAt = 0;
@@ -3080,8 +3164,14 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     }
     if (member.grenadeLandsAt && now >= member.grenadeLandsAt) {
         member.grenadeLandsAt = 0;
-        Call(thread, kSpawnGrenade, handle, kGrenade, member.grenadePlace.x, member.grenadePlace.y, member.grenadePlace.z, member.grenadeFuse);
-        if (Tricks(member)) member.pushAfter = now + (unsigned long)(member.grenadeFuse * 1000.0f);
+        // (A grenade that left the bot's own hand is in the world already: toolkit.inc.)
+        const uint32_t kind = member.tk.grenade ? member.tk.grenade : kGrenade;
+        if (!ToolkitThrown(thread, member, handle)) {
+            Call(thread, kSpawnGrenade, handle, kind, member.grenadePlace.x, member.grenadePlace.y, member.grenadePlace.z, member.grenadeFuse);
+        }
+        // A strong bot goes in after its grenade; anybody after a flash grenade, while the opponent cannot see.
+        if (kind == kFlashGrenade) member.pushAfter = now + 300;
+        else if (Tricks(member)) member.pushAfter = now + (unsigned long)(member.grenadeFuse * 1000.0f);
     }
     member.lastThink = now;
     // A fighter that is going down takes no more orders: a new task would get in the way of its death.
@@ -3093,6 +3183,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     if (hurt) return;
     Recover(thread, member, handle, now);
     Painkiller(thread, member, handle, now);
+    ToolkitEarly(thread, member, handle, now);
     if (Floored(thread, member, handle, now)) return;
     // Knocked over: no orders while it lies. A body that never gets up again is stood up where it lies.
     if (Call(thread, kIsPedRagdoll, handle, 0).Bool()) {
@@ -3240,6 +3331,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         return;
     }
     const uint32_t target = g.learn ? kSlots : ChooseTarget(thread, member, handle, here, now);
+    if (!g.learn) ToolkitBurst(thread, member, handle, here, target, now);
     // (An objective player goes for its mode's goal and fights only who is upon it.)
     const bool minds = target != kSlots && !(member.who->persona == Persona::Objective && member.traits != &kTraits[0] && member.lastDistance > kObjectiveFights);
     if (!g.deathmatch && !g.learn && now >= member.noGoalUntil && PlayGoal(thread, member, handle, here, minds, now)) return;
@@ -3249,6 +3341,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         if (member.hideUntil || member.ducked) StandUp(thread, member, handle);
     }
     if (target == kSlots) {
+        ToolkitStand(thread, member, handle);
         if (!g.learn && (Loot(thread, member, handle, here, now) || Follow(thread, member, handle, here, now) || Hold(thread, member, handle, here, now))) return;
         Explore(thread, member, handle, here, now);
         return;
@@ -3262,14 +3355,25 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     }
     member.exploringSince = 0;
     if (member.lastClear) member.lastClearAt = now, member.lastClearWhom = target;
-    if (ThrowGrenade(thread, member, handle, here, target, targetHandle, now)) return;
+    // Hit from some way off: a roll out of the line of fire (toolkit.inc).
+    if (ToolkitRoll(thread, member, handle, here, targetHandle, now)) {
+        member.doing = Doing::Shooting;
+        member.target = target;
+        return;
+    }
+    if (ThrowGrenade(thread, member, handle, here, target, targetHandle, now)) {
+        ToolkitStand(thread, member, handle);
+        return;
+    }
     if (Hides(thread, member, handle, here, target, targetHandle, now) ||
         (!g.runAndStun && GoesToHide(thread, member, handle, here, target, targetHandle, now))) {
+        ToolkitStand(thread, member, handle);
         member.doing = Doing::Shooting;
         member.target = target;
         return;
     }
     if (!(g.runAndStun) && TakeCover(thread, member, handle, here, targetHandle, now)) {
+        ToolkitStand(thread, member, handle);
         member.doing = Doing::Shooting;
         member.target = target;
         member.moveUntil = 0;
@@ -3278,7 +3382,8 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
 
     // Shoot or close in?
     const bool wasShooting = sameTarget && (member.doing == Doing::Shooting || member.doing == Doing::Melee);
-    const float standsWithin = member.weapon->shootWithin * member.traits->stands;
+    // (A scope or a match barrel lets it stand and shoot from farther, a suppressor from less far: toolkit.inc.)
+    const float standsWithin = member.weapon->shootWithin * member.traits->stands * member.tk.rangeTimes;
     bool shoot = member.lastClear && member.lastDistance <= standsWithin;
     if (!shoot && wasShooting && now - member.lastClearAt < kLostSightMs && member.lastDistance <= standsWithin + kShootSlack) shoot = true;
 
@@ -3286,6 +3391,8 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     // for ever: after a while the bot pushes closer for a few seconds, then shoots again.
     const int targetHealth = Call(thread, kGetPedHealth, targetHandle).Int();
     if (!wasShooting || targetHealth <= member.effectFrom - kRealHurt) member.effectAt = now, member.effectFrom = targetHealth;
+    // (Hurting its opponent earns adrenaline, as a player's hits do.)
+    if (wasShooting && targetHealth > 0 && member.targetHealth > targetHealth) ToolkitAdrenaline(member, kAdrenalinePer40 * (float)(member.targetHealth - targetHealth) / 40.0f);
     member.targetHealth = targetHealth;
     // (A sore bot loses patience sooner: banter.h.)
     const unsigned long patience = (unsigned long)(kNoEffectMs / BanterTemper(member.slot, now).hurry);
@@ -3308,7 +3415,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     if (!shoot || target != member.couldShootWhom) member.couldShootSince = 0;
     if (shoot && !wasShooting) {
         if (!member.couldShootSince) member.couldShootSince = now, member.couldShootWhom = target;
-        if (now - member.couldShootSince < member.skill->reactMs + member.traits->slow) return;
+        if (now - member.couldShootSince < ToolkitReactMs(member, now)) return;
     }
 
     Doing doing;
@@ -3320,20 +3427,26 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         if (sameTarget && member.doing == Doing::Melee && now - member.lastOrder < kMeleeTakesMs) {
             doing = Doing::Melee;  // let the strike finish
         } else if (doing == Doing::Melee) {
-            Call(thread, kTaskMeleeLite, handle, targetHandle, 1);
-            member.lastMelee = member.lastOrder = now;
+            ToolkitStand(thread, member, handle);
+            // (From behind, or at an opponent nearly down: the grab finisher, toolkit.inc.)
+            if (!ToolkitGrapple(thread, member, handle, target, targetHandle, targetHealth, now)) {
+                Call(thread, kTaskMeleeLite, handle, targetHandle, 1);
+                member.lastMelee = member.lastOrder = now;
+            }
         } else if (FightMove(thread, member, handle, here, targetHandle, targetHealth, sameTarget && member.doing == Doing::Shooting, now)) {
-            // (on the move between two bursts)
-        } else if (!sameTarget || member.doing != Doing::Shooting || now - member.lastOrder >= member.skill->burstMs + member.skill->pauseMs) {
+            ToolkitStand(thread, member, handle);  // (on the move between two bursts)
+        } else if (!sameTarget || member.doing != Doing::Shooting || now - member.lastOrder >= ToolkitBurstMs(member) + ToolkitPauseMs(member, now)) {
             Call(thread, kAddAmmoToPed, handle, member.weapon->hash, kStartAmmo / 10, 0);
             if (FireTrial(now) >= 0) SetFire(thread, member, handle, now);
-            SetSure(thread, member, handle, now);
-            Call(thread, kTaskShootAtPed, handle, targetHandle, (int)member.skill->burstMs, kFiringPattern, 1, 0, 0);
+            ToolkitCrouch(thread, member, handle, standsWithin, now);
+            SetSure(thread, member, handle, target, now);
+            Call(thread, kTaskShootAtPed, handle, targetHandle, (int)ToolkitBurstMs(member), kFiringPattern, 1, 0, 0);
             member.lastOrder = member.burstAt = now;
         }
         member.progressAt = 0;
     } else {
         member.moveUntil = 0;
+        ToolkitStand(thread, member, handle);
         // Closing in: with the game's attack move, then a plain walk on the nav mesh, then along the walk map, then
         // in a straight line. Each gets a few seconds to get the bot somewhere. Without a nav mesh the first two
         // do nothing, so there it starts with the walk map.
@@ -3471,6 +3584,7 @@ void WorkOn(void* thread, Member& member, unsigned long now) {
         case Step::Fighting:
             if (!living) {
                 Log("squad: %s is down after %lu s (life %d)", member.name, (now - member.bodySince) / 1000, member.lives);
+                ToolkitDown(member);
                 member.step = Step::Down;
                 member.since = now;
                 member.target = kSlots;
@@ -3639,6 +3753,7 @@ void Tally(void* thread, unsigned long now) {
     Member* winner = MemberIn(killer);
     for (int i = 0; i < victimCount; ++i) {
         BanterKill(killer, BridgeBotName(killer), victims[i], BridgeBotName(victims[i]), now);
+        if (winner) ToolkitKill(thread, *winner, fellKnown[i] ? &fell[i] : nullptr, now);
         // (The human has the first player slot.)
         if (winner && victims[i] == 0) ++g_records[winner->who - kCharacters].won, g_recordsChanged = true;
         // (tricks) The winner knows where that one will come from.
@@ -3755,6 +3870,7 @@ void Summary() {
             g.moves, g.movedMetres, g.movesNowhere, g.movesThatHurt, g.movesFired, g.movesNoRoom, g.movePlain ? "; plain walks were used" : "");
     }
     if (g.coversTried) Log("squad: cover in that match: %d bot(s) sent, %d got into cover", g.coversTried, g.coversTaken);
+    if (g.count) ToolkitSummary();
     if (g.routeOrders) {
         Log("squad: in that match bots got %d point route order(s); of those looked at again %d moved the bot and %d left it standing%s", g.routeOrders,
             g.routeMoved, g.routeStood, g.routeTaskOff ? " (straight orders were used after that)" : "");
@@ -3812,6 +3928,7 @@ void SquadWork(void* thread, unsigned long now) {
             const int mode = Call(thread, kNetworkGetGameMode).Int();
             const int health = Call(thread, kLobbyGetOptionValue, mode, kOptionHealth).Int(), aim = Call(thread, kLobbyGetOptionValue, mode, kOptionAim).Int();
             g.regenerates = health == 1 && aim != kAimHardcore;
+            g.tk.aim = aim;  // (soft lock, free aim or hardcore: how sharp the bots are, toolkit.inc)
             g.recover = g.regenerates && !LabOption("norecover");
             Log("squad: game mode %d, health regeneration option %d, aiming option %d: a bot's health %s", mode, health, aim,
                 g.recover ? "comes back as a player's does" : "does not come back");
@@ -3819,6 +3936,7 @@ void SquadWork(void* thread, unsigned long now) {
         // The bots' looks are asked for now, so that the game has them loaded when the bots come in (bots take the
         // lowest free player slots, the human has the first).
         for (int i = 0; g.deathmatch && !LabOption("nolooks") && i < g.wanted; ++i) LookForBot(thread, (uint32_t)i + 1, i);
+        if (g.wanted && SettingsNow().bursts) Call(thread, kRequestWeapon, kHappyGun);  // (Trigger Happy lends it)
         wchar_t folder[260];
         LogicFolder(L"walk", folder);
         WalkMapOpen(folder, g.level);
@@ -3882,6 +4000,7 @@ void SquadWork(void* thread, unsigned long now) {
         g.openSeason = open;
     }
     for (int i = 0; i < g.count; ++i) WorkOn(thread, g.members[i], now);
+    ToolkitMatchTick(thread, player, now);
     LooksWork(thread, now);
     if (now - g.lastTally >= kTallyEveryMs) {
         g.lastTally = now;

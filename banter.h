@@ -25,6 +25,9 @@ void BanterRival(uint32_t slot, uint32_t person, unsigned long now);
 void BanterKill(uint32_t killer, const char* killerName, uint32_t victim, const char* victimName, unsigned long now);
 // The match ended: the bots say goodbye, then every mood is forgotten.
 void BanterMatchOver(unsigned long now);
+// A bot calls out what it does (a Burst it plays) in the chat: a moment later, in its team's chat when `team`.
+// Only with "chat = on"; no mood or chance in it.
+void BanterCallout(uint32_t slot, const char* text, bool team, unsigned long now);
 // Puts the lines that are due into the chat. Call often, in a match and in the lobby.
 void BanterWork(unsigned long now);
 

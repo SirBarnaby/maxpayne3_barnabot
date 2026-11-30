@@ -53,7 +53,13 @@ const char kFileText[] =
     "regulars = %s\r\n"
     "\r\n"
     "; Some bots carry a crew tag: on or off.\r\n"
-    "crews = %s\r\n";
+    "crews = %s\r\n"
+    "\r\n"
+    "; Bots play Bursts (Bullet Time, Big Dog, ...) with adrenaline from kills, as players do: on or off.\r\n"
+    "bursts = %s\r\n"
+    "\r\n"
+    "; Bots taunt with their voice after a kill: on or off.\r\n"
+    "taunts = %s\r\n";
 const char* const kSkillWords[kSkillChoices] = {"fugitive", "hardboiled", "deadonarrival", "hardcore", "oldschool", "newyorkminute", "mixed"};
 // The words of earlier versions of this file.
 const struct {
@@ -78,7 +84,7 @@ bool Write(const Settings& settings, DWORD how) {
     const int length = snprintf(text, sizeof text, kFileText, settings.bots, kSkillWords[(int)settings.skill], OnOff(settings.chat),
                                 kTemperWords[(int)settings.temper], OnOff(settings.grenades), kToneWords[(int)settings.tone], OnOff(settings.teamwork),
                                 OnOff(settings.tricks), kFocusWords[(int)settings.focus], OnOff(settings.rogue), OnOff(settings.regulars),
-                                OnOff(settings.crews));
+                                OnOff(settings.crews), OnOff(settings.bursts), OnOff(settings.taunts));
     DWORD put = 0;
     WriteFile(file, text, (DWORD)length, &put, nullptr);
     CloseHandle(file);
@@ -153,11 +159,14 @@ void Read() {
     if (Value(text, "rogue", value, sizeof value)) read.rogue = strcmp(value, "off") != 0;
     if (Value(text, "regulars", value, sizeof value)) read.regulars = strcmp(value, "off") != 0;
     if (Value(text, "crews", value, sizeof value)) read.crews = strcmp(value, "off") != 0;
+    if (Value(text, "bursts", value, sizeof value)) read.bursts = strcmp(value, "off") != 0;
+    if (Value(text, "taunts", value, sizeof value)) read.taunts = strcmp(value, "off") != 0;
     if (!g_looked || !(read == g_now)) {
         Log("settings: MP3Kex.ini asks for %d bot(s), skill %s, chat %s (%s), temper %s, grenades %s, teamwork %s, tricks %s, focus %s, rogue %s, "
-            "regulars %s, crews %s",
+            "regulars %s, crews %s, bursts %s, taunts %s",
             read.bots, kSkillWords[(int)read.skill], OnOff(read.chat), kToneWords[(int)read.tone], kTemperWords[(int)read.temper], OnOff(read.grenades),
-            OnOff(read.teamwork), OnOff(read.tricks), kFocusWords[(int)read.focus], OnOff(read.rogue), OnOff(read.regulars), OnOff(read.crews));
+            OnOff(read.teamwork), OnOff(read.tricks), kFocusWords[(int)read.focus], OnOff(read.rogue), OnOff(read.regulars), OnOff(read.crews),
+            OnOff(read.bursts), OnOff(read.taunts));
     }
     g_now = read;
 }

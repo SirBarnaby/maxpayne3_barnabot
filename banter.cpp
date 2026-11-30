@@ -70,6 +70,7 @@ struct Mind {
 struct Waiting {
     unsigned long due;
     char name[24], text[64];
+    bool team;
 };
 
 Mind g_minds[kSlots];
@@ -106,6 +107,7 @@ void Say(Mind& mind, Kind kind, const char* other, unsigned long now) {
     waiting.due = now + kTypingMinMs + Dice(kTypingSpanMs);
     snprintf(waiting.name, sizeof waiting.name, "%s", mind.name);
     snprintf(waiting.text, sizeof waiting.text, line, other ? other : "");
+    waiting.team = false;
     mind.saidAt = now;
 }
 
@@ -188,6 +190,15 @@ void BanterMatchOver(unsigned long now) {
     }
 }
 
+void BanterCallout(uint32_t slot, const char* text, bool team, unsigned long now) {
+    if (!SettingsNow().chat || LabOption("nochat") || slot >= kSlots || !g_minds[slot].in || g_waitingCount >= kMostWaiting) return;
+    Waiting& waiting = g_waiting[g_waitingCount++];
+    waiting.due = now + 200 + Dice(500);
+    snprintf(waiting.name, sizeof waiting.name, "%s", g_minds[slot].name);
+    snprintf(waiting.text, sizeof waiting.text, "%s", text);
+    waiting.team = team;
+}
+
 void BanterWork(unsigned long now) {
     if (!g_waitingCount || now - g_lastLine < kGapMs) return;
     int first = 0;
@@ -198,7 +209,7 @@ void BanterWork(unsigned long now) {
     const Waiting line = g_waiting[first];
     g_waiting[first] = g_waiting[--g_waitingCount];
     if (now - line.due > kStaleMs) return;  // nobody answers that late
-    if (ChatSay(line.name, line.text, false, kChatRank)) {
+    if (ChatSay(line.name, line.text, line.team, kChatRank)) {
         g_lastLine = now;
         Log("banter: %s: %s", line.name, line.text);
     } else if (!g_saidOff) {

@@ -13,6 +13,8 @@
 //   rogue = on        on or off: a bot that has had enough may hunt one opponent, or leave the match in a huff
 //   regulars = on     on or off: most bots are the same ones every match, the others change
 //   crews = on        on or off: some bots carry a crew tag
+//   bursts = on       on or off: bots play Bursts (the multiplayer streaks) with adrenaline from kills, as players do
+//   taunts = on       on or off: bots taunt with their voice after a kill (and, with tone salty, over a fallen opponent)
 //
 // The file is written with these lines when it is missing, and read again when it changes, so a change counts from
 // the next match on. The bot rows of the game's MATCH SETTINGS screen (menu.h) write the same file.
@@ -37,6 +39,7 @@ struct Settings {
     bool teamwork = true, tricks = true;
     FocusChoice focus = FocusChoice::Normal;
     bool rogue = true, regulars = true, crews = true;
+    bool bursts = true, taunts = true;
     bool operator==(const Settings&) const = default;
 };
 
