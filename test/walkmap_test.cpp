@@ -91,6 +91,24 @@ int main() {
         assert(WalkMapRoute(-1, {30, 12.2f, 0}, -1, {40, 12.2f, 0}, r, 64) >= 5);
         assert(WalkMapRoute(-1, {30, 10, 0}, -1, {40, 10, 0}, r, 64) >= 5);
     }
+    {   // a bend inside one step's length gets a point of its own: round a door frame 1.4 m east, then north. The
+        // straight line from the start to the far side would lead through the frame.
+        for (float x = 0; x <= 1.4f; x += 0.2f, now += 100) WalkMapWalked(9, {200 + x, 0, 0}, now);
+        for (float y = 0.2f; y <= 6; y += 0.2f, now += 100) WalkMapWalked(9, {201.4f, y, 0}, now);
+        int r[64]; int m = WalkMapRoute(-1, {200, 0, 0}, -1, {201.4f, 6, 0}, r, 64);
+        float worst = 0;
+        for (int i = 0; i + 1 < m; ++i) {
+            // how far the route's straight lines come from the frame's corner at (200.4, 1.0): they must go round it
+            const Spot a = WalkMapSpot(r[i]), b = WalkMapSpot(r[i + 1]);
+            for (float t = 0; t <= 1.0f; t += 0.05f) {
+                const float x = a.x + (b.x - a.x) * t, y = a.y + (b.y - a.y) * t;
+                const float off = x < 201.4f ? y : 0;   // west of the door's line the walker was never north of y 0
+                if (off > worst) worst = off;
+            }
+        }
+        printf("door frame: route of %d point(s), cuts the corner by %.2f m\n", m, worst);
+        assert(m >= 4 && worst <= 0.45f);
+    }
     // save, load, same answers
     int points = WalkMapPoints(), links = WalkMapLinks();
     WalkMapSave();

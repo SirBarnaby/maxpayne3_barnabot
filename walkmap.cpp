@@ -9,9 +9,16 @@
 namespace kex {
 
 namespace {
-const int kMaxPoints = 6000, kMaxLinks = 8, kMaxBlocked = 8, kWalkers = 16;
+const int kMaxPoints = 16000, kMaxLinks = 8, kMaxBlocked = 8, kWalkers = 16;
 const float kStep = 2.0f;         // a new point when the walker is this far from its last one
-const float kSame = 1.0f;         // ... unless a known point is this near (flat), then that one is used
+// ... unless a known point is this near (flat), then that one is used. (It was 1 m once: a door is about that wide,
+// and a trail that took a point beside the door frame for its own led bots into the frame.)
+const float kSame = 0.6f;
+// A link says "a body can walk the straight line between these two points". So the way a walker really went between
+// two points of its trail may not leave that line by more than this: where it does (round a door frame, onto a
+// stair), a point is set at the bend.
+const float kBend = 0.4f;
+const int kTrailKept = 24;        // places remembered since the walker's last point, to see such a bend
 // (On its level only: a walker on the ground beside a raised part 0.7 m high took the point up there for its own,
 // and its next step along the ground was learned as a link up the wall.)
 const float kSameHeight = 0.45f;
@@ -52,6 +59,8 @@ struct Walker {
     int point = kNone;
     Spot last;
     unsigned long lastAt = 0;
+    Spot trail[kTrailKept];  // where it has been since it left `point`, oldest first
+    int trailCount = 0;
 };
 
 Point* g_points = nullptr;  // kMaxPoints of them
@@ -373,30 +382,79 @@ void WalkMapSave() {
     if (_wrename(temp, g_file) == 0) g_changed = false;
 }
 
+namespace {
+// How far the place lies from the straight line between two others (flat).
+float OffSegment(const Spot& place, const Spot& a, const Spot& b) {
+    const float bx = b.x - a.x, by = b.y - a.y, px = place.x - a.x, py = place.y - a.y;
+    const float length2 = bx * bx + by * by;
+    float t = length2 > 0.0001f ? (px * bx + py * by) / length2 : 0.0f;
+    t = t < 0 ? 0 : t > 1 ? 1 : t;
+    const float dx = px - t * bx, dy = py - t * by;
+    return std::sqrt(dx * dx + dy * dy);
+}
+
+// The known point at this place, or a new one there; kNone when the map is full.
+int PointAt(const Spot& here) {
+    int at = Nearest(here, kSame, kSameHeight);
+    if (at != kNone || g_count >= kMaxPoints) return at;
+    at = g_count++;
+    g_points[at].at = here;
+    g_points[at].count = g_points[at].blockedCount = g_points[at].seen = 0;
+    g_changed = true;
+    return at;
+}
+
+// The walker has walked from its last point to this one.
+void StepTo(Walker& w, int at) {
+    if (w.point != kNone && at != w.point) {
+        const Spot& from = g_points[w.point].at;
+        const Spot& to = g_points[at].at;
+        if (Between(from, to) <= kLinkAtMost && std::fabs(from.z - to.z) <= kLinkHeight) LinkBothWays(w.point, at, true);
+    }
+    w.point = at;
+    w.trailCount = 0;
+}
+}  // namespace
+
 void WalkMapWalked(int walker, const Spot& here, unsigned long now) {
     if (!g_points || walker < 0 || walker >= kWalkers) return;
     g_now = now;
     Walker& w = g_walkers[walker];
-    if (w.lastAt && (now - w.lastAt > kGapMs || Between(here, w.last) > kLinkAtMost)) w.point = kNone;
+    if (w.lastAt && (now - w.lastAt > kGapMs || Between(here, w.last) > kLinkAtMost)) w.point = kNone, w.trailCount = 0;
     w.last = here;
     w.lastAt = now ? now : 1;
     int at = Nearest(here, kSame, kSameHeight);
+    if (w.point == kNone) {  // a trail begins
+        if (at == kNone) at = PointAt(here);
+        if (at != kNone) StepTo(w, at);
+        return;
+    }
+    if (at == w.point) return;
+    // The way since the last point has left the straight line from that point to here: a point where the walker was
+    // a moment ago, when it was still on a straight line from the last one.
+    const Spot end = at != kNone ? g_points[at].at : here;
+    bool bends = false;
+    for (int i = 0; i < w.trailCount && !bends; ++i) bends = OffSegment(w.trail[i], g_points[w.point].at, end) > kBend;
+    if (bends) {
+        const int corner = PointAt(w.trail[w.trailCount - 1]);
+        if (corner == kNone) return;
+        StepTo(w, corner);
+        if (at == corner) return;
+    }
     if (at == kNone) {
-        if (w.point != kNone && Between(here, g_points[w.point].at) < kStep) return;
-        if (g_count >= kMaxPoints) return;
-        at = g_count++;
-        g_points[at].at = here;
-        g_points[at].count = g_points[at].blockedCount = g_points[at].seen = 0;
-        g_changed = true;
-    }
-    if (w.point != kNone && at != w.point) {
-        const Spot& from = g_points[w.point].at;
-        const Spot& to = g_points[at].at;
-        if (Between(from, to) <= kLinkAtMost && std::fabs(from.z - to.z) <= kLinkHeight) {
-            LinkBothWays(w.point, at, true);
+        if (Between(here, g_points[w.point].at) < kStep) {
+            // (A slow walker fills the list before it has gone a step's length: every other place is forgotten.)
+            if (w.trailCount == kTrailKept) {
+                for (int i = 0; i < kTrailKept / 2; ++i) w.trail[i] = w.trail[2 * i + 1];
+                w.trailCount = kTrailKept / 2;
+            }
+            w.trail[w.trailCount++] = here;
+            return;
         }
+        at = PointAt(here);
+        if (at == kNone) return;
     }
-    w.point = at;
+    StepTo(w, at);
 }
 
 void WalkMapLost(int walker) {
