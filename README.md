@@ -2,7 +2,7 @@
 
 Offline bots for Max Payne 3 multiplayer. Host a LAN match alone and the empty slots fill with bots that fight, chat and score like players. The game itself never goes on the internet.
 
-**Status: 1.2 test build.** Every feature below has run in test matches on the PC game (Steam, latest patch). The 1.1 and 1.2 additions are marked *(new in 1.1)* and *(new in 1.2)*. "Limits" lists what the game does not let a plugin do.
+**Status: 1.2.0.** Every feature below has run in test matches on the PC game (Steam, latest patch). The 1.1 and 1.2 additions are marked *(new in 1.1)* and *(new in 1.2)*. "Limits" lists what the game does not let a plugin do.
 
 ## Features
 
@@ -66,7 +66,7 @@ Offline bots for Max Payne 3 multiplayer. Host a LAN match alone and the empty s
   - **Play:** grenades, teamwork, pro tricks, action focus, Bursts, taunts.
   - **Character:** chat, chat tone, mood, temper, going rogue, Vendettas.
   - **Match:** kinds, even teams, XP for you, regulars, crews, lobby life.
-- **Leaving a match.** When the pause menu shows its QUIT box, or when a match ends and the game goes back to the lobby, the bots are taken out of the world first and the game moves on once their bodies are gone, so it can close the match cleanly with 15 bots in it.
+- **Leaving a match.** When the pause menu shows its QUIT box, or when a match ends and the game goes back to the lobby, the bots are taken out of the world first and the game moves on once their bodies are gone, so it can close the match cleanly with 15 bots in it. *(1.2)* The game is given up to 9 seconds for that at a match's end, and a question left open from story mode (its RETRY / QUIT screen) no longer keeps bots out of the next multiplayer match.
 - **Unlock code.** Type PAINKILLERS in a LAN lobby to open every unlock for that launch. Your profile is copied first and put back afterwards, so nothing from that launch is saved.
 - **Offline by itself.** *(new in 1.1)* From the first second of a launch the plugin turns on the game's own switch for playing without Social Club online, so LAN opens while Steam and the Rockstar launcher stay signed in, and it lets the game reach only this computer and your local network. No firewall rule is needed. The LAN lobby's heading says so: "LAN - 3 BOTS - OFFLINE". If the game ever tried to reach the internet, the heading adds how many of those calls were blocked ("OFFLINE, 2 BLOCKED"), and each one is written to the log. In a test with the game's firewall rules switched off, a whole session (start, LAN lobby, a full match, the result pages) made no internet connection and tried none.
 - **Light on the game.** *(new in 1.2)* The plugin's own work takes about 2% of the game's time in the lobby and about 3% in a 15-bot match. It also keeps 15 bots inside a limit of the game's that used to crash big matches (the game has room for 32 bot routes at once and did not check when it ran out).

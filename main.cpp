@@ -37,7 +37,7 @@
 
 namespace {
 
-const char kVersion[] = "1.2 test build (bot brain rework: fighting on the move, awareness, health like a player, sparse chat with answers, speed, big-match crash fix)";
+const char kVersion[] = "1.2.0 (bot brain rework: run and gun, rolls, awareness, health like a player, sparse chat with answers, speed, big-match and match-end crash fixes)";
 HMODULE g_self = nullptr;
 LONG g_started = 0;
 
