@@ -11,6 +11,7 @@
 
 #include "banter.h"
 #include "bridge.h"
+#include "career.h"
 #include "command.h"
 #include "gamecode.h"
 #include "gamedata.h"
@@ -4285,6 +4286,7 @@ void SquadLabDodge(void* thread, uint32_t slot, bool flag, float a, float b, boo
 void Summary() {
     if (g.summed) return;
     g.summed = true;
+    CareerMatchEnd();
     if (g.moves) {
         Log("squad: shoot-outs of that match: %d move(s) between bursts, %.0f m in all; %d got the bot nowhere, during %d the opponent lost health, in %d the bot was seen firing, %d time(s) there was no room to move%s",
             g.moves, g.movedMetres, g.movesNowhere, g.movesThatHurt, g.movesFired, g.movesNoRoom, g.movePlain ? "; plain walks were used" : "");
@@ -4356,6 +4358,7 @@ void SquadWork(void* thread, unsigned long now) {
         g.runAndStun = MatchIsRunAndStun();
         if (g.runAndStun) Log("squad: this match is a Run and Stun");
         g.deathmatch = g.gameMode == kGameModeDeathmatch;
+        CareerMatchStart(thread);
         if (const int was = g.wanted; (g.wanted = EvenTeams(was, g.gameMode)) != was) {
             Log("squad: even teams: %d bot(s) instead of %d, %d players a team", g.wanted, was, (g.wanted + 1) / 2);
         }
@@ -4500,6 +4503,7 @@ void SquadWork(void* thread, unsigned long now) {
             g.experience = experience;
         }
         BridgeKeepNote(now);
+        CareerTick(thread, now);
         Report(thread, player);
     }
 }

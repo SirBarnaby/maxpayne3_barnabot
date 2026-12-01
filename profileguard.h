@@ -32,4 +32,8 @@ bool ProfileGuardCopy(const ProfileGuardPlaces& places);
 // there was no mark, -1 when it failed (the mark stays, for another try).
 int ProfileGuardPutBack(const ProfileGuardPlaces& places, bool quiet = false);
 
+// A fingerprint of every file in the profile folder (names, sizes and contents), so that a log can show that a run
+// left the profile as it was. Returns the number of files (-1 when the folder cannot be read) and the fingerprint.
+int ProfileFingerprint(const ProfileGuardPlaces& places, unsigned* fingerprint);
+
 }  // namespace kex

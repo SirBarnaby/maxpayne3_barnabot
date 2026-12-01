@@ -9,6 +9,7 @@
 #include <cstdint>
 
 #include "natives.h"
+#include "pattern.h"
 
 namespace kex {
 
@@ -22,6 +23,8 @@ struct HostApi {
     bool (*isWritable)(const void* p, size_t size);
     bool (*isGameMemory)(const void* p, size_t size);
     unsigned long (*scriptQuietMs)();
+    PatternResult (*findInGameCode)(const char* pattern);  // outside the protected start of the game's code
+    bool (*isOpenGameCode)(const void* p, size_t size);
 };
 
 // The logic library's exports.

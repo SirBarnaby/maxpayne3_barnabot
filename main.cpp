@@ -12,6 +12,8 @@
 //     treats it as a player: score, death, respawn.
 // The bot's body and the bridge live in a second library, MP3KexLogic.dll, that is loaded again whenever its file
 // changes (hostapi.h), so a new build can be tried without starting the game again.
+//   - keeps the game off Rockstar's servers by itself (offline.h): the game's own Social Club offline switch, and a
+//     guard that lets the game's network calls reach only this computer and the local network.
 // No game code or file is patched.
 // F9 writes a numbered marker line into the log. The plugin makes no sound.
 #include <windows.h>
@@ -24,6 +26,7 @@
 #include "logichost.h"
 #include "log.h"
 #include "netwatch.h"
+#include "offline.h"
 #include "playlist.h"
 #include "quiet.h"
 #include "rotate.h"
@@ -91,6 +94,7 @@ DWORD WINAPI Watch(LPVOID) {
         if (sinceSample >= kSampleMs) {
             sinceSample = 0;
             kex::NetWatchSample();
+            kex::OfflineTick();
         }
         if (sinceSession >= kSessionMs) {
             sinceSession = 0;
@@ -111,8 +115,8 @@ DWORD WINAPI Watch(LPVOID) {
         }
         if (sinceBeat >= kHeartbeatMs) {
             sinceBeat = 0;
-            kex::Log("alive, %d remote connection(s) opened so far, %d completed", kex::NetWatchRemoteCount(),
-                     kex::NetWatchEstablishedCount());
+            kex::Log("alive, %d remote connection(s) opened so far, %d completed; offline switch %s, %d internet call(s) refused",
+                     kex::NetWatchRemoteCount(), kex::NetWatchEstablishedCount(), kex::OfflineSwitchOn() ? "on" : "off", kex::OfflineRefusals());
         }
     }
 }
@@ -132,6 +136,7 @@ void Start() {
     kex::LogOpen(g_self);
     PutProfileBack(false);  // before the game reads its profile
     kex::LabInit(g_self);
+    kex::OfflineInit(g_self);  // before the game reads its command line and starts Social Club
     if (kex::LabOption("crashlog")) kex::CrashLogInit();
     kex::GhostInit();  // before the game creates its input devices
     CloseHandle(CreateThread(nullptr, 0, Watch, nullptr, 0, nullptr));

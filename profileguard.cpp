@@ -89,7 +89,47 @@ std::wstring ReadMark(const ProfileGuardPlaces& places) {
     return text;
 }
 
+// FNV-1a over `size` bytes, continuing from `hash`.
+unsigned Mix(unsigned hash, const void* data, size_t size) {
+    for (size_t i = 0; i < size; ++i) hash = (hash ^ ((const unsigned char*)data)[i]) * 16777619u;
+    return hash;
+}
+
+int FingerprintTree(const std::wstring& folder, unsigned* hash) {
+    WIN32_FIND_DATAW found;
+    HANDLE search = FindFirstFileW((folder + L"*").c_str(), &found);
+    if (search == INVALID_HANDLE_VALUE) return GetLastError() == ERROR_FILE_NOT_FOUND ? 0 : -1;
+    int files = 0;
+    do {
+        const std::wstring name = found.cFileName;
+        if (name == L"." || name == L"..") continue;
+        *hash = Mix(*hash, name.c_str(), name.size() * sizeof(wchar_t));
+        if (found.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) {
+            const int inside = FingerprintTree(folder + name + L"\\", hash);
+            files = inside < 0 ? -1 : files + inside;
+            continue;
+        }
+        HANDLE file = CreateFileW((folder + name).c_str(), GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr, OPEN_EXISTING, 0, nullptr);
+        if (file == INVALID_HANDLE_VALUE) {
+            files = -1;
+            continue;
+        }
+        unsigned char block[16384];
+        DWORD got = 0;
+        while (ReadFile(file, block, sizeof block, &got, nullptr) && got) *hash = Mix(*hash, block, got);
+        CloseHandle(file);
+        ++files;
+    } while (files >= 0 && FindNextFileW(search, &found));
+    FindClose(search);
+    return files;
+}
+
 }  // namespace
+
+int ProfileFingerprint(const ProfileGuardPlaces& places, unsigned* fingerprint) {
+    *fingerprint = 2166136261u;
+    return FingerprintTree(places.profiles, fingerprint);
+}
 
 bool ProfileGuardFind(const wchar_t* pluginFolder, ProfileGuardPlaces* places) {
     wchar_t documents[MAX_PATH] = {};

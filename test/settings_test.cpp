@@ -45,6 +45,7 @@ int main() {
     const Settings first = SettingsNow();
     CHECK(first == Settings{});
     CHECK(FileHas("bots = 3\r\n") && FileHas("vendettas = on\r\n") && FileHas("xp = scaled\r\n") && FileHas("kinds = mixed\r\n"));
+    CHECK(FileHas("career = on\r\n") && FileHas("network = offline\r\n"));
     // Every field survives a save and a read.
     Settings mine;
     mine.bots = 11;
@@ -67,6 +68,8 @@ int main() {
     mine.xp = XpChoice::Off;
     mine.lobby = false;
     mine.vendettas = false;
+    mine.career = false;
+    mine.networkOnline = true;
     SettingsSave(mine);
     Later();
     CHECK(SettingsNow() == mine);
@@ -82,14 +85,17 @@ int main() {
     Settings old = SettingsNow();
     CHECK(old.bots == 5 && old.skill == SkillChoice::OldSchool && !old.chat);
     CHECK(old.mood && old.kinds == KindsChoice::Mixed && old.even && old.xp == XpChoice::Scaled && old.lobby && old.vendettas);
+    CHECK(old.career && !old.networkOnline);
     // Written by hand: case, hyphens and spaces inside a word, numbers out of range.
     Text("Bots=40\nskill = Hard-Boiled\nKINDS = Rushers\nxp = Normal\nmood = off\neven = off\nlobby=off\nvendettas = off\n");
     Settings hand = SettingsNow();
     CHECK(hand.bots == 15 && hand.skill == SkillChoice::HardBoiled && hand.kinds == KindsChoice::Rushers && hand.xp == XpChoice::Normal);
     CHECK(!hand.mood && !hand.even && !hand.lobby && !hand.vendettas && hand.chat);
-    Text("bots = -2\nkinds = nonsense\nxp = lots\n");
+    Text("career = off\nnetwork = Online\n");
+    CHECK(!SettingsNow().career && SettingsNow().networkOnline);
+    Text("bots = -2\nkinds = nonsense\nxp = lots\nnetwork = maybe\n");
     Settings odd = SettingsNow();
-    CHECK(odd.bots == 2 && odd.kinds == KindsChoice::Mixed && odd.xp == XpChoice::Scaled);  // (a hyphen is dropped, as in Hard-Boiled)
+    CHECK(odd.bots == 2 && odd.kinds == KindsChoice::Mixed && odd.xp == XpChoice::Scaled && !odd.networkOnline);  // (a hyphen is dropped, as in Hard-Boiled)
     // Within half a second the file is not looked at again.
     Text("bots = 7\n");
     CHECK(SettingsNow().bots == 7);

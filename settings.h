@@ -23,6 +23,10 @@
 //                     good the bots are)
 //   lobby = on        on or off: bots come and go between matches and talk in the lobby (hello, ready, goodbye)
 //   vendettas = on    on or off: bots declare Vendettas the way players do, and know when you declare one on them
+//   career = on       on or off: your LAN career: it starts as a copy of your online experience, then LAN matches add
+//                     to it only, kept in MP3Kex.career between launches (your online save is never written)
+//   network = offline offline or online: offline keeps the game off Rockstar's servers by itself, no firewall rule
+//                     needed (offline.h, read by the plugin at start); online leaves the game as it is
 //
 // The file is written with these lines when it is missing, and read again when it changes, so a change counts from
 // the next match on. The bot rows of the game's MATCH SETTINGS screen (menu.h) write the same file.
@@ -57,6 +61,8 @@ struct Settings {
     bool even = true;
     XpChoice xp = XpChoice::Scaled;
     bool lobby = true, vendettas = true;
+    bool career = true;
+    bool networkOnline = false;
     bool operator==(const Settings&) const = default;
 };
 

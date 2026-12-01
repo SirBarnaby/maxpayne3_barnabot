@@ -32,7 +32,7 @@ int g_generation = 0;
 void LogLine(const char* text) { Log("%s", text); }
 
 const HostApi g_api = {sizeof(HostApi), LogLine,          LabOption,    NativeHandler,    NativeSetHandler,
-                       IsReadableMemory, IsWritableMemory, IsGameMemory, ScriptTickQuietMs};
+                       IsReadableMemory, IsWritableMemory, IsGameMemory, ScriptTickQuietMs, FindInGameCode, IsOpenGameCode};
 
 ULONGLONG FileTime(const wchar_t* path) {
     WIN32_FILE_ATTRIBUTE_DATA data;

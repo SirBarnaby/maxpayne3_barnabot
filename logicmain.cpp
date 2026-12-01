@@ -53,6 +53,8 @@ bool NativeSetHandler(uint32_t hash, NativeFn handler) { return g_host && g_host
 bool IsReadableMemory(const void* p, size_t size) { return g_host && g_host->isReadable(p, size); }
 bool IsWritableMemory(const void* p, size_t size) { return g_host && g_host->isWritable(p, size); }
 bool IsGameMemory(const void* p, size_t size) { return g_host && g_host->isGameMemory(p, size); }
+PatternResult FindInGameCode(const char* pattern) { return g_host ? g_host->findInGameCode(pattern) : PatternResult{}; }
+bool IsOpenGameCode(const void* p, size_t size) { return g_host && g_host->isOpenGameCode(p, size); }
 unsigned long ScriptTickQuietMs() { return g_host ? g_host->scriptQuietMs() : 0xFFFFFFFFul; }
 
 void LogicFile(const wchar_t* name, wchar_t* out) {

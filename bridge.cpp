@@ -8,6 +8,7 @@
 #include <cstdlib>
 #include <cstring>
 
+#include "career.h"
 #include "command.h"
 #include "gamecode.h"
 #include "gamedata.h"
@@ -833,8 +834,9 @@ const uint32_t kAddXpPlayer = 0xB956912A, kAddXp = 0x1C3663D9, kAddXpPos = 0xB7E
 std::atomic<NativeFn> g_gameXpPlayer{nullptr}, g_gameXp{nullptr}, g_gameXpPos{nullptr};
 
 void Experience(NativeCall* call, uint32_t about, NativeFn game) {
+    char kind[32] = "?";
+    int given = 0;
     if (call->argCount >= 2) {
-        char kind[32] = "?";
         const char* text = (const char*)(uintptr_t)call->args[1];
         if (text && IsReadableMemory(text, 24)) {
             size_t n = 0;
@@ -842,11 +844,13 @@ void Experience(NativeCall* call, uint32_t about, NativeFn game) {
             kind[n] = 0;
         }
         const int asked = (int32_t)call->args[0];
-        const int given = SquadExperience(about, asked, kind);
+        given = SquadExperience(about, asked, kind);
         if (asked > 0 && given <= 0) return;  // (none: the command gives nothing back)
         call->args[0] = (uint32_t)given;
     }
     if (game) game(call);
+    // A LAN session drops the award in the game's command: the LAN career gives it through the game's own function.
+    CareerAward(given, kind);
 }
 void KEX_NATIVE_CALL XpPlayerHandler(NativeCall* call) {
     const uint32_t about = g_lastNumberAsked;  // (the player number of that slot was asked for just before)

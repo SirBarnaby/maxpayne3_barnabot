@@ -89,6 +89,13 @@ bool IsGameMemory(const void* p, size_t size) {
     return IsReadableMemory(p, size);
 }
 
+bool IsOpenGameCode(const void* p, size_t size) {
+    const Range code = SearchableCode();
+    auto begin = (const uint8_t*)p;
+    if (!code.begin || size == 0 || begin < code.begin || begin >= code.end || size > (size_t)(code.end - begin)) return false;
+    return IsReadableMemory(p, size);
+}
+
 const uint8_t* AddressInCode(const uint8_t* code) {
     uint32_t address = 0;
     memcpy(&address, code, sizeof address);

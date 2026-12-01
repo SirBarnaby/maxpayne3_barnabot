@@ -20,6 +20,10 @@ bool IsWritableMemory(const void* p, size_t size);
 // True when [p, p + size) lies inside the game executable's image in memory and can be read.
 bool IsGameMemory(const void* p, size_t size);
 
+// True when [p, p + size) lies in the game's code outside the part it protects, and can be read: code the plugin may
+// follow or call. Any address read out of the game's code is checked with this before it is used.
+bool IsOpenGameCode(const void* p, size_t size);
+
 // The address written in a piece of the game's code. The game is a 32-bit program: its addresses are 4 bytes.
 const uint8_t* AddressInCode(const uint8_t* code);
 

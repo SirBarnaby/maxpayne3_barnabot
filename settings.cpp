@@ -78,7 +78,15 @@ const char kFileText[] =
     "lobby = %s\r\n"
     "\r\n"
     "; Bots declare Vendettas the way players do: on or off.\r\n"
-    "vendettas = %s\r\n";
+    "vendettas = %s\r\n"
+    "\r\n"
+    "; Your LAN career: starts as a copy of your online experience, then only LAN matches add to it, kept in\r\n"
+    "; MP3Kex.career between launches (your online save is never written): on or off.\r\n"
+    "career = %s\r\n"
+    "\r\n"
+    "; offline keeps the game off Rockstar's servers by itself (no firewall rule needed; read when the game starts);\r\n"
+    "; online leaves the game as it is (story or online play with the plugin installed: bots stay off then).\r\n"
+    "network = %s\r\n";
 const char* const kSkillWords[kSkillChoices] = {"fugitive", "hardboiled", "deadonarrival", "hardcore", "oldschool", "newyorkminute", "mixed", "matchme"};
 // The words of earlier versions of this file.
 const struct {
@@ -107,7 +115,7 @@ bool Write(const Settings& settings, DWORD how) {
                                 OnOff(settings.tricks), kFocusWords[(int)settings.focus], OnOff(settings.rogue), OnOff(settings.regulars),
                                 OnOff(settings.crews), OnOff(settings.bursts), OnOff(settings.taunts), OnOff(settings.mood),
                                 kKindsWords[(int)settings.kinds], OnOff(settings.even), kXpWords[(int)settings.xp], OnOff(settings.lobby),
-                                OnOff(settings.vendettas));
+                                OnOff(settings.vendettas), OnOff(settings.career), settings.networkOnline ? "online" : "offline");
     DWORD put = 0;
     WriteFile(file, text, (DWORD)length, &put, nullptr);
     CloseHandle(file);
@@ -198,13 +206,15 @@ void Read() {
     }
     if (Value(text, "lobby", value, sizeof value)) read.lobby = strcmp(value, "off") != 0;
     if (Value(text, "vendettas", value, sizeof value)) read.vendettas = strcmp(value, "off") != 0;
+    if (Value(text, "career", value, sizeof value)) read.career = strcmp(value, "off") != 0;
+    if (Value(text, "network", value, sizeof value)) read.networkOnline = strcmp(value, "online") == 0;
     if (!g_looked || !(read == g_now)) {
         Log("settings: MP3Kex.ini asks for %d bot(s), skill %s, chat %s (%s), temper %s, grenades %s, teamwork %s, tricks %s, focus %s, rogue %s, "
-            "regulars %s, crews %s, bursts %s, taunts %s, mood %s, kinds %s, even teams %s, xp %s, lobby %s, vendettas %s",
+            "regulars %s, crews %s, bursts %s, taunts %s, mood %s, kinds %s, even teams %s, xp %s, lobby %s, vendettas %s, career %s, network %s",
             read.bots, kSkillWords[(int)read.skill], OnOff(read.chat), kToneWords[(int)read.tone], kTemperWords[(int)read.temper], OnOff(read.grenades),
             OnOff(read.teamwork), OnOff(read.tricks), kFocusWords[(int)read.focus], OnOff(read.rogue), OnOff(read.regulars), OnOff(read.crews),
             OnOff(read.bursts), OnOff(read.taunts), OnOff(read.mood), kKindsWords[(int)read.kinds], OnOff(read.even), kXpWords[(int)read.xp],
-            OnOff(read.lobby), OnOff(read.vendettas));
+            OnOff(read.lobby), OnOff(read.vendettas), OnOff(read.career), read.networkOnline ? "online" : "offline");
     }
     g_now = read;
 }
