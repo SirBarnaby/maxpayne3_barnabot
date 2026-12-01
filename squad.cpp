@@ -735,6 +735,10 @@ struct Member {
     unsigned long quitSince = 0;    // it has said it leaves in a huff (0: it has not); tried until it is out
 };
 
+// Lab aid with learn (LearnTour): how often the standing lab player is moved on, and how many stops are remembered.
+const unsigned long kTourMs = 45000;
+const int kTourMemory = 16;
+
 struct Squad {
     bool match = false;
     unsigned long lastWork = 0, playerSince = 0, lastJoin = 0, lastReport = 0;
@@ -761,6 +765,10 @@ struct Squad {
     int looksLogged = 0, linksLogged = 0, circlesLogged = 0;
     bool chatty = false;  // lab aid: every exploring decision is logged
     bool learn = false;   // lab aid: no fighting, the bots only explore, to fill the walk map of the level quickly
+    // Lab aid with learn: the lab player's tour of the map (LearnTour).
+    unsigned long tourAt = 0;
+    Spot tourBeen[kTourMemory];
+    int tourBeenCount = 0, tourStops = 0;
     Spot deadEnds[kDeadEnds];  // where exploring runs got stuck, newest over oldest
     int deadEndCount = 0;
     bool parade = false;  // lab aid: no fighting, the bots line up in front of the human (to look at them)
@@ -2513,6 +2521,50 @@ bool HasFloor(const Spot& at) {
     float ground = 0;
     const int found = GroundUnder(at.x, at.y, at.z + kProbeFrom, &ground);
     return found < 0 || (found > 0 && ground > at.z - kFloorWithin);
+}
+
+// Lab aid with learn: the game keeps a map's floor loaded only near the human, so on a big map the exploring bots
+// that get far from the standing lab player stand frozen and learn nothing (55th Battalion HQ, 2026-12-01: 11 points
+// in 5 minutes). Every kTourMs the lab player is moved to the place farthest from where it has been, of the places
+// where bodies appeared and the walk map's points; frozen bots are then set on a place with floor near it (Floored),
+// and the bots explore the ground around it.
+void LearnTour(void* thread, unsigned long now) {
+    if (!g.learn || !g.player || !Living(thread, g.player)) return;
+    const Spot here = Where(thread, g.player);
+    if (!g.tourAt) {
+        g.tourAt = now;
+        g.tourBeen[0] = here;
+        g.tourBeenCount = 1;
+        return;
+    }
+    if (now - g.tourAt < kTourMs) return;
+    g.tourAt = now;
+    // The candidate farthest from every place been at (the place just left counts too).
+    auto farness = [&](const Spot& at) {
+        float nearest = BetweenFlat(at, here);
+        for (int i = 0; i < g.tourBeenCount; ++i) nearest = std::min(nearest, BetweenFlat(at, g.tourBeen[i]));
+        return nearest;
+    };
+    Spot best{};
+    float bestFar = 0.0f;
+    for (int i = 0; i < g.placeCount; ++i) {
+        const float far = farness(g.places[i]);
+        if (far > bestFar) bestFar = far, best = g.places[i];
+    }
+    const int points = WalkMapPoints(), step = points > 400 ? points / 400 : 1;
+    for (int i = 0; i < points; i += step) {
+        const Spot at = WalkMapSpot(i);
+        const float far = farness(at);
+        if (far > bestFar) bestFar = far, best = at;
+    }
+    if (bestFar < 15.0f) return;  // (all known ground is near places been at already)
+    Call(thread, kClearPedTasksImmediately, g.player);
+    Call(thread, kSetPedCoordsNoOffset, g.player, best.x, best.y, best.z + 0.5f);
+    WalkMapLost(0);
+    g.tourBeen[g.tourBeenCount < kTourMemory ? g.tourBeenCount++ : g.tourStops % kTourMemory] = best;
+    ++g.tourStops;
+    Log("squad: lab: learning tour stop %d: the lab player is moved to (%.1f, %.1f, %.1f), %.0f m from every place it has been (%d point(s) known)",
+        g.tourStops, best.x, best.y, best.z, bestFar, points);
 }
 
 bool Floored(void* thread, Member& member, uint32_t handle, unsigned long now) {
@@ -4323,6 +4375,7 @@ void SquadWork(void* thread, unsigned long now) {
         if (health <= 0 || health >= g.playerHurtFrom) g.playerHurtSince = 0;
         g.playerHealth = health;
     }
+    LearnTour(thread, now);
     // Lab aid "humanlive": the human's health is put back while the human stands idle in a test (Dead Men Walking's
     // enemies take an idle human down in the first wave, and the match ends with it). The lab file MP3Kex.letdie
     // stops it during a match (to see the partner free a captured human).
