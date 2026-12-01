@@ -907,7 +907,12 @@ void KEX_NATIVE_CALL WaitThenWork(NativeCall* call) {
     NativeFn game = g_gameWait.load();
     if (game) game(call);
     const DWORD now = GetTickCount();
-    PerfFrame(call->thread, PerfFrameThread(call->thread) ? Call(call->thread, kGetFrameTime).Float() : -1.0f);
+    const bool frameThread = PerfFrameThread(call->thread);
+    PerfFrame(call->thread, frameThread ? Call(call->thread, kGetFrameTime).Float() : -1.0f);
+    if (frameThread) {
+        PerfScope scope(PerfPart::Frame);
+        SquadFrame(call->thread, now);
+    }
     {
         PerfScope scope(PerfPart::Bridge);
         {

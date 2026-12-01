@@ -33,6 +33,10 @@ int SquadExperience(uint32_t about, int amount, const char* kind);
 // The plugin's work on the script thread (see scripttick.h).
 void SquadWork(void* scriptThread, unsigned long nowMs);
 
+// Once a frame in a match (from the scripts' WAIT): the fighting bots' triggers and the frame-by-frame look at their
+// bodies (mind.inc). Script thread.
+void SquadFrame(void* scriptThread, unsigned long nowMs);
+
 // Writes what the bots did in the present match to the log, when that has not been done yet: called when the lobby
 // is back and when the library is taken out (a match that was left only ends for the squad when the next starts).
 void SquadSummary();

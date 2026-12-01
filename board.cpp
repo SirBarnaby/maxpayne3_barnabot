@@ -132,6 +132,7 @@ void AddBotRows(uint8_t* board) {
         const char* name;
         int level;
         const char* crew;
+        int team;
     } shown[kBoardRows];
     int count = 0;
     for (uint32_t slot = 1; slot < kBoardRows; ++slot) {
@@ -151,14 +152,34 @@ void AddBotRows(uint8_t* board) {
         memcpy(row + kRowAssists, &score.assists, 4);
         memcpy(row + kRowDeaths, &score.deaths, 4);
         memcpy(row + kRowPoints, &score.points, 4);
-        shown[count++] = {row, score.name, SquadBotLevel(slot), SquadBotCrew(slot)};
+        shown[count++] = {row, score.name, SquadBotLevel(slot), SquadBotCrew(slot), score.team};
     }
     if (!count) return;
     board[kDirty] = 1;
     g_refresh(board);  // the game's own sort and draw
+    // A page of one team (the final score page shows the teams one page each): then each team's rows count their
+    // places from the top of that team's page, and two rows can hold the same place. Only the rows of the team on the
+    // page are named; the page's team is the board's kind word, and the human's row tells it when that is not 0 or 1.
+    int claims[kBoardRows] = {};
+    bool perTeam = false;
+    for (int i = 0; i < count; ++i) {
+        const int place = (int8_t)shown[i].row[kRowPlace];
+        if (place >= 0 && place < (int)kBoardRows && ++claims[place] > 1) perTeam = true;
+    }
+    const uint32_t kind = Word(board + kKind);
+    const int pageTeam = perTeam ? (kind <= 1 ? (int)kind : -1) : -2;  // -2: one list for everybody
+    static uint32_t loggedKind = 0xFFFFFFFEu;
+    static bool loggedPerTeam = false;
+    if (kind != loggedKind || perTeam != loggedPerTeam) {
+        loggedKind = kind, loggedPerTeam = perTeam;
+        Log("board: the scoreboard shows kind %u: %s", (unsigned)kind,
+            perTeam ? (pageTeam >= 0 ? "one team a page, the bots of that team are named" : "one team a page, of a kind not known: no bot is named")
+                    : "one list for everybody");
+    }
     for (int i = 0; i < count; ++i) {
         int place = (int8_t)shown[i].row[kRowPlace];
         if (place < 0 || place >= (int)kBoardRows) continue;
+        if (pageTeam != -2 && shown[i].team != pageTeam) continue;
         uint8_t* name = Pointer(board + kPlaces + place * kPlaceBytes + kPlaceName);
         if (!name || !IsReadableMemory(name, kNameTag + 4)) continue;
         if (!Word(name + kNameRank) || !Word(name + kNameText) || !Word(name + kNameTag)) continue;

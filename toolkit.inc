@@ -721,7 +721,7 @@ uint32_t GrenadeFor(const Member& member) {
 // ---- Rolls, the grab finisher, firing from a crouch ---------------------------------------------------------
 
 // A bot of the third skill up that is hit from some way off sometimes rolls to a side, out of the line of fire.
-const int kRollChance[] = {0, 0, 15, 25, 35, 45};
+const int kRollChance[] = {10, 15, 25, 35, 40, 45};  // in a hundred, each thought just after a hit
 static_assert(sizeof kRollChance / sizeof kRollChance[0] == kSkillCount, "roll chance per skill");
 const float kRollFrom = 6.0f, kRollTo = 25.0f, kRollStep = 2.5f, kRollMoved = 1.2f;
 const unsigned long kRollEveryMs = 4000, kRollTakesMs = 1100, kRollLookMs = 1200;
@@ -816,12 +816,13 @@ bool ToolkitRoll(void* thread, Member& member, uint32_t handle, const Spot& here
     // (Lab word "taskdodge": the game's own dodge command instead, judged the same way, to see whether it moves a bot.)
     const bool taskDodge = LabOption("taskdodge");
     const bool byAnim = !g.tk.rollAnimOff && g.tk.animReady[rollDict] && !LabOption("nododgeanim") && !taskDodge;
-    if (kit.drop < 5 || (!byAnim && !taskDodge && (g.tk.rollOff || (g_rollsNeverMoved && !LabOption("rolllog")))) || LabOption("noroll") || member.special ||
+    const bool idle = kit.drop < 5;  // (not hit just now: an unprompted roll, mind.inc)
+    if ((idle && !MindIdleRoll(member)) || (!byAnim && !taskDodge && (g.tk.rollOff || (g_rollsNeverMoved && !LabOption("rolllog")))) || LabOption("noroll") || member.special ||
         g.runAndStun) {
         return false;
     }
     if ((kit.rollAt && now - kit.rollAt < kRollEveryMs) || member.hideUntil || member.coverUntil || member.moveUntil) return false;
-    if (member.lastDistance < kRollFrom || member.lastDistance > kRollTo || Dice(100) >= (uint32_t)kRollChance[member.skill - kSkills]) return false;
+    if (member.lastDistance < kRollFrom || member.lastDistance > kRollTo || (!idle && Dice(100) >= (uint32_t)kRollChance[member.skill - kSkills])) return false;
     const Spot there = Where(thread, targetHandle);
     float towardX = there.x - here.x, towardY = there.y - here.y;
     const float length = std::sqrt(towardX * towardX + towardY * towardY);
@@ -855,6 +856,7 @@ bool ToolkitRoll(void* thread, Member& member, uint32_t handle, const Spot& here
         Call(thread, kTaskCombatRoll, handle, 0);
     }
     kit.rollAt = now;
+    if (idle) ++g.mi.idleRolls;
     kit.rollCheckAt = now + (byAnim ? kAnimRollLookMs : kRollLookMs);
     kit.rollFrom = here;
     kit.rollByAnim = byAnim;

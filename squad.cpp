@@ -870,6 +870,7 @@ void DamageNewBody(void* thread, Member& member, uint32_t handle);
 int TravelPace(Member& member, unsigned long now);
 bool MindLooksToward(const Member& member, float toward, unsigned long now);
 bool MindForcesDive(const Member& member, unsigned long now);
+bool MindIdleRoll(const Member& member);
 bool MindOn();
 uint32_t ToolkitGive(void* thread, Member& member, uint32_t handle);
 uint32_t ToolkitSure(const Member& member, uint32_t target, unsigned long now);
@@ -4471,6 +4472,11 @@ void Summary() {
 
 void SquadSummary() {
     if (g.match) Summary();
+}
+
+void SquadFrame(void* thread, unsigned long now) {
+    if (!g.match || !g.count || BridgeLeaving() || now - g.lastWork > 1000) return;
+    MindFrame(thread, now);
 }
 
 void SquadWork(void* thread, unsigned long now) {

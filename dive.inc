@@ -36,7 +36,7 @@ const DiveWay kDiveWays[] = {{"left", 0, 1}, {"right", 0, -1}, {"fwd", 1, 0}, {"
 const int kDiveWayCount = (int)(sizeof kDiveWays / sizeof kDiveWays[0]);
 const char* const kGetupWays[] = {"fwd", "left", "right", "backleft", "backright"};
 
-const int kDiveChance[] = {0, 0, 6, 9, 12, 16};  // in a hundred, each think while it may dive
+const int kDiveChance[] = {2, 3, 6, 9, 12, 16};  // in a hundred, each think while it may dive (the weakest seldom: dumber, not without it)
 static_assert(sizeof kDiveChance / sizeof kDiveChance[0] == kSkillCount, "dive chance per skill");
 const float kDiveFrom = 4.0f, kDiveTo = 24.0f, kDiveRoom = 3.5f, kDiveMoved = 1.5f, kDivePushSpeed = 6.0f, kDivePushLift = 2.6f;
 const float kDiveHigh = 2.2f;  // opponent this much above or below: the launch aimed up or down

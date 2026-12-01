@@ -8,17 +8,20 @@
 //   3. Reflexes: hit from unseen, it flicks round and sprays at them after its reaction time (MindFlick); hit hard
 //      lately, it changes how it fights (a dive out, or wide steps away: MindHit); a strong bot that comes round a
 //      corner into a fight it knows is there comes in diving (MindEntry).
-//   4. Fight (MindFight): never standing still to aim. It fights in legs of about a second: running sideways or
-//      keeping its weapon's distance with its gun up and firing (the game's walk-while-aiming task with its fire flag),
-//      a weak bot now and then standing for a burst, a strong one at range now and then a few aimed shots at the head.
-//      Every bot empties its magazine; only the weakest fires short bursts (kFire). Its aim settles on a new opponent
-//      over a moment (sure shots come more often the longer it tracks them).
+//   4. Fight (MindFight): never standing still to aim. It fights in legs of a second or two: running across the line
+//      of fire or keeping its weapon's distance with its gun up, the plugin pulling the trigger at the gun's own rate
+//      frame by frame (run and gun: MindFrame), through the whole magazine, a reload on the run, and on; now and then a
+//      roll out of the line of fire; a weak bot now and then standing for a burst, a strong one at range now and then a
+//      few aimed shots at the head. Only the weakest fires short bursts. Its aim settles on a new opponent over a
+//      moment (sure shots come more often the longer it tracks them). A leg that gets nowhere (a wall) is cut short.
 //   5. Travel: sprinting when nobody is expected; on the way with its eyes open (it looks left, right and to where it
 //      last saw somebody, as a player checks corners) and at a run once somebody is about (TravelPace, MindLook).
 // The skill (kMindSkills) makes all of this slower, rarer and plainer for weak bots and quicker and wiser for strong
-// ones. The ways of firing on the move are judged per match by how often the body is seen firing (MindJudge).
-// Lab words: nomind (the earlier fighting: standing bursts and a step between them), mindlog, way0/way1/way2 (one way
-// of firing on the move), nolook, nosprint, sprintall, notap, noflick, nochange.
+// ones. The ways of firing on the move are judged per match by how often the body is seen firing, frame by frame
+// (MindJudge); the game's fire command is judged against real bullets the same way (MindRunFire).
+// Lab words: nomind (the earlier fighting: standing bursts and a step between them), mindlog, way0/way1/way2/way3 (one
+// way of firing on the move: run and gun, walk-while-aiming, walk-while-shooting, steps and bursts), runbullets (run
+// and gun with real bullets from the first shot), nolook, nosprint, sprintall, notap, noflick, nochange, noidleroll.
 
 const uint32_t kTaskLookAtCoord = 0x7B784DD8;           // (body, x, y, z, ms, flags)
 const uint32_t kHasPedBeenDamagedByPed = 0xEA58F6FB;    // (body, other, 0)
@@ -64,8 +67,22 @@ const int kChangeLoss = 60;            // health lost in kHurtWindowMs that make
 const float kEntryFrom = 5.0f, kEntryTo = 16.0f;
 const unsigned long kEntryLostMs = 8000;  // it lost sight of them at most this long ago
 const float kLookFar = 12.0f;
+const float kRunGunStepTimes = 1.7f;
+const unsigned long kNowhereCutMs = 700;  // a leg on the move that has gone less than kNowhereMoved this long is cut short
+const float kNowhereMoved = 0.4f;
+const unsigned long kFrameEveryMs = 12;   // MindFrame at most this often (the game's scripts wait more than once a frame)
+const int kForceToJudge = 40;             // the game's fire command: tries before it is judged ...
+const uint32_t kForceSeenFrames = 6;      // ... seen firing within this many frames after it was given
+const float kForceSeenAtLeast = 0.6f;     // ... and the part of them that must be seen firing (the aiming task fires by
+                                          // itself too: about one frame in twelve, measured, so chance alone gives ~0.4)
+// The weakest bots' bursts while running: rounds, then a pause.
+const int kWeakBurstFrom = 3, kWeakBurstTo = 5;
+const unsigned long kWeakBurstPauseMs = 450;
+const int kIdleRollPerMille[] = {5, 8, 10, 12, 15, 18};  // each thought in a fight: a roll out of the line of fire unprompted
+static_assert(sizeof kIdleRollPerMille / sizeof kIdleRollPerMille[0] == kSkillCount, "idle roll chance per skill");
 
 const MindSkill& MindOf(const Member& member) { return kMindSkills[member.skill - kSkills]; }
+int MagSize(const Member& member);
 unsigned long MindSpan(unsigned long from, unsigned long to) { return from + (to > from ? Dice((uint32_t)(to - from + 1)) : 0); }
 void LookPoint(float heading, float x0, float y0, float* x, float* y) {
     const float r = heading * 0.01745329f;
@@ -81,20 +98,24 @@ bool MindOn() { return !LabOption("nomind"); }
 int MindAmmo(void* thread, const Member& member, uint32_t handle) { return Call(thread, kGetAmmoInPedWeapon, handle, member.weapon->hash).Int(); }
 
 // The way of firing on the move in use (a lab word can fix one).
+bool MindWayFixed() { return LabOption("way0") || LabOption("way1") || LabOption("way2") || LabOption("way3"); }
 MindWay MindWayNow() {
-    if (LabOption("way0")) return kWayAimFire;
-    if (LabOption("way1")) return kWayShootMove;
-    if (LabOption("way2")) return kWayStepBurst;
+    if (LabOption("way0")) return kWayRunGun;
+    if (LabOption("way1")) return kWayAimFire;
+    if (LabOption("way2")) return kWayShootMove;
+    if (LabOption("way3")) return kWayStepBurst;
     return g.mi.way;
 }
+const char* const kWayNames[] = {"run and gun", "walk-while-aiming with fire", "walk-while-shooting", "steps between standing bursts"};
+static_assert(sizeof kWayNames / sizeof kWayNames[0] == kWayCount, "a name per way");
 
 // A way is judged once it has had enough legs: one whose legs mostly fire nothing (or go nowhere) gives way to the next.
 void MindJudge() {
     const MindWay way = g.mi.way;
-    if (g.mi.wayJudged[way] || g.mi.legs[way] < kWayJudge || LabOption("way0") || LabOption("way1") || LabOption("way2")) return;
+    if (g.mi.wayJudged[way] || g.mi.legs[way] < kWayJudge || MindWayFixed()) return;
     g.mi.wayJudged[way] = true;
     const float fired = (float)g.mi.legsFired[way] / (float)g.mi.legs[way], nowhere = (float)g.mi.legsNowhere[way] / (float)g.mi.legs[way];
-    static const char* const kNames[] = {"walk-while-aiming with fire", "walk-while-shooting", "steps between standing bursts"};
+    const char* const* kNames = kWayNames;
     const bool bad = fired < kWayFiresAtLeast || nowhere > kWayNowhereAtMost;
     if (bad && way + 1 < kWayCount) {
         g.mi.way = (MindWay)(way + 1);
@@ -111,9 +132,10 @@ void MindEndLeg(void* thread, Member& member, uint32_t handle, const Spot& here,
     Mind& mi = member.mi;
     if (mi.leg == kLegNone) return;
     (void)thread, (void)handle;
-    const int rounds = mi.legFiring;  // (looks that saw it firing)
+    const int rounds = mi.legFiring;  // (frames that saw it firing)
     const int looks = mi.legLooks;
-    mi.legLooks = mi.legFiring = 0;
+    const int shots = mi.legShots;
+    mi.legLooks = mi.legFiring = mi.legShots = 0;
     const unsigned long took = now - mi.legAt;
     switch (mi.leg) {
         case kLegMove: {
@@ -123,7 +145,7 @@ void MindEndLeg(void* thread, Member& member, uint32_t handle, const Spot& here,
             g.mi.rounds[mi.legWay] += rounds;
             g.mi.legLooks[mi.legWay] += looks;
             g.mi.metres[mi.legWay] += moved;
-            if (rounds) ++g.mi.legsFired[mi.legWay];
+            if (rounds || shots) ++g.mi.legsFired[mi.legWay];
             if (moved < kMovedAtLeast) ++g.mi.legsNowhere[mi.legWay];
             if (mi.legWay == g.mi.way) MindJudge();
             break;
@@ -216,6 +238,7 @@ void MindStartLeg(void* thread, Member& member, uint32_t handle, const Spot& her
             }
             along = std::max(-1.0f, std::min(1.0f, along + member.traits->leans));
             float step = member.skill->step * ms.stepTimes * (0.75f + 0.05f * (float)Dice(11));
+            if (way == kWayRunGun) step *= kRunGunStepTimes;  // (it runs, as players do, rather than stepping)
             if (evading) along = -0.6f, step *= 1.4f;
             Spot to{};
             bool found = false;
@@ -230,13 +253,17 @@ void MindStartLeg(void* thread, Member& member, uint32_t handle, const Spot& her
             }
             if (found) {
                 ToolkitStand(thread, member, handle);
+                // (Run and gun: the aiming task's pace 3 and 4 are tried in turn until one is clearly the faster: RunPaceJudge.)
+                mi.legPace = way == kWayRunGun ? (g.mi.runPace ? g.mi.runPace : 3 + (int)(g.mi.legs[kWayRunGun] & 1)) : 3;
                 if (way == kWayShootMove) Call(thread, kTaskGoToCoordWhileShooting, handle, to.x, to.y, to.z, 3, 0.5f, 40.0f, targetHandle, 1);
-                else Call(thread, kTaskGoToCoordWhileAimingAtPed, handle, to.x, to.y, to.z, targetHandle, 3, 1, 0.5f, 0, 1, 0);
+                else Call(thread, kTaskGoToCoordWhileAimingAtPed, handle, to.x, to.y, to.z, targetHandle, mi.legPace, 1, 0.5f, 0, 1, 0);
                 mi.leg = kLegMove;
                 mi.legWay = way;
                 mi.legTo = to;
                 mi.legSide = side;
-                mi.legUntil = now + (stepBurst ? kStepBurstStepMs : MindSpan(ms.legFrom, ms.legTo));
+                const unsigned long legMs = MindSpan(ms.legFrom, ms.legTo);
+                mi.legUntil = now + (stepBurst ? kStepBurstStepMs : way == kWayRunGun ? legMs * 3 / 2 : legMs);
+                if (way == kWayRunGun && mi.magLeft <= 0) mi.magLeft = MagSize(member);
                 mi.stepNext = false;
                 member.lastOrder = now;
                 return;
@@ -254,13 +281,153 @@ void MindStartLeg(void* thread, Member& member, uint32_t handle, const Spot& her
     member.lastOrder = member.burstAt = now;
 }
 
+// Run and gun: the gun's own rate of fire, its magazine and its reload, by the kind of gun; weak bots pull the trigger
+// a little slower.
+int MagSize(const Member& member) {
+    const int dual = member.tk.dual ? 2 : 1;
+    switch (KitOf(*member.weapon)) {
+        case kPistol: return 15 * dual;
+        case kShotgun: return 8;
+        case kRifle: return 25;
+        default: return 30 * dual;
+    }
+}
+unsigned long ShotEveryMs(const Member& member) {
+    unsigned long ms;
+    switch (KitOf(*member.weapon)) {
+        case kPistol: ms = member.tk.dual ? 140 : 210; break;
+        case kShotgun: ms = 700; break;
+        case kRifle: ms = 125; break;
+        default: ms = 95; break;
+    }
+    static const int kSlower[] = {140, 125, 115, 108, 103, 100};  // in a hundred, by skill
+    return ms * (unsigned long)kSlower[member.skill - kSkills] / 100 + Dice(40);
+}
+unsigned long ReloadMs(const Member& member) {
+    switch (KitOf(*member.weapon)) {
+        case kPistol: return member.tk.dual ? 2200 : 1500;
+        case kShotgun: return 2600;
+        case kRifle: return 2300;
+        default: return 1900;
+    }
+}
+
+// A real bullet from where its gun is, at the opponent, as close as its skill and settled aim shoot (when the game's
+// fire command fires nothing for a running body). The bot owns it, so the kill is its own.
+void RunBullet(void* thread, Member& member, uint32_t handle, uint32_t targetHandle, unsigned long now) {
+    const Spot from = Where(thread, handle), at = Where(thread, targetHandle);
+    float x = at.x - from.x, y = at.y - from.y;
+    const float length = std::sqrt(x * x + y * y);
+    if (length < 0.5f) return;
+    x /= length, y /= length;
+    const MindSkill& ms = MindOf(member);
+    const unsigned long tracked = now - member.mi.trackSince;
+    const float settled = tracked >= ms.settleMs ? 1.0f : (float)tracked / (float)ms.settleMs;
+    // Spread at 10 m by skill, wider while its aim settles, growing with distance.
+    static const float kSpread[] = {1.2f, 0.95f, 0.8f, 0.65f, 0.52f, 0.42f};
+    const float spread = kSpread[member.skill - kSkills] * (1.6f - 0.6f * settled) * std::max(0.6f, length / 10.0f);
+    auto scatter = [&]() { return ((float)Dice(1000) / 1000.0f - 0.5f) * spread; };
+    const bool head = member.skill->mindsRange && Dice(100) < (uint32_t)(ms.tapPct + 5);
+    const int gun = KitOf(*member.weapon);
+    const int damage = gun == kPistol ? 30 : gun == kRifle ? 32 : gun == kShotgun ? 11 : 24;
+    const int pellets = gun == kShotgun ? 6 : 1;
+    for (int i = 0; i < pellets; ++i) {
+        Call(thread, kShootSingleBullet, from.x + x * 0.6f, from.y + y * 0.6f, from.z + 0.45f, at.x + scatter(), at.y + scatter(),
+             at.z + (head ? 0.6f : 0.25f) + scatter() * 0.4f, damage, 1, member.weapon->hash, handle);
+    }
+    ++g.mi.bulletsFired;
+}
+
+// One shot of a running bot's gun, when its time has come: the game's own fire command while that is seen to fire
+// (its sound, its flash, its bullet), else a real bullet; the magazine counts down and is reloaded on the run.
+void MindRunFire(void* thread, Member& member, uint32_t handle, unsigned long now) {
+    Mind& mi = member.mi;
+    if (!member.lastClear || now < mi.reloadUntil || now < mi.nextShotAt || !mi.legWhom) return;
+    if (mi.magLeft <= 0) mi.magLeft = MagSize(member);
+    const bool weakest = member.skill == kSkills;
+    if (weakest && mi.burstLeft <= 0) mi.burstLeft = kWeakBurstFrom + (int)Dice(kWeakBurstTo - kWeakBurstFrom + 1);
+    if (g.mi.runBullets || LabOption("runbullets")) {
+        RunBullet(thread, member, handle, mi.legWhom, now);
+    } else {
+        Call(thread, kSetPedForceFire, handle);
+        mi.forcedFrame = g.mi.frame;
+        if (++g.mi.forceTried == kForceToJudge && (float)g.mi.forceSeen < (float)kForceToJudge * kForceSeenAtLeast) {
+            g.mi.runBullets = true;
+            Log("squad: mind: the game's fire command was seen firing %d of %d times for running bots; they fire real bullets from now on", g.mi.forceSeen,
+                g.mi.forceTried);
+        } else if (g.mi.forceTried == kForceToJudge) {
+            Log("squad: mind: the game's fire command was seen firing %d of %d times for running bots; kept", g.mi.forceSeen, g.mi.forceTried);
+        }
+    }
+    ++g.mi.shotsDriven;
+    ++mi.legShots;
+    mi.nextShotAt = now + ShotEveryMs(member);
+    if (weakest && --mi.burstLeft <= 0) mi.nextShotAt += kWeakBurstPauseMs;
+    if (--mi.magLeft <= 0) {
+        Call(thread, kReloadPedWeapons, handle);
+        mi.reloadUntil = now + ReloadMs(member);
+        mi.magLeft = MagSize(member);
+        ++g.mi.reloads;
+    }
+}
+
+// Run and gun's pace: the body's speed on legs of each pace; once both have enough looks, the clearly faster one stays.
+const int kPaceLooks = 60;
+const float kPaceFaster = 1.1f;
+void RunPaceLook(void* thread, Member& member, uint32_t handle, unsigned long now) {
+    Mind& mi = member.mi;
+    if (now - mi.legSpeedAt < 500 || now - mi.legAt < 400) return;
+    mi.legSpeedAt = now;
+    const float speed = Call(thread, kGetPedSpeed, handle).Float();
+    if (!(speed >= 0.0f && speed < 20.0f)) return;
+    const int i = mi.legPace == 4 ? 1 : 0;
+    ++g.mi.paceSamples[i], g.mi.paceSum[i] += speed;
+    if (g.mi.runPace || g.mi.paceSamples[0] < kPaceLooks || g.mi.paceSamples[1] < kPaceLooks) return;
+    const float walk = g.mi.paceSum[0] / (float)g.mi.paceSamples[0], run = g.mi.paceSum[1] / (float)g.mi.paceSamples[1];
+    g.mi.runPace = run >= walk * kPaceFaster ? 4 : 3;
+    Log("squad: mind: run and gun at pace 3 went %.1f m/s, at pace 4 %.1f m/s; pace %d from now on", walk, run, g.mi.runPace);
+}
+
+// Every frame in a match (from the scripts' WAIT, once a frame): what each fighting bot's body does, frame by frame
+// (is it firing: the measure of the ways), and the trigger of each running gun.
+void MindFrame(void* thread, unsigned long now) {
+    if (!MindOn()) return;
+    static unsigned long last = 0;
+    if (now - last < kFrameEveryMs) return;
+    last = now;
+    ++g.mi.frame;
+    for (int i = 0; i < g.count; ++i) {
+        Member& member = g.members[i];
+        Mind& mi = member.mi;
+        if (mi.leg == kLegNone || member.doing != Doing::Shooting || member.hurt || member.step == Step::Joining) continue;
+        const uint32_t handle = BridgeSlotHandle(member.slot);
+        if (!handle || !Living(thread, handle)) continue;
+        const bool shooting = Call(thread, kIsPedShooting, handle).Bool();
+        ++mi.legLooks;
+        if (shooting) ++mi.legFiring;
+        if (mi.forcedFrame && g.mi.frame - mi.forcedFrame <= kForceSeenFrames && shooting) ++g.mi.forceSeen, mi.forcedFrame = 0;
+        if (mi.forcedFrame && g.mi.frame - mi.forcedFrame > kForceSeenFrames) mi.forcedFrame = 0;
+        if (mi.leg == kLegMove && mi.legWay == kWayRunGun) {
+            MindRunFire(thread, member, handle, now);
+            RunPaceLook(thread, member, handle, now);
+        }
+    }
+}
+
+// An unprompted roll out of the line of fire now and then in a fight (a hit one is ToolkitRoll's own reason).
+bool MindIdleRoll(const Member& member) {
+    return MindOn() && !LabOption("noidleroll") && Dice(1000) < (uint32_t)kIdleRollPerMille[member.skill - kSkills];
+}
+
 // The fight, each thought while it has an opponent to shoot at: the leg under way runs its time, then the next.
 void MindFight(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t target, uint32_t targetHandle, bool sameTarget,
                unsigned long now) {
     Mind& mi = member.mi;
     if (mi.trackWhom != targetHandle) mi.trackWhom = targetHandle, mi.trackSince = now;
     const bool goingOn = sameTarget && member.doing == Doing::Shooting && mi.leg != kLegNone && mi.legWhom == targetHandle;
-    if (goingOn && now < mi.legUntil && !(mi.leg == kLegMove && BetweenFlat(here, mi.legTo) <= kMoveThere)) return;
+    const bool nowhere = mi.leg == kLegMove && now - mi.legAt >= kNowhereCutMs && BetweenFlat(here, mi.legFrom) < kNowhereMoved;
+    if (nowhere && goingOn) ++g.mi.nowhereCut, mi.legSide = -mi.legSide;  // (the other side next)
+    if (goingOn && !nowhere && now < mi.legUntil && !(mi.leg == kLegMove && BetweenFlat(here, mi.legTo) <= kMoveThere)) return;
     MindEndLeg(thread, member, handle, here, now);
     MindStartLeg(thread, member, handle, here, target, targetHandle, now);
 }
@@ -279,6 +446,14 @@ void MindHit(void* thread, Member& member, uint32_t handle, unsigned long now) {
     }
     Call(thread, kClearPedLastDamageEntity, handle);
     mi.contactUntil = now + kContactMs;
+    // Whose way of fighting landed it (a bot's leg at the time).
+    for (int i = 0; i < g.count && who != kSlots; ++i) {
+        const Mind& by = g.members[i].mi;
+        if (g.members[i].slot != who) continue;
+        if (by.leg == kLegMove) ++g.mi.hitsBy[by.legWay];
+        else if (by.leg == kLegStand) ++g.mi.hitsStand;
+        else ++g.mi.hitsOther;
+    }
     if (who != kSlots) {
         mi.whoHit = who;
         mi.whoHitUntil = now + kWhoHitMs;
@@ -381,13 +556,8 @@ bool Travelling(const Member& member) {
 // ChooseTarget) and now and then where it last saw an opponent; its speed is measured by pace.
 void MindTick(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
     Mind& mi = member.mi;
-    if (!MindOn() || member.hurt) return;
-    if (mi.leg != kLegNone && member.doing == Doing::Shooting) {
-        ++mi.legLooks;
-        if (Call(thread, kIsPedShooting, handle).Bool()) ++mi.legFiring;
-    }
-    if (!Travelling(member)) return;
-    if (now - mi.speedAt >= 1000) {
+    if (!MindOn() || member.hurt || member.doing == Doing::Shooting) return;
+    if (Travelling(member) && now - mi.speedAt >= 1000) {
         mi.speedAt = now;
         const float speed = Call(thread, kGetPedSpeed, handle).Float();
         if (speed > 0.5f && speed < 20.0f) {
@@ -405,6 +575,8 @@ void MindTick(void* thread, Member& member, uint32_t handle, const Spot& here, u
         heading = HeadingTo(here, mi.knownSpot);
     } else if (Dice(5) == 0) {
         heading = facing;
+    } else if (member.skill - kSkills >= 2 && Dice(5) == 0) {
+        heading = facing + 180.0f + (float)((int)Dice(61) - 30);  // (over its shoulder: who follows it)
     } else {
         mi.lookSide = -mi.lookSide;
         heading = facing + (float)mi.lookSide * (45.0f + (float)Dice(41));
@@ -435,15 +607,22 @@ void MindSummary() {
         Log("squad: damage: %d hit(s) on bots, %d of them to the head (%d with the head's extra), %d health lost in all; %d body(ies) given their 300 back "
             "after the mode script's 200", g.dm.hits, g.dm.headHits, g.dm.headExtras, g.dm.lost, g.dm.spawnHeals);
     }
-    static const char* const kNames[] = {"walk-while-aiming", "walk-while-shooting", "step-and-burst"};
     for (int w = 0; w < kWayCount; ++w) {
         if (!m.legs[w]) continue;
-        Log("squad: mind: %s legs %d: seen firing in %d, at %d of %d looks; %.1f m a leg, %d went nowhere", kNames[w], m.legs[w], m.legsFired[w],
-            m.rounds[w], m.legLooks[w], m.metres[w] / (float)m.legs[w], m.legsNowhere[w]);
+        Log("squad: mind: %s legs %d (%.1f s a leg): fired in %d, seen firing in %d of %d frames; %.1f m a leg, %d went nowhere; %d hit(s) landed", kWayNames[w],
+            m.legs[w], (float)m.legMs[w] / 1000.0f / (float)m.legs[w], m.legsFired[w], m.rounds[w], m.legLooks[w], m.metres[w] / (float)m.legs[w],
+            m.legsNowhere[w], m.hitsBy[w]);
     }
     if (m.stands) {
-        Log("squad: mind: standing bursts %d: seen firing in %d, at %d of %d looks; head shots %d, seen firing in %d%s", m.stands, m.standsFired,
-            m.standRounds, m.standLooks, m.taps, m.tapsFired, m.tapOff ? ", switched off" : "");
+        Log("squad: mind: standing bursts %d: seen firing in %d, in %d of %d frames; %d hit(s) landed; head shots %d, seen firing in %d%s", m.stands,
+            m.standsFired, m.standRounds, m.standLooks, m.hitsStand, m.taps, m.tapsFired, m.tapOff ? ", switched off" : "");
+    }
+    if (m.shotsDriven) {
+        Log("squad: mind: run and gun: %d shot(s) pulled, %d as real bullets; the game's fire command seen firing %d of %d times%s; %d reload(s); %d leg(s) "
+            "cut short going nowhere; %d unprompted roll(s); %d hit(s) landed otherwise", m.shotsDriven, m.bulletsFired, m.forceSeen, m.forceTried,
+            m.runBullets ? " (given up)" : "", m.reloads, m.nowhereCut, m.idleRolls, m.hitsOther);
+        Log("squad: mind: run and gun speed: pace 3 %.1f m/s (%d looks), pace 4 %.1f m/s (%d looks)%s", m.paceSamples[0] ? m.paceSum[0] / (float)m.paceSamples[0] : 0.0f,
+            m.paceSamples[0], m.paceSamples[1] ? m.paceSum[1] / (float)m.paceSamples[1] : 0.0f, m.paceSamples[1], m.runPace ? (m.runPace == 4 ? ", pace 4 kept" : ", pace 3 kept") : "");
     }
     Log("squad: mind: hit from unseen %d time(s), flicked %d; changed how they fight %d time(s) (%d dives, %d breaks away), %d entry dive(s), %d switch(es) to a "
         "nearer threat; %d look(s) aside; ways sprinted %d, run %d; speed %.1f m/s sprinting (%d looks), %.1f running (%d); sight lines %d asked, %d from the cache",
