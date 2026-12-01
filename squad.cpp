@@ -616,6 +616,11 @@ struct Member {
     unsigned long grenadeLandsAt = 0; // a thrown grenade is on its way and appears then, at grenadePlace, with grenadeFuse seconds left
     Spot grenadePlace;
     float grenadeFuse = 0;
+    // The grenade seen in flight (flight.inc): when it leaves the hand, and once it does, the object of its model
+    // flying until then, of which kind, with how much fuse left on landing.
+    unsigned long grenadeReleaseAt = 0, grenadeFlightEnds = 0, grenadeFlightLookAt = 0;
+    uint32_t grenadeProp = 0, grenadeKind = 0;
+    float grenadeFlightFuse = 0;
     unsigned long vaultAt = 0;        // a climb onto a ledge is under way: the body is set on vaultTo then (see Vault)
     Spot vaultTo;
     Spot stillSpot;                   // where it has not moved a step from since `stillSince`
@@ -855,6 +860,7 @@ void ToolkitAdrenaline(Member& member, float amount);
 bool ToolkitCamper(uint32_t slot, unsigned long now);
 unsigned long ToolkitThrowAnim(void* thread, Member& member, uint32_t handle, const Spot& here, const Spot& to, uint32_t targetHandle, unsigned long now);
 const char* GrenadeName(uint32_t hash);
+bool Tricks(const Member& member);
 const float kAdrenalineLoot = 0.4f;  // adrenaline for a painkiller from a fallen fighter (Loot)
 // The team brain (brain.inc), used before it comes in the file.
 float HeadingTo(const Spot& from, const Spot& to);
@@ -1170,7 +1176,7 @@ void NewBody(void* thread, Member& member, uint32_t handle, unsigned long now) {
     Call(thread, kRequestWeapon, kGrenade);
     // (Some lives start with a grenade, more of them for a better bot: Skill.)
     member.grenades = Dice(100) < (member.traits->carries ? member.traits->carries : member.skill->throwCarries) ? 1 : 0;
-    member.grenadeLandsAt = 0;
+    member.grenadeLandsAt = member.grenadeReleaseAt = 0;  // (a grenade already in the air lands all the same: flight.inc)
     member.vaultAt = 0;
     member.health = 0;
     member.hurtAt = now;
@@ -1484,6 +1490,7 @@ bool ThrowGrenade(void* thread, Member& member, uint32_t handle, const Spot& her
     member.grenadeLandsAt = now + byAnim + (unsigned long)(flight * 1000.0f);
     member.grenadePlace = place;
     member.grenadeFuse = fuse;
+    member.grenadeReleaseAt = now + byAnim;  // (seen in flight from then: flight.inc)
     Log("squad: %s throws its %s at the player in slot %u (%.0f m away, %s; it lands %.1f m beside them)%s", member.name, GrenadeName(member.tk.grenade),
         (unsigned)target, member.lastDistance, camper && !hidden && !group ? "camping" : hidden ? (group ? "out of sight, in a group" : "out of sight") : "in a group",
         miss, byAnim ? "; with the players' throw" : "");
@@ -1493,6 +1500,14 @@ bool ThrowGrenade(void* thread, Member& member, uint32_t handle, const Spot& her
     member.holdUntil = now + byAnim + stays;
     if (!byAnim) Call(thread, kTaskShootAtPed, handle, targetHandle, (int)stays, kFiringPattern, 1, 0, 0);
     return true;
+}
+
+// The live grenade where a thrown one comes down, owned by the thrower, with `fuse` seconds left.
+void GrenadeLands(void* thread, Member& member, uint32_t handle, uint32_t kind, const Spot& place, float fuse, unsigned long now) {
+    Call(thread, kSpawnGrenade, handle, kind, place.x, place.y, place.z, fuse);
+    // A strong bot goes in after its grenade; anybody after a flash grenade, while the opponent cannot see.
+    if (kind == kFlashGrenade) member.pushAfter = now + 300;
+    else if (Tricks(member)) member.pushAfter = now + (unsigned long)(fuse * 1000.0f);
 }
 
 uint32_t ChooseTarget(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
@@ -3326,6 +3341,8 @@ bool Hides(void* thread, Member& member, uint32_t handle, const Spot& here, uint
 }
 
 #include "toolkit.inc"
+#include "dive.inc"
+#include "flight.inc"
 #include "brain.inc"
 #include "modes.inc"
 
@@ -3337,12 +3354,8 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         member.standSince = member.stillSince = member.movedAt = now;
     }
     if (member.grenadeLandsAt && now >= member.grenadeLandsAt) {
-        member.grenadeLandsAt = 0;
-        const uint32_t kind = member.tk.grenade ? member.tk.grenade : kGrenade;
-        Call(thread, kSpawnGrenade, handle, kind, member.grenadePlace.x, member.grenadePlace.y, member.grenadePlace.z, member.grenadeFuse);
-        // A strong bot goes in after its grenade; anybody after a flash grenade, while the opponent cannot see.
-        if (kind == kFlashGrenade) member.pushAfter = now + 300;
-        else if (Tricks(member)) member.pushAfter = now + (unsigned long)(member.grenadeFuse * 1000.0f);
+        member.grenadeLandsAt = member.grenadeReleaseAt = 0;
+        GrenadeLands(thread, member, handle, member.tk.grenade ? member.tk.grenade : kGrenade, member.grenadePlace, member.grenadeFuse, now);
     }
     member.lastThink = now;
     // A fighter that is going down takes no more orders: a new task would get in the way of its death.
@@ -3535,8 +3548,8 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     }
     member.exploringSince = 0;
     if (member.lastClear) member.lastClearAt = now, member.lastClearWhom = target;
-    // Hit from some way off: a roll out of the line of fire (toolkit.inc).
-    if (ToolkitRoll(thread, member, handle, here, targetHandle, now)) {
+    // Under fire from some way off: a shootdodge (dive.inc) or a roll out of the line of fire (toolkit.inc).
+    if (ToolkitDive(thread, member, handle, here, targetHandle, now) || ToolkitRoll(thread, member, handle, here, targetHandle, now)) {
         member.doing = Doing::Shooting;
         member.target = target;
         return;
@@ -4298,7 +4311,7 @@ void Summary() {
             g.xpAwards, g.xpAsked, g.xpGiven, kXpWords[(int)SettingsNow().xp], g.vendettasDeclared, g.vendettasWon, g.vendettasLost, g.vendettasOnBots,
             g.quits, g.replaced, g.vendettaMode || g.vendettasDeclared ? "" : " (no Vendettas in this mode)");
     }
-    if (g.count) ToolkitSummary();
+    if (g.count) ToolkitSummary(), DiveSummary(), FlightSummary();
     if (g.count) BrainSummary(), ModesSummary();
     if (g.routeOrders) {
         Log("squad: in that match bots got %d point route order(s); of those looked at again %d moved the bot and %d left it standing%s", g.routeOrders,
@@ -4467,6 +4480,8 @@ void SquadWork(void* thread, unsigned long now) {
     for (int i = 0; i < g.count; ++i) WorkOn(thread, g.members[i], now);
     if (!g.md.coop) Vendettas(now);
     ToolkitMatchTick(thread, player, now);
+    ToolkitDiveTick(thread, now);
+    ToolkitFlightTick(thread, now);
     if (!g.md.coop) BrainTick(thread, now);  // (no teams of bots and opponents in co-op)
     ModesTick(thread, now);
     LooksWork(thread, now);

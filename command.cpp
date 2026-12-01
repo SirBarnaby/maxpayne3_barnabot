@@ -77,9 +77,8 @@ char* ArenaNear(uintptr_t base) {
     return nullptr;
 }
 
-}  // namespace
-
-uint32_t ScriptText(const char* text) {
+// The next slot of the arena within reach of kind 0, or null when there is none.
+char* ArenaSlot() {
     if (!g_textLooked) {
         g_textLooked = true;
         g_textBase = FindTextBase();
@@ -90,11 +89,29 @@ uint32_t ScriptText(const char* text) {
             Log("command: texts for the game's commands are kept at %p (counted from %p)", (void*)g_textArena, (void*)g_textBase);
         }
     }
-    if (!g_textArena || !text) return 0;
-    char* slot = g_textArena + (g_textNext++ % kTextSlots) * kTextRoom;
-    snprintf(slot, kTextRoom, "%s", text);
+    return g_textArena ? g_textArena + (g_textNext++ % kTextSlots) * kTextRoom : nullptr;
+}
+
+uint32_t ScriptAddress(const char* slot) {
     const uintptr_t place = (uintptr_t)slot - g_textBase;
     return place <= kPlaceMask ? (uint32_t)place : 0;
+}
+
+}  // namespace
+
+uint32_t ScriptText(const char* text) {
+    char* slot = text ? ArenaSlot() : nullptr;
+    if (!slot) return 0;
+    snprintf(slot, kTextRoom, "%s", text);
+    return ScriptAddress(slot);
+}
+
+uint32_t ScriptCell(uint32_t value, uint32_t** cell) {
+    char* slot = ArenaSlot();
+    if (!slot) return 0;
+    memcpy(slot, &value, sizeof value);
+    if (cell) *cell = (uint32_t*)(void*)slot;
+    return ScriptAddress(slot);
 }
 
 CommandResult CallCommand(void* thread, uint32_t hash, const uint32_t* slots, int count) {

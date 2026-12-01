@@ -9,6 +9,8 @@
 //   findw <text>        the same for text kept with two bytes a letter
 //   poke <where> <hex bytes>   writes bytes into the game's data (refused for anything but plain data)
 //   findp <where>       where a pointer to that address stands (first 24 places)
+//   findi <number>      every place in the game's data that holds this 4-byte number (kept, up to 8192)
+//   refind <number>     of those, the places that hold this number now (change it in the game between the two)
 //   ui isa <piece> | ui show <piece> <0|1> | ui text <piece> <text> | ui raw <piece> <text>
 //   ui exists <piece> | ui sel <list> | ui get <property> <piece> | ui set <property> <piece> <b|i|f> <value>
 //                       the game's own menu commands on a named piece of a menu

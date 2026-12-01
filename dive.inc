@@ -1,0 +1,325 @@
+// Max Payne 3 KEX, squad.cpp: the shootdodge, as players do it (ToolkitDive, ToolkitDiveTick).
+// Included inside squad.cpp's own namespace, after toolkit.inc.
+//
+// The game's own shootdodge task refuses any body in a network game (its worker returns when a network game is in
+// progress), and the player's shootdodge command is for the human only. So a bot's dive is built from the same pieces
+// the players' own one shows: the multiplayer bodies' clips (MPED_PSTL_CORE / MPED_RIFLE_CORE: the launch in six
+// directions, the crash onto the back, lying aimed; GETUPS_PSTL / GETUPS_RIFLE: the quick getups), its gun firing on
+// the way, lying on the ground a moment still firing, then up again. Steps:
+//   1. Launch: facing its opponent, the launch clip of the way it dives (left, right, forward, back, back left, back
+//      right; aimed up or down when the opponent is well above or below). Fires from 150 ms on.
+//   2. Crash: the landing on the back, aimed forward; it stays down (the last frame is held) and keeps firing.
+//   3. Down: a stronger bot stays down a little longer, firing, as players do.
+//   4. Getup: the quick getup, to a side or forward. Then the bot is handed back to its fight.
+// Two things are not known before the lab sees them, so each is judged on the first dives of a match and the other
+// way is taken when it fails:
+//   - Whether the launch clip carries the body (its own movement) or only poses it: when the first two dives moved the
+//     bot less than 1.5 m, the next ones push it (the game's velocity, its clip movement off). When pushing fails too,
+//     bots stop diving for that match.
+//   - Whether the game's "fire now" command fires a gun during a clip: when two dives fired without a round leaving
+//     the gun, the next ones fire real bullets from the gun's place at the opponent instead (the bot owns them).
+// Lab words: nodive (none), diveall (any bot, often: to watch them), divelog (each dive in the log), divepush (push
+// from the first dive), divebullets (bullets from the first dive), divenohold (the clips without holding their last
+// frame), nodivefire (no shots).
+
+const uint32_t kSetPedForceFire = 0x7FD3A5E9, kShootSingleBullet = 0xCB7415AC, kSetUseAnimatedVelocity = 0x92FE3DB8, kSetPedVelocity = 0xD34337FB;
+const uint32_t kHasPedAnimFinished = 0xBB6C6A0B, kGetPedAnimTotalTime = 0xB8945721, kGetPedAnimCurrentTime = 0x1BAAE533;
+const int kAnimHoldLast = 64;  // TASK_PLAY_ANIM: keep the clip's last frame (the story's knock-out collapse uses it to stay down)
+
+// The ways a bot dives, as the clips name them, with the direction in the bot's own frame (facing its opponent):
+// forward is toward the opponent, side +1 its left (MovePlace's sides).
+struct DiveWay {
+    const char* name;
+    float along;
+    int side;
+};
+const DiveWay kDiveWays[] = {{"left", 0, 1}, {"right", 0, -1}, {"fwd", 1, 0}, {"bkw", -1, 0}, {"bkwl", -1, 1}, {"bkwr", -1, -1}};
+const int kDiveWayCount = (int)(sizeof kDiveWays / sizeof kDiveWays[0]);
+const char* const kGetupWays[] = {"fwd", "left", "right", "backleft", "backright"};
+
+const int kDiveChance[] = {0, 0, 6, 9, 12, 16};  // in a hundred, each think while it may dive
+static_assert(sizeof kDiveChance / sizeof kDiveChance[0] == kSkillCount, "dive chance per skill");
+const float kDiveFrom = 4.0f, kDiveTo = 24.0f, kDiveRoom = 3.5f, kDiveMoved = 1.5f, kDivePushSpeed = 6.0f, kDivePushLift = 2.6f;
+const float kDiveHigh = 2.2f;  // opponent this much above or below: the launch aimed up or down
+const unsigned long kDiveEveryMs = 9000, kDiveSpacingMs = 1500, kDiveAfterRollMs = 3000, kDiveTickMs = 90, kDiveFireFromMs = 150;
+const unsigned long kLaunchLeastMs = 450, kLaunchMostMs = 1100, kCrashLeastMs = 350, kCrashMostMs = 1000, kGetupLeastMs = 450, kGetupMostMs = 1400;
+const unsigned long kDiveHoldMost = 5000;  // the bot takes no orders for at most this long
+const int kDivesToJudge = 2;
+
+enum DiveStep : int { kDiveNone, kDiveLaunch, kDiveCrash, kDiveDown, kDiveGetup };
+
+bool DiveDicts(const Member& member, AnimDict* core, AnimDict* getup) {
+    const bool pistol = Sidearm(member);
+    *core = pistol ? kAnimPistolCore : kAnimRifleCore;
+    *getup = pistol ? kAnimPistolGetup : kAnimRifleGetup;
+    return g.tk.animReady[*core] && g.tk.animReady[*getup];
+}
+const char* DiveKit(const Member& member) { return Sidearm(member) ? "pstl" : "rifle"; }
+
+bool PlayDiveClip(void* thread, uint32_t handle, AnimDict dict, const char* clip, bool hold) {
+    const uint32_t dictText = ScriptText(kAnimDicts[dict]), clipText = ScriptText(clip);
+    const int flags = kAnimOnce | (hold && !LabOption("divenohold") ? kAnimHoldLast : 0);
+    return dictText && clipText && Call(thread, kTaskPlayAnim, handle, dictText, clipText, 8.0f, -8.0f, -1, flags).ok;
+}
+
+bool DiveClipDone(void* thread, uint32_t handle, AnimDict dict, const char* clip) {
+    const uint32_t dictText = ScriptText(kAnimDicts[dict]), clipText = ScriptText(clip);
+    return dictText && clipText && Call(thread, kHasPedAnimFinished, handle, dictText, clipText).Bool();
+}
+
+// How often a gun of this kind fires on the way, in ms.
+unsigned long DiveShotEvery(const Member& member) {
+    switch (KitOf(*member.weapon)) {
+        case kPistol: return 230;
+        case kShotgun: return 650;
+        case kRifle: return 140;
+        default: return 110;
+    }
+}
+
+void DiveShot(void* thread, Member& member, uint32_t handle) {
+    Kit& kit = member.tk;
+    if (LabOption("nodivefire") || !kit.diveWhom || !Living(thread, kit.diveWhom)) return;
+    ++kit.diveShots;
+    if (!g.tk.diveBullets && !LabOption("divebullets")) {
+        Call(thread, kSetPedForceFire, handle);
+        return;
+    }
+    // A real bullet from where its gun is, at the opponent's body, as close as its skill shoots; the bot owns it.
+    const Spot from = Where(thread, handle), at = Where(thread, kit.diveWhom);
+    float x = at.x - from.x, y = at.y - from.y;
+    const float length = std::sqrt(x * x + y * y);
+    if (length < 0.5f) return;
+    x /= length, y /= length;
+    const float spread = 0.7f - 0.1f * (float)(member.skill - kSkills);
+    auto scatter = [&]() { return ((float)Dice(1000) / 1000.0f - 0.5f) * 2.0f * spread; };
+    const int gun = KitOf(*member.weapon);
+    const int damage = gun == kPistol ? 20 : gun == kRifle ? 22 : gun == kShotgun ? 9 : 14;
+    const int pellets = gun == kShotgun ? 6 : 1;
+    const float rise = kit.diveStep == kDiveLaunch ? 0.5f : 0.1f;
+    for (int i = 0; i < pellets; ++i) {
+        Call(thread, kShootSingleBullet, from.x + x * 0.7f, from.y + y * 0.7f, from.z + rise, at.x + scatter(), at.y + scatter(), at.z + 0.3f + scatter() * 0.5f, damage, 1,
+             member.weapon->hash, handle);
+    }
+}
+
+// The first dives of a match: did the clip carry the body, did the gun fire? The other way is taken when not.
+void JudgeDive(void* thread, Member& member, uint32_t handle) {
+    Kit& kit = member.tk;
+    KitMatch& tk = g.tk;
+    const float moved = BetweenFlat(Where(thread, handle), kit.diveFrom);
+    const int how = kit.divePushed ? 1 : 0;
+    ++tk.divesJudged[how];
+    if (moved >= kDiveMoved) ++tk.divesMoved[how];
+    tk.diveMetres += moved;
+    const int spent = kit.diveAmmo - Call(thread, kGetAmmoInPedWeapon, handle, member.weapon->hash).Int();
+    const bool bullets = tk.diveBullets || LabOption("divebullets");
+    if (kit.diveShots >= 2) {
+        ++tk.divesFired[bullets ? 1 : 0];
+        if (spent > 0) ++tk.divesSpent[bullets ? 1 : 0];
+    }
+    tk.diveShots += kit.diveShots;
+    if (LabOption("divelog") || tk.divesJudged[0] + tk.divesJudged[1] <= 2) {
+        Log("squad: %s's shootdodge %s: %.1f m (%s), launch %lu ms, on the ground %lu ms, %d shot(s) asked, %d round(s) left the gun (%s)", member.name,
+            kDiveWays[kit.diveWay].name, moved, how ? "pushed" : "the clip's own movement", kit.diveLaunchMs, kit.diveDownMs, kit.diveShots, spent,
+            bullets ? "bullets" : "the game's fire command");
+    }
+    if (!tk.divePush && !how && tk.divesJudged[0] >= kDivesToJudge && tk.divesMoved[0] == 0) {
+        tk.divePush = true;
+        Log("squad: the launch clip moved none of %d diving bots; the next dives are pushed", tk.divesJudged[0]);
+    } else if (!tk.diveOff && how && tk.divesJudged[1] >= kDivesToJudge && tk.divesMoved[1] == 0) {
+        tk.diveOff = true;
+        Log("squad: pushing moved none of %d diving bots either; bots do not shootdodge in this match", tk.divesJudged[1]);
+    }
+    if (!tk.diveBullets && !bullets && tk.divesFired[0] >= kDivesToJudge && tk.divesSpent[0] == 0) {
+        tk.diveBullets = true;
+        Log("squad: the game's fire command fired no round during %d dives; the next dives fire bullets at the opponent", tk.divesFired[0]);
+    }
+}
+
+void EndDive(void* thread, Member& member, uint32_t handle, unsigned long now, bool judge) {
+    Kit& kit = member.tk;
+    if (judge) JudgeDive(thread, member, handle);
+    if (kit.divePushed) Call(thread, kSetUseAnimatedVelocity, handle, 1);
+    kit.diveStep = kDiveNone;
+    kit.divePushed = false;
+    member.holdUntil = now;
+    member.lastOrder = 0;  // (the fight goes on at once)
+}
+
+bool ToolkitDive(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t targetHandle, unsigned long now) {
+    Kit& kit = member.tk;
+    KitMatch& tk = g.tk;
+    const bool all = LabOption("diveall");
+    AnimDict core, getup;
+    if (LabOption("nodive") || tk.diveOff || member.special || g.runAndStun || kit.dual || !DiveDicts(member, &core, &getup)) return false;
+    if (!all && (!SettingsNow().tricks || LabOption("notricks"))) return false;
+    if (kit.diveStep != kDiveNone || member.hideUntil || member.coverUntil || member.moveUntil || member.ducked || !member.lastClear) return false;
+    if (kit.lastDiveAt && now - kit.lastDiveAt < (all ? 4000ul : kDiveEveryMs)) return false;
+    if ((kit.rollAt && now - kit.rollAt < kDiveAfterRollMs) || (tk.lastDiveAt && now - tk.lastDiveAt < kDiveSpacingMs && !all)) return false;
+    if (member.lastDistance < kDiveFrom || member.lastDistance > kDiveTo) return false;
+    const bool underFire = kit.drop >= 5 || Call(thread, kIsPedShooting, targetHandle).Bool();
+    if (!underFire && !all) return false;
+    int chance = all ? 100 : kDiveChance[member.skill - kSkills];
+    switch (PersonaOf(member)) {
+        case Persona::Rusher: case Persona::Flanker: case Persona::Duelist: case Persona::Wildcard: chance = chance * 3 / 2; break;
+        case Persona::Marksman: case Persona::Anchor: chance /= 2; break;
+        default: break;
+    }
+    if (Dice(100) >= (uint32_t)chance) return false;
+    const Spot there = Where(thread, targetHandle);
+    float towardX = there.x - here.x, towardY = there.y - here.y;
+    const float length = std::sqrt(towardX * towardX + towardY * towardY);
+    if (length < 0.5f) return false;
+    towardX /= length, towardY /= length;
+    // Which ways: out of the line of fire most of the time; at a rusher's distance forward into the fight; hit hard
+    // up close, back and away.
+    int order[kDiveWayCount], count = 0;
+    const bool rush = (PersonaOf(member) == Persona::Rusher || Dice(4) == 0) && length > 8.0f;
+    const bool away = kit.drop >= 15 && length < 10.0f;
+    const int first = Dice(2) ? 0 : 1;
+    if (rush) order[count++] = 2;
+    if (away) order[count++] = 4 + Dice(2), order[count++] = 3;
+    order[count++] = first, order[count++] = 1 - first;
+    if (!away) order[count++] = 4 + Dice(2);
+    int way = -1;
+    Spot to{};
+    for (int i = 0; i < count && way < 0; ++i) {
+        const DiveWay& w = kDiveWays[order[i]];
+        if (MovePlace(thread, handle, here, towardX, towardY, w.side, w.along, kDiveRoom, &to)) way = order[i];
+    }
+    if (way < 0) return false;
+    char clip[64];
+    const float rise = there.z - here.z;
+    snprintf(clip, sizeof clip, "mped_%s_sd_launch_%s%s", DiveKit(member), kDiveWays[way].name, rise > kDiveHigh ? "_aimup" : rise < -kDiveHigh ? "_aimdown" : "");
+    ToolkitStand(thread, member, handle);
+    Call(thread, kSetPedHeading, handle, HeadingTo(here, there));
+    if (!PlayDiveClip(thread, handle, core, clip, true)) return false;
+    // The way it flies, flat: the clip's direction turned into the world (for pushing and the look at how far).
+    const DiveWay& w = kDiveWays[way];
+    float flyX = -towardY * (float)w.side + towardX * w.along, flyY = towardX * (float)w.side + towardY * w.along;
+    const float flyLength = std::sqrt(flyX * flyX + flyY * flyY);
+    kit.diveX = flyX / flyLength, kit.diveY = flyY / flyLength;
+    kit.divePushed = tk.divePush || LabOption("divepush");
+    if (kit.divePushed) {
+        Call(thread, kSetUseAnimatedVelocity, handle, 0);
+        Call(thread, kSetPedVelocity, handle, kit.diveX * kDivePushSpeed, kit.diveY * kDivePushSpeed, kDivePushLift);
+    }
+    kit.diveStep = kDiveLaunch;
+    kit.diveWay = way;
+    kit.diveStepAt = kit.lastDiveAt = tk.lastDiveAt = now;
+    kit.diveShotAt = now + kDiveFireFromMs;
+    kit.diveWhom = targetHandle;
+    kit.diveFrom = here;
+    kit.diveShots = 0;
+    kit.diveAmmo = Call(thread, kGetAmmoInPedWeapon, handle, member.weapon->hash).Int();
+    snprintf(kit.diveClip, sizeof kit.diveClip, "%s", clip);
+    // A stronger bot stays down a little longer, still firing.
+    const int skill = member.skill - kSkills;
+    kit.diveDownMs = skill >= 4 ? 500 + Dice(700) : skill >= 3 ? 250 + Dice(400) : 0;
+    kit.rollAt = now;
+    member.holdUntil = now + kDiveHoldMost;
+    member.lastOrder = 0;
+    ++tk.dives;
+    ++tk.diveWays[way];
+    if (LabOption("divelog")) Log("squad: %s shootdodges (%s), %.0f m from its opponent", member.name, clip, length);
+    return true;
+}
+
+// Every frame or two in a match: moves each diving bot through its steps and fires its gun.
+void ToolkitDiveTick(void* thread, unsigned long now) {
+    if (now - g.tk.lastDiveTick < kDiveTickMs) return;
+    g.tk.lastDiveTick = now;
+    for (int i = 0; i < g.count; ++i) {
+        Member& member = g.members[i];
+        Kit& kit = member.tk;
+        if (kit.diveStep == kDiveNone) continue;
+        const uint32_t handle = BridgeSlotHandle(member.slot);
+        if (!handle || !Living(thread, handle) || member.hurt) {
+            kit.diveStep = kDiveNone;
+            kit.divePushed = false;
+            member.holdUntil = now;  // (its next body takes orders at once)
+            continue;
+        }
+        // Knocked over on the way (the game's own reaction to a hit): the game gets it up again.
+        if (Call(thread, kIsPedRagdoll, handle, 0).Bool()) {
+            EndDive(thread, member, handle, now, false);
+            continue;
+        }
+        AnimDict core, getup;
+        DiveDicts(member, &core, &getup);
+        const unsigned long in = now - kit.diveStepAt;
+        if (kit.diveStep != kDiveGetup && now >= kit.diveShotAt) {
+            kit.diveShotAt = now + DiveShotEvery(member);
+            DiveShot(thread, member, handle);
+        }
+        char clip[64];
+        switch (kit.diveStep) {
+            case kDiveLaunch: {
+                if (kit.divePushed && in < kLaunchLeastMs) {
+                    // (Pushed: the velocity is given again each tick, falling as a thrown body falls.)
+                    const float t = (float)in / 1000.0f;
+                    Call(thread, kSetPedVelocity, handle, kit.diveX * kDivePushSpeed, kit.diveY * kDivePushSpeed, kDivePushLift - 9.8f * t);
+                }
+                if (in < kLaunchLeastMs || (in < kLaunchMostMs && !DiveClipDone(thread, handle, core, kit.diveClip))) break;
+                if (LabOption("divelog") && g.tk.dives <= 3) {
+                    const uint32_t d = ScriptText(kAnimDicts[core]), c = ScriptText(kit.diveClip);
+                    Log("squad: %s's launch clip: total time %.3f, current %.3f, finished %d, after %lu ms", member.name,
+                        Call(thread, kGetPedAnimTotalTime, handle, d, c).Float(), Call(thread, kGetPedAnimCurrentTime, handle, d, c).Float(),
+                        Call(thread, kHasPedAnimFinished, handle, d, c).Bool() ? 1 : 0, in);
+                }
+                kit.diveLaunchMs = in;
+                const Spot here = Where(thread, handle), at = Where(thread, kit.diveWhom);
+                const float rise = at.z - here.z;
+                snprintf(clip, sizeof clip, "mped_%s_pronebackcrash_aimforward%s", DiveKit(member), rise > kDiveHigh ? "up" : rise < -kDiveHigh ? "down" : "");
+                snprintf(kit.diveClip, sizeof kit.diveClip, "%s", clip);
+                PlayDiveClip(thread, handle, core, clip, true);
+                kit.diveStep = kDiveCrash;
+                kit.diveStepAt = now;
+                break;
+            }
+            case kDiveCrash:
+                if (in < kCrashLeastMs || (in < kCrashMostMs && !DiveClipDone(thread, handle, core, kit.diveClip))) break;
+                kit.diveStep = kDiveDown;
+                kit.diveStepAt = now;
+                break;
+            case kDiveDown: {
+                if (in < kit.diveDownMs) break;
+                // Up again: forward most of the time, else to a side (as the player's quick getups).
+                const char* way = kGetupWays[Dice(3) ? 0 : 1 + Dice(4)];
+                snprintf(clip, sizeof clip, "mped_%s_sd_quickgetups_%s", DiveKit(member), way);
+                snprintf(kit.diveClip, sizeof kit.diveClip, "%s", clip);
+                if (!PlayDiveClip(thread, handle, getup, clip, false)) {
+                    EndDive(thread, member, handle, now, true);
+                    break;
+                }
+                JudgeDive(thread, member, handle);
+                kit.diveStep = kDiveGetup;
+                kit.diveStepAt = now;
+                break;
+            }
+            case kDiveGetup:
+                if (in < kGetupLeastMs || (in < kGetupMostMs && !DiveClipDone(thread, handle, getup, kit.diveClip))) break;
+                EndDive(thread, member, handle, now, false);
+                break;
+            default:
+                kit.diveStep = kDiveNone;
+        }
+    }
+}
+
+void DiveSummary() {
+    const KitMatch& tk = g.tk;
+    if (!tk.dives) return;
+    char ways[128];
+    size_t used = 0;
+    ways[0] = 0;
+    for (int i = 0; i < kDiveWayCount; ++i) {
+        if (tk.diveWays[i]) used += (size_t)snprintf(ways + used, sizeof ways - used, "%s%s %d", used ? ", " : "", kDiveWays[i].name, tk.diveWays[i]);
+    }
+    Log("squad: shootdodges in that match: %d (%s); of those looked at %d of %d moved the bot by the clip, %d of %d pushed, %.1f m on average%s; "
+        "%d shot(s) on the way: by the game's command %d of %d dives spent rounds, by bullets %d of %d%s",
+        tk.dives, ways, tk.divesMoved[0], tk.divesJudged[0], tk.divesMoved[1], tk.divesJudged[1],
+        tk.divesJudged[0] + tk.divesJudged[1] ? tk.diveMetres / (float)(tk.divesJudged[0] + tk.divesJudged[1]) : 0.0f, tk.diveOff ? ", given up" : "",
+        tk.diveShots, tk.divesSpent[0], tk.divesFired[0], tk.divesSpent[1], tk.divesFired[1], tk.diveBullets ? " (bullets after the first dives)" : "");
+}

@@ -18,6 +18,10 @@
 
 const uint32_t kEnableWeaponAttachment = 0x46AF0A59, kIsWeaponAttachmentEnabled = 0xE188437A;  // (weapon, number, on), (weapon, number)
 const uint32_t kSetAmmoInClip = 0xA54B0B10, kGetAmmoInPedWeapon = 0x0C755733;  // (body, weapon, rounds), (body, weapon)
+// Lab probes: the game's dodge (body), may a body roll-dodge (body, yes), everybody's dodge chance (0-100); the game's
+// fighters' own throw (yes), through their action tree (yes).
+const uint32_t kTaskDodge = 0xE1931B3A, kSetCanRollDodge = 0xBD808BA0, kSetPedGlobalPercentDodgeChance = 0xE4641DD3;
+const uint32_t kSetAiProjectileThrowEnabled = 0xEB576EAB, kSetAiProjectileThrowUseActionTree = 0x9E17D62C;
 const uint32_t kAddArmourToPed = 0xF686B26E, kGetPedArmour = 0x2CE311A7;     // (body, amount), (body)
 const uint32_t kTaskCombatRoll = 0x8BB401CE;                                  // (body, 0): a roll the way it faces
 const uint32_t kRequestAnimDict = 0xDCA96950, kHasAnimDictLoaded = 0x05E6763C;  // (text, 0): streams a dictionary of animations / is it there
@@ -683,6 +687,8 @@ struct GrenadeKind {
 };
 const GrenadeKind kGrenadeKinds[] = {{kGrenade, "frag", 1},           {kSmokeGrenade, "smoke", 6}, {kFlashGrenade, "flash", 10},
                                      {kFireGrenade, "incendiary", 14}, {kGasGrenade, "tear gas", 20},  {kBetty, "proximity mine", 1}};
+uint32_t GrenadeModel(void* thread, uint32_t kind);  // (flight.inc)
+
 const char* GrenadeName(uint32_t hash) {
     for (const GrenadeKind& kind : kGrenadeKinds) {
         if (kind.hash == hash) return kind.name;
@@ -735,7 +741,7 @@ void ToolkitStand(void* thread, Member& member, uint32_t handle) {
 // itself. A bot faces its opponent first, so "left" is its own left. Tried in the lab (r250): the roll plays once
 // (flag 32), takes about 3 s and carries the bot about 1.6 m, most of it in the first 1.5 s; the dictionaries' other
 // clips (the aimed evade steps, the flinches) barely move a bot, so they are not used.
-const char* const kAnimDicts[kAnimDictCount] = {"NPC_PSTL_DODGE", "NPC_RIFLE_DODGE", "MPED_GRENADE_CORE"};
+const char* const kAnimDicts[kAnimDictCount] = {"NPC_PSTL_DODGE", "NPC_RIFLE_DODGE", "MPED_GRENADE_CORE", "MPED_PSTL_CORE", "MPED_RIFLE_CORE", "GETUPS_PSTL", "GETUPS_RIFLE"};
 const char* const kRollKit[] = {"pstl", "rifle"};  // (in the roll clips' names, for kAnimPistolRoll and kAnimRifleRoll)
 const unsigned long kAnimAskEveryMs = 1000, kAnimRollTakesMs = 2200, kAnimRollLookMs = 2300;
 const int kAnimAsksMost = 30;
@@ -762,11 +768,15 @@ void AnimDicts(void* thread, unsigned long now) {
     ++tk.animAsks;
     if (all) {
         tk.animAsksOver = true;
-        Log("squad: the gunmen's roll and the players' throw animations are loaded (asked %d time(s)); bots roll and throw with them", tk.animAsks);
+        Log("squad: the gunmen's roll and the players' throw and shootdodge animations are loaded (asked %d time(s)); bots roll, throw and dive with them", tk.animAsks);
     } else if (tk.animAsks >= kAnimAsksMost) {
         tk.animAsksOver = true;
-        Log("squad: the game did not load every animation (pistol roll %s, rifle roll %s, throw %s); bots do without the missing ones",
-            tk.animReady[kAnimPistolRoll] ? "yes" : "no", tk.animReady[kAnimRifleRoll] ? "yes" : "no", tk.animReady[kAnimThrow] ? "yes" : "no");
+        char missing[160] = "";
+        size_t used = 0;
+        for (int i = 0; i < kAnimDictCount; ++i) {
+            if (!tk.animReady[i]) used += (size_t)snprintf(missing + used, sizeof missing - used, "%s%s", used ? ", " : "", kAnimDicts[i]);
+        }
+        Log("squad: the game did not load every animation (missing: %s); bots do without what needs them", missing);
     }
 }
 
@@ -803,8 +813,11 @@ bool ToolkitRoll(void* thread, Member& member, uint32_t handle, const Spot& here
     Kit& kit = member.tk;
     // With the gunmen's animation when the game has it for the bot's gun, else the game's roll command.
     const AnimDict rollDict = Sidearm(member) ? kAnimPistolRoll : kAnimRifleRoll;
-    const bool byAnim = !g.tk.rollAnimOff && g.tk.animReady[rollDict] && !LabOption("nododgeanim");
-    if (kit.drop < 5 || (!byAnim && (g.tk.rollOff || (g_rollsNeverMoved && !LabOption("rolllog")))) || LabOption("noroll") || member.special || g.runAndStun) {
+    // (Lab word "taskdodge": the game's own dodge command instead, judged the same way, to see whether it moves a bot.)
+    const bool taskDodge = LabOption("taskdodge");
+    const bool byAnim = !g.tk.rollAnimOff && g.tk.animReady[rollDict] && !LabOption("nododgeanim") && !taskDodge;
+    if (kit.drop < 5 || (!byAnim && !taskDodge && (g.tk.rollOff || (g_rollsNeverMoved && !LabOption("rolllog")))) || LabOption("noroll") || member.special ||
+        g.runAndStun) {
         return false;
     }
     if ((kit.rollAt && now - kit.rollAt < kRollEveryMs) || member.hideUntil || member.coverUntil || member.moveUntil) return false;
@@ -833,6 +846,10 @@ bool ToolkitRoll(void* thread, Member& member, uint32_t handle, const Spot& here
         if (!PlayAnim(thread, handle, rollDict, clip)) return false;
         ++g.tk.animRolls;
         if (LabOption("rolllog")) Log("squad: %s rolls (%s), %.0f m from its opponent", member.name, clip, length);
+    } else if (taskDodge) {
+        Call(thread, kSetCanRollDodge, handle, 1);
+        Call(thread, kTaskDodge, handle);
+        if (LabOption("rolllog")) Log("squad: %s is given the game's dodge command, %.0f m from its opponent", member.name, length);
     } else {
         Call(thread, kSetPedHeading, handle, HeadingTo(here, to));
         Call(thread, kTaskCombatRoll, handle, 0);
@@ -999,6 +1016,7 @@ void ToolkitNewBody(void* thread, Member& member, unsigned long now) {
     kit.noTargetSince = now;
     kit.grenade = member.grenades > 0 ? GrenadeFor(member) : kGrenade;
     if (kit.grenade != kGrenade) Call(thread, kRequestWeapon, kit.grenade);
+    if (member.grenades > 0) GrenadeModel(thread, kit.grenade);  // (asked for now, to be there for the throw: flight.inc)
 }
 
 // Each think, before anything else is decided: what is due from the last few (the gun up after a throw, the looks at
@@ -1106,6 +1124,20 @@ const unsigned long kToolkitLookMs = 250, kHumanSlowsMs = 400, kHumanDodgeMs = 6
 void ToolkitMatchTick(void* thread, uint32_t player, unsigned long now) {
     if (now - g.tk.lastLook < kToolkitLookMs) return;
     g.tk.lastLook = now;
+    if (!g.tk.probesSet) {
+        // Lab probes, once a match: the game's own fighters' throw through their action tree ("aithrow"), and the
+        // game's dodge for everybody ("taskdodge", with ToolkitRoll).
+        g.tk.probesSet = true;
+        if (LabOption("aithrow")) {
+            Call(thread, kSetAiProjectileThrowEnabled, 1);
+            Call(thread, kSetAiProjectileThrowUseActionTree, 1);
+            Log("squad: lab: the game's own fighters' throw is switched on, through its action tree");
+        }
+        if (LabOption("taskdodge")) {
+            Call(thread, kSetPedGlobalPercentDodgeChance, 100);
+            Log("squad: lab: bots roll with the game's dodge command, dodge chance 100");
+        }
+    }
     AnimDicts(thread, now);
     if (player && Living(thread, player)) {
         const int id = Call(thread, kGetPlayerId).Int();
@@ -1152,7 +1184,7 @@ void ToolkitSummary() {
         tk.voicesPlayed, tk.speechOff ? ", given up" : "", tk.smokes, tk.duckTaunts);
     int ready = 0;
     for (const bool there : tk.animReady) ready += there ? 1 : 0;
-    Log("squad: ... animations (gunmen's roll, players' throw) %s: rolls by them %d (%d of %d looked at moved the bot)%s; throws with them %d",
+    Log("squad: ... animations (gunmen's roll, players' throw and shootdodge) %s: rolls by them %d (%d of %d looked at moved the bot)%s; throws with them %d",
         ready == kAnimDictCount ? "loaded" : ready ? "partly loaded" : "not loaded", tk.animRolls, tk.rollsMoved[1], tk.rollsJudged[1],
         tk.rollAnimOff ? ", given up" : "", tk.throwsAnim);
     for (int i = 0; i < kWeaponCount; ++i) {

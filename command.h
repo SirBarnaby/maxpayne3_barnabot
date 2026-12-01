@@ -42,6 +42,11 @@ inline uint32_t CommandSlot(bool v) { return v ? 1u : 0u; }
 // until 64 more texts have been made.
 uint32_t ScriptText(const char* text);
 
+// A number for a command that takes one by reference (DELETE_OBJECT(&object), for example), kept within the same
+// reach as the texts. `cell`, when given, is where the copy is, to read what the command wrote back. 0 when not
+// possible; the copy lives until 64 more texts or numbers have been made.
+uint32_t ScriptCell(uint32_t value, uint32_t** cell = nullptr);
+
 // TASK_PLAY_ANIM (body, dictionary, animation, blend in, blend out, ms or -1, flags): ScriptText finds its texts' base
 // through this command's handler.
 const uint32_t kTaskPlayAnim = 0x5AB552C6;

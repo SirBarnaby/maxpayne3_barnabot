@@ -201,6 +201,49 @@ void Find(const uint8_t* what, size_t length, const char* shown) {
     Log("peek: '%s' found %d time(s)%s", shown, hits, hits == kMostHits ? " (stopped there)" : "");
 }
 
+// A number hunt, as a memory scanner does it: "findi <number>" notes every place in the game's working memory that
+// holds that 4-byte number (up to kMostCandidates), "refind <number>" keeps those that hold the new one now. Used to
+// find a count the game shows (the votes on the map vote screen) by changing it in the game between two lines.
+const int kMostCandidates = 8192;
+uint32_t g_candidates[kMostCandidates];
+int g_candidateCount = 0;
+
+void ShowCandidates(const char* what, int32_t value) {
+    char list[24 * 10 + 1] = "";
+    size_t used = 0;
+    for (int i = 0; i < g_candidateCount && i < kMostHits; ++i) used += (size_t)snprintf(list + used, sizeof list - used, "%08X ", g_candidates[i]);
+    Log("peek: %s %d: %d place(s)%s %s", what, value, g_candidateCount, g_candidateCount >= kMostCandidates ? " (stopped there)" : "", list);
+}
+
+void FindNumber(int32_t value) {
+    g_candidateCount = 0;
+    const uint8_t* at = (const uint8_t*)0x10000;
+    MEMORY_BASIC_INFORMATION info;
+    while (g_candidateCount < kMostCandidates && VirtualQuery(at, &info, sizeof info)) {
+        const uint8_t* begin = (const uint8_t*)info.BaseAddress;
+        const uint8_t* end = begin + info.RegionSize;
+        const bool data = info.State == MEM_COMMIT && info.Protect == PAGE_READWRITE && (info.Type == MEM_PRIVATE || IsGameMemory(begin, 4));
+        for (const uint8_t* p = begin; data && p + 4 <= end && g_candidateCount < kMostCandidates; p += 4) {
+            int32_t held;
+            memcpy(&held, p, 4);
+            if (held == value) g_candidates[g_candidateCount++] = (uint32_t)(uintptr_t)p;
+        }
+        if (end <= at) break;
+        at = end;
+    }
+    ShowCandidates("findi", value);
+}
+
+void RefindNumber(int32_t value) {
+    int kept = 0;
+    for (int i = 0; i < g_candidateCount; ++i) {
+        int32_t held;
+        if (ReadMemory((const void*)(uintptr_t)g_candidates[i], &held) && held == value) g_candidates[kept++] = g_candidates[i];
+    }
+    g_candidateCount = kept;
+    ShowCandidates("refind", value);
+}
+
 // Writes bytes into the game's data (never into code): `poke <where> <hex bytes>`.
 void Poke(const char* text, const char* line) {
     uint32_t at = 0;
@@ -336,6 +379,14 @@ void Line(void* thread, char* line) {
         static char text[64];
         snprintf(text, sizeof text, "%s", line + 5);
         Find((const uint8_t*)text, strlen(text), text);
+        return;
+    }
+    if (!strncmp(line, "findi ", 6)) {
+        FindNumber((int32_t)strtol(line + 6, nullptr, 0));
+        return;
+    }
+    if (!strncmp(line, "refind ", 7)) {
+        RefindNumber((int32_t)strtol(line + 7, nullptr, 0));
         return;
     }
     if (!strncmp(line, "findw ", 6)) {  // the text as the game keeps shown text: two bytes a letter

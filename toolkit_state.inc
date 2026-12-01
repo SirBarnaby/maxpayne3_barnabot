@@ -49,6 +49,15 @@ struct Kit {
     unsigned long rollAt = 0, rollCheckAt = 0;
     Spot rollFrom;
     bool rollByAnim = false;
+    // A shootdodge (dive.inc): its step (DiveStep) and since when, which way (kDiveWays), at whom, the clip playing,
+    // the flat way it flies, whether it is pushed, its shots and the rounds in its gun before, how long it lies.
+    int diveStep = 0, diveWay = 0, diveShots = 0, diveAmmo = 0;
+    unsigned long diveStepAt = 0, diveShotAt = 0, lastDiveAt = 0, diveDownMs = 0, diveLaunchMs = 0;
+    uint32_t diveWhom = 0;
+    Spot diveFrom;
+    float diveX = 0, diveY = 0;
+    bool divePushed = false;
+    char diveClip[64] = "";
     int lastHealth = 0, drop = 0;  // its health at the last think, and how much it lost since the one before
     // A grab finisher (ToolkitGrapple).
     unsigned long grappleAt = 0, grappleCheckAt = 0;
@@ -71,7 +80,8 @@ struct Kit {
 
 // The animation dictionaries the plugin streams itself (toolkit.inc kAnimDicts): the story gunmen's dodges with a
 // pistol or small gun and with a long gun (their rolls), and the multiplayer bodies' grenade throws.
-enum AnimDict { kAnimPistolRoll, kAnimRifleRoll, kAnimThrow, kAnimDictCount };
+// And the multiplayer bodies' own core and getup dictionaries, for the shootdodge (dive.inc).
+enum AnimDict { kAnimPistolRoll, kAnimRifleRoll, kAnimThrow, kAnimPistolCore, kAnimRifleCore, kAnimPistolGetup, kAnimRifleGetup, kAnimDictCount };
 
 // The toolkit's side of a match.
 struct KitMatch {
@@ -86,6 +96,21 @@ struct KitMatch {
     int animAsks = 0;
     bool animAsksOver = false, rollAnimOff = false;
     int animRolls = 0, throwsAnim = 0;
+    // Shootdodges (dive.inc): how many, which ways; of those looked at how many moved the bot, [0] by the clip's own
+    // movement, [1] pushed; of those that fired how many spent rounds, [0] by the game's fire command, [1] bullets.
+    int dives = 0, diveWays[6] = {}, divesJudged[2] = {}, divesMoved[2] = {}, divesFired[2] = {}, divesSpent[2] = {}, diveShots = 0;
+    float diveMetres = 0;
+    bool divePush = false, diveOff = false, diveBullets = false;
+    unsigned long lastDiveAt = 0, lastDiveTick = 0;
+    // Grenades seen in flight (flight.inc): each kind's model, and how the thrown objects did.
+    struct Model {
+        uint32_t kind = 0, model = 0;
+        bool ready = false;
+    } models[6];
+    int flights = 0, flightsJudged = 0, flightsFlew = 0, flightsLanded = 0;
+    float flightMetres = 0;
+    bool flightOff = false, flightSaidNone = false;
+    unsigned long lastFlightTick = 0;
     int grapples = 0, grapplesHurt = 0, grapplesMissed = 0;
     int crouches = 0, crouchesSeen = 0;
     int voices = 0, voicesPlayed = 0, voiceVariant = 0, voiceTries = 0;
@@ -104,4 +129,5 @@ struct KitMatch {
     } still[16];                   // where each player has stood since when (campers get gas)
     unsigned long lastLook = 0, humanDodgeUntil = 0;
     bool humanSlow = false;        // the human's bullet time was on at the last look
+    bool probesSet = false;        // the lab's probes were set up for this match
 };
