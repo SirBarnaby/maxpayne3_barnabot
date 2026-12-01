@@ -454,10 +454,14 @@ void MarkStuckBody(uint32_t slot, uint32_t handle) {
 
 // Takes a body out of the world the way a dead one is before its bot comes back (MarkStuckBody): it carries its own
 // event id as its corpse number, and the game's "delete corpse" removes it. True when that was done.
-bool TakeOut(void* thread, uint32_t handle) {
+// With clearTasks a living body first drops what it is doing (a point route holds a place in the game's pool, a
+// roll or a throw plays a clip): a body busy that way was seen kept by the game for seconds at a match's end.
+const uint32_t kClearPedTasksNow = 0xBC045625;
+bool TakeOut(void* thread, uint32_t handle, bool clearTasks = false) {
     uint8_t* ped = PedOfHandle(handle);
     uint32_t number = 0;
     if (!ped || !Call(thread, kDoesPedExist, handle).Bool() || !ReadMemory(ped + kPedCorpseNumber, &number)) return false;
+    if (clearTasks && !Call(thread, kIsPedDead, handle).Bool()) Call(thread, kClearPedTasksNow, handle);
     if (!number) WriteMemory(ped + kPedCorpseNumber, handle & 0x7FFFFFFFu);
     Call(thread, kDeletePedCorpse, handle);
     return true;
@@ -762,7 +766,7 @@ void ClearBotBodies(void* thread) {
     int cleared = 0;
     for (uint32_t slot = 1; slot < kSlots; ++slot) {
         if (!g_bots[slot].in) continue;
-        if (TakeOut(thread, SlotHandle(slot))) ++cleared;
+        if (TakeOut(thread, SlotHandle(slot), true)) ++cleared;
     }
     Log("bridge: the player leaves the match: %d bot body(ies) taken out of the world first", cleared);
 }
@@ -795,15 +799,16 @@ void KEX_NATIVE_CALL ToTitleHandler(NativeCall* call) {
 // at a natural end with bots the bodies are taken out first, and the game's own step back to the lobby waits (from
 // the script work, BridgeLobbyStep) until the game has really removed every body it was handed: its "delete corpse"
 // only queues the removal, and a hidden game draws few frames a second. Bodies still there after kLobbyAgainMs are
-// handed over once more; the step comes kLobbyAfterGoneMs after the last one is gone, at least kLobbyLaterMs and at
-// most kLobbyLatestMs after the script asked. The script's own reason (a sending out, not a natural end) and lab
-// "nodefer" go at once.
-const unsigned long kLobbyLaterMs = 250, kLobbyAgainMs = 1000, kLobbyAfterGoneMs = 150, kLobbyLatestMs = 3000;
+// handed over again every kLobbyAgainMs, their tasks cleared; the step comes kLobbyAfterGoneMs after the last one is
+// gone, at least kLobbyLaterMs and at most kLobbyLatestMs after the script asked. (The third fault, 2026-12-01 r274,
+// came when the step was forced at 3 s with 4 bodies still held; the clean ends had all gone within 1.3 s.) The
+// script's own reason (a sending out, not a natural end) and lab "nodefer" go at once.
+const unsigned long kLobbyLaterMs = 250, kLobbyAgainMs = 750, kLobbyAfterGoneMs = 400, kLobbyLatestMs = 9000;
 struct LaterLobby {
-    bool owed = false, againDone = false;
+    bool owed = false;
     uint32_t arg = 0;
-    unsigned long since = 0, goneAt = 0;  // (goneAt: 0 while a body is still there)
-    int mostLeft = 0;
+    unsigned long since = 0, goneAt = 0, againAt = 0;  // (goneAt: 0 while a body is still there)
+    int mostLeft = 0, rounds = 0;
 } g_laterLobby;
 bool g_lobbyNow = false;  // (our own call of the command passes straight through)
 
@@ -967,16 +972,29 @@ void BridgeWatchSession(void* thread) {
     }
     // (The game's UI is asked every 50 ms, not at every script's WAIT: three UI questions a hundred times a second
     // were most of what the plugin cost a frame, measured 12-01. A player needs far longer to answer the box.)
-    static bool askedLast = false;
+    // (A question answered before the match can stay marked for the whole match: seen 2026-12-01 after a story
+    // chapter's RETRY / QUIT screen and the main menu's "return to the main menu?", when it stopped every bot but the
+    // first from joining. So the question counts only once it has been seen gone in this match.)
+    static bool askedLast = false, armed = false, staleSaid = false;
     static unsigned long askedAt = 0;
     const unsigned long nowMs = GetTickCount();
     if (state != kSessionInMatch) {
-        askedLast = false;
+        askedLast = armed = staleSaid = false;
     } else if (nowMs - askedAt >= 50) {
         PerfScope part(PerfPart::SessionUi);
         askedAt = nowMs;
-        askedLast = (Call(thread, kUiDoesFrameExistHash, kWarningScreen).Bool() && Call(thread, kUiGet, kUiVisible, 1, kUiInt, kWarningScreen).Bool()) ||
-                    Call(thread, kIsQuitConfirming).Bool();
+        const bool shown = Call(thread, kUiDoesFrameExistHash, kWarningScreen).Bool() && Call(thread, kUiGet, kUiVisible, 1, kUiInt, kWarningScreen).Bool();
+        const bool confirming = Call(thread, kIsQuitConfirming).Bool();
+        if (!shown && !confirming && !armed) {
+            armed = true;
+            if (staleSaid) Log("bridge: the question left over from before the match is gone; the quit question is watched again");
+        } else if ((shown || confirming) && !armed && !staleSaid) {
+            staleSaid = true;
+            Log("bridge: a question is still marked from before the match (warning screen %d, story quit question %d); it is not taken for the quit question",
+                (int)shown, (int)confirming);
+        }
+        askedLast = armed && (shown || confirming);
+        if (askedLast && !g_leaving) Log("bridge: (warning screen %d, story quit question %d)", (int)shown, (int)confirming);
     }
     const bool asked = askedLast;
     PerfScope tail(PerfPart::SessionTail);
@@ -1072,14 +1090,23 @@ void BridgeSwapStep(void* thread, uint32_t slot) {
 }
 
 // How many of the bots' bodies the game still holds (by the bots' event ids).
-int BodiesLeft(void* thread, bool takeOutAgain) {
+// With which, the held ones are listed there ("slot 3 dead, slot 7 alive ...").
+int BodiesLeft(void* thread, bool takeOutAgain, char* which = nullptr, size_t whichSize = 0) {
     int left = 0;
+    size_t used = 0;
+    if (which && whichSize) which[0] = 0;
     for (uint32_t slot = 1; slot < kSlots; ++slot) {
         if (!g_bots[slot].in) continue;
         const uint32_t handle = SlotHandle(slot);
         if (!PedOfHandle(handle) && !Call(thread, kDoesPedExist, handle).Bool()) continue;
         ++left;
-        if (takeOutAgain) TakeOut(thread, handle);
+        if (which && used + 32 < whichSize) {
+            const bool exists = Call(thread, kDoesPedExist, handle).Bool();
+            const int n = snprintf(which + used, whichSize - used, "%sslot %u %s", used ? ", " : "", (unsigned)slot,
+                                   !exists ? "(in memory only)" : Call(thread, kIsPedDead, handle).Bool() ? "dead" : "alive");
+            if (n > 0) used += (size_t)n;
+        }
+        if (takeOutAgain) TakeOut(thread, handle, true);
     }
     return left;
 }
@@ -1090,10 +1117,12 @@ void BridgeLobbyStep(void* thread) {
     if (waited < kLobbyLaterMs) return;
     const bool late = waited >= kLobbyLatestMs;
     if (!late) {
-        // (Bodies still there after a second are handed over once more.)
-        const bool again = !g_laterLobby.againDone && waited >= kLobbyAgainMs;
-        g_laterLobby.againDone = g_laterLobby.againDone || again;
-        const int left = BodiesLeft(thread, again);
+        // (Bodies still there are handed over again, every kLobbyAgainMs.)
+        const bool again = now - (g_laterLobby.againAt ? g_laterLobby.againAt : g_laterLobby.since) >= kLobbyAgainMs;
+        if (again) g_laterLobby.againAt = now, ++g_laterLobby.rounds;
+        char which[160];
+        const int left = BodiesLeft(thread, again, which, sizeof which);
+        if (again && left) Log("bridge: %d bot body(ies) still held %lu ms after the mode script asked (%s): handed over again", left, waited, which);
         g_laterLobby.mostLeft = std::max(g_laterLobby.mostLeft, left);
         if (left) {
             g_laterLobby.goneAt = 0;
@@ -1104,8 +1133,10 @@ void BridgeLobbyStep(void* thread) {
     }
     g_laterLobby.owed = false;
     if (late) {
-        Log("bridge: now the step back to the lobby (%lu ms after the mode script asked): %d bot body(ies) still held by the game, waited no longer", waited,
-            BodiesLeft(thread, false));
+        char which[160];
+        const int left = BodiesLeft(thread, false, which, sizeof which);
+        Log("bridge: now the step back to the lobby (%lu ms after the mode script asked): %d bot body(ies) still held by the game (%s), waited no longer",
+            waited, left, which);
     } else {
         Log("bridge: now the step back to the lobby (%lu ms after the mode script asked): every bot's body gone %lu ms before (at most %d still there while it waited)",
             waited, now - g_laterLobby.goneAt, g_laterLobby.mostLeft);
