@@ -1558,7 +1558,10 @@ void GrenadeLands(void* thread, Member& member, uint32_t handle, uint32_t kind, 
 }
 
 // A clear line of sight between two bodies, asked of the game once per pair and tick (every bot looks at every
-// opponent each thought, and two bots looking at each other ask the same thing).
+// opponent each thought, and two bots looking at each other ask the same thing). A blocked line is believed for
+// kBlockedSightMs: the game's sight test is the costliest command the bots use, and most pairs are blocked; a body
+// that steps into view is noticed that much later at most, well inside every bot's reaction time.
+const unsigned long kBlockedSightMs = 400;
 bool ClearSight(void* thread, uint32_t slotA, uint32_t handleA, uint32_t slotB, uint32_t handleB) {
     struct Known {
         unsigned long at;
@@ -1570,7 +1573,7 @@ bool ClearSight(void* thread, uint32_t slotA, uint32_t handleA, uint32_t slotB, 
     const bool low = slotA < slotB;
     Known& k = known[low ? slotA : slotB][low ? slotB : slotA];
     const uint32_t a = low ? handleA : handleB, b = low ? handleB : handleA;
-    if (k.at == g_orderNow && k.a == a && k.b == b && g_orderNow) {
+    if (g_orderNow && k.a == a && k.b == b && (k.at == g_orderNow || (!k.clear && g_orderNow - k.at <= kBlockedSightMs))) {
         ++g.mi.losCached;
         return k.clear;
     }

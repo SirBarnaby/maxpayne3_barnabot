@@ -35,6 +35,15 @@ uint32_t g_frames = 0;
 double g_gameSeconds = 0;
 int g_gameSteps = 0;
 unsigned long g_lastReport = 0;
+// Time per script command (by its hash), for the costliest ones in the report. Filled on the script thread; the
+// report reads it a moment late, which is fine for a report.
+struct CommandTime {
+    uint32_t hash;
+    uint32_t calls;
+    uint64_t ticks;
+};
+const int kCommandTimes = 256;  // (a power of two: open addressing)
+CommandTime g_commandTimes[kCommandTimes];
 std::atomic<long> g_reporting{0};
 
 double TicksPerMs() {
@@ -66,6 +75,15 @@ void PerfAdd(PerfPart part, uint64_t ticks) {
 bool PerfFrameThread(const void* scriptThread) { return scriptThread == g_frameThread; }
 
 void PerfCommand() { g_commands.fetch_add(1, std::memory_order_relaxed); }
+
+void PerfCommandTook(uint32_t hash, uint64_t ticks) {
+    for (uint32_t i = 0, at = (hash * 2654435761u) >> 24; i < kCommandTimes; ++i, at = (at + 1) & (kCommandTimes - 1)) {
+        CommandTime& c = g_commandTimes[at];
+        if (c.hash != hash && c.calls) continue;
+        c.hash = hash, ++c.calls, c.ticks += ticks;
+        return;
+    }
+}
 
 void PerfFrame(const void* scriptThread, float gameSeconds) {
     Waiter* free = nullptr;
@@ -113,6 +131,27 @@ void PerfReport(unsigned long nowMs) {
     used += snprintf(line + used, sizeof line - used, " together %.1f ms; %.0f commands, Windows asked about memory %.0f times (%.0f answered from the last look)", all,
                      g_commands.exchange(0) / seconds, asked / seconds, known / seconds);
     Log("%s", line);
+    // The costliest commands.
+    {
+        CommandTime top[6] = {};
+        for (CommandTime& c : g_commandTimes) {
+            if (!c.calls) continue;
+            for (int i = 0; i < 6; ++i) {
+                if (c.ticks <= top[i].ticks) continue;
+                for (int j = 5; j > i; --j) top[j] = top[j - 1];
+                top[i] = c;
+                break;
+            }
+            c = CommandTime{};
+        }
+        if (top[0].calls) {
+            int n = snprintf(line, sizeof line, "perf: costliest commands per second of play:");
+            for (const CommandTime& c : top) {
+                if (c.calls && n < (int)sizeof line - 80) n += snprintf(line + n, sizeof line - n, " %08X %.2f ms (%.0f a second);", c.hash, (double)c.ticks / perMs / seconds, c.calls / seconds);
+            }
+            Log("%s", line);
+        }
+    }
     // Frames (the counters are the script thread's; read here a moment late is fine for a report).
     if (g_frameThread && g_frames) {
         const double avg = (double)g_frameTotal / perMs / g_frames, real = (double)g_frameTotal / perMs / 1000.0;

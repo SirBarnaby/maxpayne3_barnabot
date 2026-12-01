@@ -131,7 +131,9 @@ CommandResult CallCommand(void* thread, uint32_t hash, const uint32_t* slots, in
     for (int i = 0; i < count && i < 16; ++i) args[i] = slots[i];
     PerfCommand();
     NativeCall call{thread, result.slot, (uint32_t)count, args};
+    const uint64_t start = PerfNow();
     handler(&call);
+    PerfCommandTook(hash, PerfNow() - start);
     result.ok = true;
     return result;
 }

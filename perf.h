@@ -18,6 +18,8 @@ void PerfAdd(PerfPart part, uint64_t ticks);
 // a negative number when not read).
 void PerfFrame(const void* scriptThread, float gameSeconds);
 void PerfCommand();
+// One script command took `ticks` (PerfNow units): the costliest commands go into the report.
+void PerfCommandTook(uint32_t hash, uint64_t ticks);
 // True for the script thread whose WAIT marks the frames (only then is the game's time step worth reading).
 bool PerfFrameThread(const void* scriptThread);
 // Writes the "perf:" line when its time has come (call often; any thread that does the plugin's work).
