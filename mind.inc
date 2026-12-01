@@ -72,7 +72,10 @@ const unsigned long kNowhereCutMs = 700;  // a leg on the move that has gone les
 const float kNowhereMoved = 0.4f;
 const unsigned long kFrameEveryMs = 12;   // MindFrame at most this often (the game's scripts wait more than once a frame)
 const int kForceToJudge = 40;             // the game's fire command: tries before it is judged ...
-const uint32_t kForceSeenFrames = 6;      // ... seen firing within this many frames after it was given
+const uint32_t kForceSeenFrames = 6;
+// What a match learned about run and gun is kept for the next matches of this launch (fire command, pace).
+bool g_runBulletsLearned = false;
+int g_runPaceLearned = 0;      // ... seen firing within this many frames after it was given
 const float kForceSeenAtLeast = 0.6f;     // ... and the part of them that must be seen firing (the aiming task fires by
                                           // itself too: about one frame in twelve, measured, so chance alone gives ~0.4)
 // The weakest bots' bursts while running: rounds, then a pause.
@@ -254,6 +257,7 @@ void MindStartLeg(void* thread, Member& member, uint32_t handle, const Spot& her
             if (found) {
                 ToolkitStand(thread, member, handle);
                 // (Run and gun: the aiming task's pace 3 and 4 are tried in turn until one is clearly the faster: RunPaceJudge.)
+                if (!g.mi.runPace && g_runPaceLearned) g.mi.runPace = g_runPaceLearned;
                 mi.legPace = way == kWayRunGun ? (g.mi.runPace ? g.mi.runPace : 3 + (int)(g.mi.legs[kWayRunGun] & 1)) : 3;
                 if (way == kWayShootMove) Call(thread, kTaskGoToCoordWhileShooting, handle, to.x, to.y, to.z, 3, 0.5f, 40.0f, targetHandle, 1);
                 else Call(thread, kTaskGoToCoordWhileAimingAtPed, handle, to.x, to.y, to.z, targetHandle, mi.legPace, 1, 0.5f, 0, 1, 0);
@@ -346,13 +350,13 @@ void MindRunFire(void* thread, Member& member, uint32_t handle, unsigned long no
     if (mi.magLeft <= 0) mi.magLeft = MagSize(member);
     const bool weakest = member.skill == kSkills;
     if (weakest && mi.burstLeft <= 0) mi.burstLeft = kWeakBurstFrom + (int)Dice(kWeakBurstTo - kWeakBurstFrom + 1);
-    if (g.mi.runBullets || LabOption("runbullets")) {
+    if (g.mi.runBullets || g_runBulletsLearned || LabOption("runbullets")) {
         RunBullet(thread, member, handle, mi.legWhom, now);
     } else {
         Call(thread, kSetPedForceFire, handle);
         mi.forcedFrame = g.mi.frame;
         if (++g.mi.forceTried == kForceToJudge && (float)g.mi.forceSeen < (float)kForceToJudge * kForceSeenAtLeast) {
-            g.mi.runBullets = true;
+            g.mi.runBullets = g_runBulletsLearned = true;
             Log("squad: mind: the game's fire command was seen firing %d of %d times for running bots; they fire real bullets from now on", g.mi.forceSeen,
                 g.mi.forceTried);
         } else if (g.mi.forceTried == kForceToJudge) {
@@ -373,6 +377,7 @@ void MindRunFire(void* thread, Member& member, uint32_t handle, unsigned long no
 
 // Run and gun's pace: the body's speed on legs of each pace; once both have enough looks, the clearly faster one stays.
 const int kPaceLooks = 60;
+
 const float kPaceFaster = 1.1f;
 void RunPaceLook(void* thread, Member& member, uint32_t handle, unsigned long now) {
     Mind& mi = member.mi;
@@ -384,7 +389,7 @@ void RunPaceLook(void* thread, Member& member, uint32_t handle, unsigned long no
     ++g.mi.paceSamples[i], g.mi.paceSum[i] += speed;
     if (g.mi.runPace || g.mi.paceSamples[0] < kPaceLooks || g.mi.paceSamples[1] < kPaceLooks) return;
     const float walk = g.mi.paceSum[0] / (float)g.mi.paceSamples[0], run = g.mi.paceSum[1] / (float)g.mi.paceSamples[1];
-    g.mi.runPace = run >= walk * kPaceFaster ? 4 : 3;
+    g.mi.runPace = g_runPaceLearned = run >= walk * kPaceFaster ? 4 : 3;
     Log("squad: mind: run and gun at pace 3 went %.1f m/s, at pace 4 %.1f m/s; pace %d from now on", walk, run, g.mi.runPace);
 }
 
