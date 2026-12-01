@@ -41,7 +41,7 @@ Offline bots for Max Payne 3 multiplayer. Host a LAN match alone and the empty s
 - **Characters.** Thirty named bots, half of them with a play style of their own (rusher, anchor, flanker, marksman, scavenger, grenadier, duelist and more), some in a crew. *(new)* BOT KINDS can make every bot play one way.
 - **Teamwork.** In team modes bots move in pairs, the first pair with you, help a team mate in a fight and go after whoever killed their partner.
 - **Painkillers and looting.** Bots pick up what a fallen fighter left behind and take a painkiller when hurt.
-- **Every map.** Twelve multiplayer maps have no navigation data. Bots learn those maps as matches are played and remember the routes.
+- **Every map.** The multiplayer maps have no navigation data bots can use. *(new)* All eighteen maps the LAN lobby offers come with a walk map learned ahead of time, so bots find their way from the first match. They keep learning as matches are played and remember new routes.
 
 ### Like players
 
