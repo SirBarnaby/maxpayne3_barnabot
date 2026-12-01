@@ -101,16 +101,17 @@ struct KitMatch {
     int dives = 0, diveWays[6] = {}, divesJudged[2] = {}, divesMoved[2] = {}, divesFired[2] = {}, divesSpent[2] = {}, diveShots = 0;
     float diveMetres = 0;
     bool divePush = false, diveOff = false, diveBullets = false;
+    int divesStill = 0;  // dives in a row that went nowhere
     unsigned long lastDiveAt = 0, lastDiveTick = 0;
     // Grenades seen in flight (flight.inc): each kind's model, and how the thrown objects did.
     struct Model {
         uint32_t kind = 0, model = 0;
         bool ready = false;
     } models[6];
-    int flights = 0, flightsJudged = 0, flightsFlew = 0, flightsLanded = 0;
+    int flights = 0, flightsJudged = 0, flightsFlew = 0, flightsLanded = 0, flightsShort = 0;
     float flightMetres = 0;
     bool flightOff = false, flightSaidNone = false;
-    unsigned long lastFlightTick = 0;
+    unsigned long lastFlightTick = 0, lastModelAsk = 0;
     int grapples = 0, grapplesHurt = 0, grapplesMissed = 0;
     int crouches = 0, crouchesSeen = 0;
     int voices = 0, voicesPlayed = 0, voiceVariant = 0, voiceTries = 0;

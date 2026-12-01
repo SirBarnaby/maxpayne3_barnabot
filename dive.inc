@@ -11,16 +11,14 @@
 //   2. Crash: the landing on the back, aimed forward (its last frame held); it keeps firing.
 //   3. Down: lying on its back aimed over its feet (looped), a stronger bot a little longer, firing, as players do.
 //   4. Getup: the quick getup, to a side or forward. Then the bot is handed back to its fight.
-// Two things are not known before the lab sees them, so each is judged on the first dives of a match and the other
-// way is taken when it fails:
-//   - Whether the launch clip carries the body (its own movement) or only poses it: when the first two dives moved the
-//     bot less than 1.5 m, the next ones push it (the game's velocity, its clip movement off). When pushing fails too,
-//     bots stop diving for that match.
-//   - Whether the game's "fire now" command fires a gun during a clip: when two dives fired without a round leaving
-//     the gun, the next ones fire real bullets from the gun's place at the opponent instead (the bot owns them).
+// Seen on the PC (12-01): the launch clip carries the body 2 to 4 m (a dive into a wall stays put), and the game's
+// "fire now" command fires nothing while a clip plays. So:
+//   - A bot is pushed instead (the game's velocity, its clip movement off) only after six dives in a row went
+//     nowhere; when pushing goes nowhere six times too, bots stop diving for that match.
+//   - Its gun fires real bullets from the gun's place at the opponent (the bot owns them).
 // Lab words: nodive (none), diveall (any bot, often: to watch them), divelog (each dive in the log), divepush (push
-// from the first dive), divebullets (bullets from the first dive), divenohold (the clips without holding their last
-// frame), nodivefire (no shots).
+// from the first dive), diveforcefire (try the game's fire command again, judged on two dives), divenohold (the clips
+// without holding their last frame), nodivefire (no shots).
 
 const uint32_t kSetPedForceFire = 0x7FD3A5E9, kShootSingleBullet = 0xCB7415AC, kSetUseAnimatedVelocity = 0x92FE3DB8, kSetPedVelocity = 0xD34337FB;
 const uint32_t kHasPedAnimFinished = 0xBB6C6A0B, kGetPedAnimTotalTime = 0xB8945721, kGetPedAnimCurrentTime = 0x1BAAE533;
@@ -45,7 +43,10 @@ const float kDiveHigh = 2.2f;  // opponent this much above or below: the launch 
 const unsigned long kDiveEveryMs = 9000, kDiveSpacingMs = 1500, kDiveAfterRollMs = 3000, kDiveTickMs = 90, kDiveFireFromMs = 150;
 const unsigned long kLaunchLeastMs = 450, kLaunchMostMs = 1100, kCrashLeastMs = 350, kCrashMostMs = 1000, kGetupLeastMs = 450, kGetupMostMs = 1400;
 const unsigned long kDiveHoldMost = 5000;  // the bot takes no orders for at most this long
-const int kDivesToJudge = 2;
+// The launch clips carry the body (proven on the PC 12-01: 2 to 4 m, a dive into a wall stays put), so a body is
+// pushed instead only after this many dives in a row went nowhere; the game's fire command fires nothing while a clip
+// plays (proven 12-01), so dives fire bullets unless the lab word "diveforcefire" asks to try it again.
+const int kDivesToJudge = 2, kDivesToJudgeMove = 6;
 
 enum DiveStep : int { kDiveNone, kDiveLaunch, kDiveCrash, kDiveDown, kDiveGetup };
 
@@ -84,7 +85,7 @@ void DiveShot(void* thread, Member& member, uint32_t handle) {
     Kit& kit = member.tk;
     if (LabOption("nodivefire") || !kit.diveWhom || !Living(thread, kit.diveWhom)) return;
     ++kit.diveShots;
-    if (!g.tk.diveBullets && !LabOption("divebullets")) {
+    if (LabOption("diveforcefire") && !g.tk.diveBullets) {
         Call(thread, kSetPedForceFire, handle);
         return;
     }
@@ -116,7 +117,7 @@ void JudgeDive(void* thread, Member& member, uint32_t handle) {
     if (moved >= kDiveMoved) ++tk.divesMoved[how];
     tk.diveMetres += moved;
     const int spent = kit.diveAmmo - Call(thread, kGetAmmoInPedWeapon, handle, member.weapon->hash).Int();
-    const bool bullets = tk.diveBullets || LabOption("divebullets");
+    const bool bullets = tk.diveBullets || !LabOption("diveforcefire");
     if (kit.diveShots >= 2) {
         ++tk.divesFired[bullets ? 1 : 0];
         if (spent > 0) ++tk.divesSpent[bullets ? 1 : 0];
@@ -127,10 +128,13 @@ void JudgeDive(void* thread, Member& member, uint32_t handle) {
             kDiveWays[kit.diveWay].name, moved, how ? "pushed" : "the clip's own movement", kit.diveLaunchMs, kit.diveDownMs, kit.diveShots, spent,
             bullets ? "bullets" : "the game's fire command");
     }
-    if (!tk.divePush && !how && tk.divesJudged[0] >= kDivesToJudge && tk.divesMoved[0] == 0) {
+    if (moved >= kDiveMoved) tk.divesStill = 0;
+    else ++tk.divesStill;
+    if (!tk.divePush && !how && tk.divesStill >= kDivesToJudgeMove) {
         tk.divePush = true;
-        Log("squad: the launch clip moved none of %d diving bots; the next dives are pushed", tk.divesJudged[0]);
-    } else if (!tk.diveOff && how && tk.divesJudged[1] >= kDivesToJudge && tk.divesMoved[1] == 0) {
+        Log("squad: the launch clip moved none of %d diving bots in a row; the next dives are pushed", tk.divesStill);
+        tk.divesStill = 0;
+    } else if (!tk.diveOff && how && tk.divesStill >= kDivesToJudgeMove) {
         tk.diveOff = true;
         Log("squad: pushing moved none of %d diving bots either; bots do not shootdodge in this match", tk.divesJudged[1]);
     }

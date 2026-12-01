@@ -621,6 +621,10 @@ struct Member {
     unsigned long grenadeReleaseAt = 0, grenadeFlightEnds = 0, grenadeFlightLookAt = 0;
     uint32_t grenadeProp = 0, grenadeKind = 0;
     float grenadeFlightFuse = 0;
+    // (The game takes an object's speed only once the object is in its physics world, a frame or more after it is
+    // made: until it moves, the throw is given again from where the object is.)
+    unsigned long grenadeReleasedAt = 0, grenadeLaunchUntil = 0;
+    float grenadePlanned = 0, grenadeLaunchSpeed = 0;
     unsigned long vaultAt = 0;        // a climb onto a ledge is under way: the body is set on vaultTo then (see Vault)
     Spot vaultTo;
     Spot stillSpot;                   // where it has not moved a step from since `stillSince`

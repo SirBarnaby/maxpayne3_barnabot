@@ -755,6 +755,7 @@ int LogRagdolls(const char* when, bool all) {
 // bodies are taken out first, the way a dead one is before its bot comes back (MarkStuckBody): out of the physics
 // world and off the game's list, left for the game to delete.
 void ClearBotBodies(void* thread) {
+    CareerLeaving();  // (the game saves the player's stats on its way out: its own experience goes back first)
     if (LabFile(L"MP3Kex.noclear")) return;  // (lab: to see the old behaviour)
     g_leaving = true;
     int cleared = 0;

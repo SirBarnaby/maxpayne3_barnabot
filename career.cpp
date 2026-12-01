@@ -105,7 +105,7 @@ int32_t* Record() {
 
 struct Career {
     bool loaded = false, exists = false;
-    long long xp = 0, startXp = 0, earned = 0;
+    long long xp = 0, startXp = 0, earned = 0, online = -1;  // online: the game's own number, as last seen before the career took its place
     int matches = 0;
     char started[32] = "";
 } g_career;
@@ -148,6 +148,7 @@ void Load() {
     g_career.startXp = Number(text, "started from");
     g_career.earned = Number(text, "earned in LAN");
     g_career.matches = (int)Number(text, "LAN matches");
+    g_career.online = Number(text, "online");
     if (g_career.earned < 0) g_career.earned = 0;
     if (g_career.matches < 0) g_career.matches = 0;
     if (const char* at = strstr(text, "started on")) {
@@ -179,8 +180,10 @@ void Save() {
             "started from = %lld\r\n"
             "started on = %s\r\n"
             "earned in LAN = %lld\r\n"
-            "LAN matches = %d\r\n",
-            g_career.xp, g_career.startXp, g_career.started, g_career.earned, g_career.matches);
+            "LAN matches = %d\r\n"
+            "; The game's own (online) experience, given back to it as you leave each LAN match:\r\n"
+            "online = %lld\r\n",
+            g_career.xp, g_career.startXp, g_career.started, g_career.earned, g_career.matches, g_career.online);
     const bool written = fflush(file) == 0;
     fclose(file);
     if (!written || !MoveFileExW(temp, path, MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
@@ -207,11 +210,13 @@ const int kZeroAfterTries = 4;  // a game number of 0 is taken as real (a new pl
 
 struct Match {
     bool active = false;   // a LAN match is on (between CareerMatchStart and CareerMatchEnd)
+    bool left = false;     // the player is leaving it: the game's own number is back (CareerLeaving)
     bool placed = false;   // the career is in the game's place
     bool shown = true;     // awards go through the game's own function (false: only the number is changed)
     int tries = 0;         // looks at the game's number before it was placed
     int checked = 0;       // awards looked at after the game's function was called
     int32_t lastSeen = 0;  // the game's total after the plugin last changed it
+    int32_t gameSelf = 0;  // what the game added by itself in this match (it would have without the plugin too)
 } g_match;
 
 int Rank(void* thread) {
@@ -227,11 +232,17 @@ bool Place(void* thread) {
     const int32_t game = record[0];
     ++g_match.tries;
     if (game < 0 || (game == 0 && g_match.tries < kZeroAfterTries)) return false;  // (not loaded yet)
-    if (g_gameOwn < 0) g_gameOwn = game;
+    if (g_gameOwn < 0) {
+        // The game's own number, first seen in this run. One that is the career's own (left in the game by a build that
+        // was replaced in the middle of a run) is not the game's: the one the file kept is.
+        g_gameOwn = g_career.exists && game == g_career.xp && g_career.online >= 0 ? (int32_t)g_career.online : game;
+        if (g_career.exists && g_career.online != g_gameOwn) g_career.online = g_gameOwn, Save();
+    }
     if (!g_career.exists) {
         g_career.exists = true;
         g_career.xp = game;
         g_career.startXp = game;
+        g_career.online = game;
         const time_t now = time(nullptr);
         strftime(g_career.started, sizeof g_career.started, "%Y-%m-%d %H:%M", localtime(&now));
         Save();
@@ -261,12 +272,16 @@ void Follow(int32_t total) {
     Save();  // (at once: the match can end, or the game close, right after an award)
 }
 
-// Gives the game back its own number (a session that may reach Rockstar's servers must never see the LAN one).
-void GiveBack() {
+// Gives the game back its own number, with what it added by itself: the game saves the player's stats as it leaves a
+// match, and that save must never hold the LAN number.
+void GiveBack(const char* why) {
     int32_t* record = Record();
-    if (!record || g_gameOwn < 0 || record[0] == g_gameOwn) return;
+    if (!record || g_gameOwn < 0) return;
+    if (g_match.gameSelf) g_gameOwn += g_match.gameSelf, g_career.online = g_gameOwn, Save();
+    g_match.gameSelf = 0;
+    if (record[0] == g_gameOwn) return;
     record[0] = g_gameOwn;
-    Log("career: the game's own experience %d is back (network = online)", g_gameOwn);
+    Log("career: the game's own experience %d is back (%s)", g_gameOwn, why);
 }
 
 }  // namespace
@@ -285,7 +300,7 @@ void CareerMatchStart(void* thread) {
 }
 
 void CareerAward(int amount, const char* kind) {
-    if (!g_match.active || amount <= 0) return;
+    if (!g_match.active || g_match.left || amount <= 0) return;
     if (!g_match.placed && !Place(nullptr)) return;
     int32_t* record = Record();
     if (!record) return;
@@ -312,7 +327,7 @@ void CareerAward(int amount, const char* kind) {
 }
 
 void CareerTick(void* thread, unsigned long) {
-    if (!g_match.active) return;
+    if (!g_match.active || g_match.left) return;
     if (!g_match.placed) {
         Place(thread);
         return;
@@ -321,6 +336,7 @@ void CareerTick(void* thread, unsigned long) {
         if (record[0] > g_match.lastSeen && record[0] != g_gameOwn) {
             // The game gave something by itself (an award LAN does not drop): it belongs to the career too.
             Log("career: the game added %d experience by itself; the career keeps it", record[0] - g_match.lastSeen);
+            g_match.gameSelf += record[0] - g_match.lastSeen;
             Follow(record[0]);
         } else {
             Log("career: the game's experience changed by itself (%d, expected %d); the career's is put back", record[0], g_match.lastSeen);
@@ -328,6 +344,12 @@ void CareerTick(void* thread, unsigned long) {
             Place(thread);
         }
     }
+}
+
+void CareerLeaving() {
+    if (!g_match.active || g_match.left) return;
+    g_match.left = true;
+    if (g_match.placed) GiveBack("before the game saves the player's stats as they leave the match");
 }
 
 void CareerMatchEnd() {
@@ -338,7 +360,7 @@ void CareerMatchEnd() {
         Log("career: LAN experience %lld after %d LAN match(es), %lld earned in LAN since %s", g_career.xp, g_career.matches, g_career.earned,
             g_career.started);
         LogProfile("after this LAN match");
-        if (SettingsNow().networkOnline) GiveBack();
+        GiveBack("the match is over");
     }
     g_match = Match{};
 }
