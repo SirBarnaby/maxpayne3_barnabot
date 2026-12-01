@@ -16,7 +16,7 @@
 //   5. Travel: sprinting when nobody is expected; on the way with its eyes open (it looks left, right and to where it
 //      last saw somebody, as a player checks corners) and at a run once somebody is about (TravelPace, MindLook).
 // The skill (kMindSkills) makes all of this slower, rarer and plainer for weak bots and quicker and wiser for strong
-// ones. The ways of firing on the move are judged per match by the rounds they actually fire (MindJudge).
+// ones. The ways of firing on the move are judged per match by how often the body is seen firing (MindJudge).
 // Lab words: nomind (the earlier fighting: standing bursts and a step between them), mindlog, way0/way1/way2 (one way
 // of firing on the move), nolook, nosprint, sprintall, notap, noflick, nochange.
 
@@ -24,7 +24,6 @@ const uint32_t kTaskLookAtCoord = 0x7B784DD8;           // (body, x, y, z, ms, f
 const uint32_t kHasPedBeenDamagedByPed = 0xEA58F6FB;    // (body, other, 0)
 const uint32_t kClearPedLastDamageEntity = 0xBDB4D36B;  // (body)
 const uint32_t kTaskShootAtCoord = 0x601C22E3;          // (body, x, y, z, ms, firing pattern, yes/no, yes/no): as TASK_SHOOT_AT_PED
-const uint32_t kGetPedBoneCoords = 0x4579CAB1;          // (body, bone, x, y, z) -> place
 const int kHeadBone = 1205;
 const int kSprintPace = 4;
 
@@ -61,7 +60,7 @@ const int kWayJudge = 8;               // legs of a way before it is judged
 const float kWayFiresAtLeast = 0.35f;  // ... the part of them that must fire a round
 const float kWayNowhereAtMost = 0.75f; // ... and the part that may go nowhere
 const unsigned long kWhoHitMs = 3500, kContactMs = 6000, kChangeEveryMs = 6000, kEvadeMs = 3000, kForceDiveMs = 1500;
-const int kChangeLoss = 45;            // health lost in kHurtWindowMs that makes it change how it fights
+const int kChangeLoss = 60;            // health lost in kHurtWindowMs that makes it change how it fights
 const float kEntryFrom = 5.0f, kEntryTo = 16.0f;
 const unsigned long kEntryLostMs = 8000;  // it lost sight of them at most this long ago
 const float kLookFar = 12.0f;
@@ -111,8 +110,10 @@ void MindJudge() {
 void MindEndLeg(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
     Mind& mi = member.mi;
     if (mi.leg == kLegNone) return;
-    const int ammo = MindAmmo(thread, member, handle);
-    const int rounds = mi.legAmmo >= 0 && ammo >= 0 && ammo <= mi.legAmmo ? mi.legAmmo - ammo : 0;
+    (void)thread, (void)handle;
+    const int rounds = mi.legFiring;  // (looks that saw it firing)
+    const int looks = mi.legLooks;
+    mi.legLooks = mi.legFiring = 0;
     const unsigned long took = now - mi.legAt;
     switch (mi.leg) {
         case kLegMove: {
@@ -120,6 +121,7 @@ void MindEndLeg(void* thread, Member& member, uint32_t handle, const Spot& here,
             ++g.mi.legs[mi.legWay];
             g.mi.legMs[mi.legWay] += took;
             g.mi.rounds[mi.legWay] += rounds;
+            g.mi.legLooks[mi.legWay] += looks;
             g.mi.metres[mi.legWay] += moved;
             if (rounds) ++g.mi.legsFired[mi.legWay];
             if (moved < kMovedAtLeast) ++g.mi.legsNowhere[mi.legWay];
@@ -130,6 +132,7 @@ void MindEndLeg(void* thread, Member& member, uint32_t handle, const Spot& here,
             ++g.mi.stands;
             g.mi.standMs += took;
             g.mi.standRounds += rounds;
+            g.mi.standLooks += looks;
             if (rounds) ++g.mi.standsFired;
             break;
         case kLegTap:
@@ -378,7 +381,12 @@ bool Travelling(const Member& member) {
 // ChooseTarget) and now and then where it last saw an opponent; its speed is measured by pace.
 void MindTick(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
     Mind& mi = member.mi;
-    if (!MindOn() || member.hurt || !Travelling(member)) return;
+    if (!MindOn() || member.hurt) return;
+    if (mi.leg != kLegNone && member.doing == Doing::Shooting) {
+        ++mi.legLooks;
+        if (Call(thread, kIsPedShooting, handle).Bool()) ++mi.legFiring;
+    }
+    if (!Travelling(member)) return;
     if (now - mi.speedAt >= 1000) {
         mi.speedAt = now;
         const float speed = Call(thread, kGetPedSpeed, handle).Float();
@@ -423,15 +431,19 @@ void MindSaw(void* thread, Member& member, uint32_t target, unsigned long now) {
 
 void MindSummary() {
     const MindMatch& m = g.mi;
+    if (g.dm.hits) {
+        Log("squad: damage: %d hit(s) on bots, %d of them to the head (%d with the head's extra), %d health lost in all; %d body(ies) given their 300 back "
+            "after the mode script's 200", g.dm.hits, g.dm.headHits, g.dm.headExtras, g.dm.lost, g.dm.spawnHeals);
+    }
     static const char* const kNames[] = {"walk-while-aiming", "walk-while-shooting", "step-and-burst"};
     for (int w = 0; w < kWayCount; ++w) {
         if (!m.legs[w]) continue;
-        Log("squad: mind: %s legs %d: fired in %d (%.1f rounds a second), %.1f m a leg, %d went nowhere", kNames[w], m.legs[w], m.legsFired[w],
-            m.legMs[w] ? (float)m.rounds[w] * 1000.0f / (float)m.legMs[w] : 0.0f, m.metres[w] / (float)m.legs[w], m.legsNowhere[w]);
+        Log("squad: mind: %s legs %d: seen firing in %d, at %d of %d looks; %.1f m a leg, %d went nowhere", kNames[w], m.legs[w], m.legsFired[w],
+            m.rounds[w], m.legLooks[w], m.metres[w] / (float)m.legs[w], m.legsNowhere[w]);
     }
     if (m.stands) {
-        Log("squad: mind: standing bursts %d: fired in %d (%.1f rounds a second); head shots %d, fired in %d (%d rounds)%s", m.stands, m.standsFired,
-            m.standMs ? (float)m.standRounds * 1000.0f / (float)m.standMs : 0.0f, m.taps, m.tapsFired, m.tapRounds, m.tapOff ? ", switched off" : "");
+        Log("squad: mind: standing bursts %d: seen firing in %d, at %d of %d looks; head shots %d, seen firing in %d%s", m.stands, m.standsFired,
+            m.standRounds, m.standLooks, m.taps, m.tapsFired, m.tapOff ? ", switched off" : "");
     }
     Log("squad: mind: hit from unseen %d time(s), flicked %d; changed how they fight %d time(s) (%d dives, %d breaks away), %d entry dive(s), %d switch(es) to a "
         "nearer threat; %d look(s) aside; ways sprinted %d, run %d; speed %.1f m/s sprinting (%d looks), %.1f running (%d); sight lines %d asked, %d from the cache",

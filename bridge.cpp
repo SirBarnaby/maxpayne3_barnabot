@@ -1,4 +1,5 @@
 #include "bridge.h"
+#include "perf.h"
 
 #include <windows.h>
 
@@ -398,7 +399,7 @@ float SlotFloat(uint32_t bits) {
 
 // A body is owed and the old one is still alive after this many tries (about two seconds): it is ended.
 const int kOldBodyTries = 8;
-const int kFullHealth = 200;
+const int kFullHealth = 300;  // (a bot body: as squad.cpp)
 const uint32_t kSetPedHealth = 0x0A325D05, kIsPedInjured = 0x2530A087, kReviveInjuredPed = 0x14D3E6E3, kSetPedCoordsNoOffset = 0x293C3D75,
                kSetPedHeadingCommand = 0xE9288F19;
 
@@ -954,16 +955,31 @@ void BridgeWatchSession(void* thread) {
     static unsigned long calmSince = 0;
     const uint8_t* session = nullptr;
     int32_t state = -1;
-    if (!ReadMemory((const uint8_t*)GetModuleHandleW(nullptr) + kSessionAt, &session) || !session || !ReadMemory(session, &state)) return;
+    {
+        PerfScope part(PerfPart::SessionRead);
+        if (!ReadMemory((const uint8_t*)GetModuleHandleW(nullptr) + kSessionAt, &session) || !session || !ReadMemory(session, &state)) return;
+    }
     bool any = false;
     for (uint32_t slot = 1; slot < kSlots && !any; ++slot) any = g_bots[slot].in;
     if (!any) {
         seen = state;
         return;
     }
-    const bool asked = state == kSessionInMatch &&
-                       ((Call(thread, kUiDoesFrameExistHash, kWarningScreen).Bool() && Call(thread, kUiGet, kUiVisible, 1, kUiInt, kWarningScreen).Bool()) ||
-                        Call(thread, kIsQuitConfirming).Bool());
+    // (The game's UI is asked every 50 ms, not at every script's WAIT: three UI questions a hundred times a second
+    // were most of what the plugin cost a frame, measured 12-01. A player needs far longer to answer the box.)
+    static bool askedLast = false;
+    static unsigned long askedAt = 0;
+    const unsigned long nowMs = GetTickCount();
+    if (state != kSessionInMatch) {
+        askedLast = false;
+    } else if (nowMs - askedAt >= 50) {
+        PerfScope part(PerfPart::SessionUi);
+        askedAt = nowMs;
+        askedLast = (Call(thread, kUiDoesFrameExistHash, kWarningScreen).Bool() && Call(thread, kUiGet, kUiVisible, 1, kUiInt, kWarningScreen).Bool()) ||
+                    Call(thread, kIsQuitConfirming).Bool();
+    }
+    const bool asked = askedLast;
+    PerfScope tail(PerfPart::SessionTail);
     if (asked && !g_leaving) {
         Log("bridge: the game asks the player whether to quit the match (its warning screen is up)");
         g_quitAsked = true;

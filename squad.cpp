@@ -347,7 +347,7 @@ const float kShootSlack = 5.0f;
 const float kProgress = 2.0f;
 const unsigned long kNoProgressMs = 5000, kLeaveAloneMs = 25000;
 // The walk map (walkmap.h): how a bot follows a route on it.
-const unsigned long kFeedEveryMs = 150, kPlanAgainMs = 2500, kSaveEveryMs = 30000, kTrailLegMs = 25000;
+const unsigned long kFeedEveryMs = 150, kPlanAgainMs = 2500, kSaveEveryMs = 300000, kTrailLegMs = 25000;
 const float kAtPoint = 1.0f;     // a route point counts as reached this near (flat)
 // A running bot cannot turn tightly enough to hit a point close by: it circles it. And the game's straight walk
 // often does not start at all for a point only 1 to 2.5 m away (seen many times: facing the point, speed 0). A bot
@@ -427,7 +427,7 @@ const unsigned long kLyingTooLongMs = 10000;  // knocked over for this long: the
 const unsigned long kGettingUpTooLongMs = 4000, kUpIgnoredMs = 8000;
 const float kBodyInTheWay = 1.3f, kStepAside = 2.0f;  // another body this near a bot that stands: it steps this far aside
 const unsigned long kStepAsideMs = 1200;
-const int kFullHealth = 200;
+const int kFullHealth = 300;  // a bot body: 200 to lose before kHealthNone, as a player has (damage.inc)
 const float kStuckSpeed = 0.15f;
 const float kOtherFloor = 2.5f;  // an opponent this much higher or lower is not on the same floor
 const float kNewGround = 3.0f;   // ... and no known point this near means the ground there is new
@@ -820,6 +820,8 @@ struct Squad {
     bool summed = false;         // the log has this match's summary (Summary)
     int routeOrders = 0, routeMoved = 0, routeStood = 0;  // point route orders in this match; those looked at again that moved the bot, or left it standing
     bool routeTaskOff = false;                            // ... the game's point route does not move bodies here: straight orders
+    int routePoolSize = 0, routePoolMost = 0;             // the game's pool of point routes: places, and the most seen in use (RouteRoom)
+    int routeRoomRefused = 0, routeRoomUnknown = 0;       // ... point route orders not given: pool nearly full, or not readable
     int routesLogged = 0;
     float movedMetres = 0;
     bool movePlain = false;
@@ -1784,6 +1786,43 @@ bool OnLevel(const Spot& here, const Spot& a, const Spot& b) {
 // Routes are walked with the game's point route, unless that does not move bodies in this match or the lab says no.
 bool PointRoutes() { return !g.routeTaskOff && !LabOption("straightwalk"); }
 
+// The game keeps the points of each point route order in a small pool of its own, and the order does not look
+// whether the pool has room: with the pool full it writes the route through a null pointer and the game falls over
+// (the crash in big matches: exe+0x1E710A, called from the point route task). So how full the pool is gets read before
+// each point route order, and with fewer than kRouteSpare places free the bot gets a straight order instead. The pool
+// is found once per run from the game's code that takes a place from it (pool object: places, flags, count of places,
+// place size, next place, places in use).
+const int kRouteSpare = 3;
+const uint8_t* g_routePoolAt = nullptr;  // the game's word that points to the pool
+bool g_routePoolLooked = false;
+
+bool RouteRoom() {
+    if (!g_routePoolLooked) {
+        g_routePoolLooked = true;
+        const PatternResult code = FindInGameCode(
+            "56 8B F1 8B 0D ? ? ? ? E8 ? ? ? ? 85 C0 74 08 C7 00 00 00 00 00 EB 02 33 C0 D9 44 24 10 6A 01 83 EC 08 D9 5C 24 04 89 46 54");
+        uint32_t at = 0;
+        if (code.count == 1 && ReadMemory(code.first + 5, &at) && IsGameMemory((const void*)(uintptr_t)at, 4)) g_routePoolAt = (const uint8_t*)(uintptr_t)at;
+        Log("squad: the game's pool of point routes %s (code matched %d time(s))", g_routePoolAt ? "was found" : "was not found: point routes are not limited", code.count);
+    }
+    if (!g_routePoolAt) return true;
+    uint32_t pool = 0;
+    int32_t size = 0, used = 0;
+    if (!ReadMemory(g_routePoolAt, &pool) || !pool || !ReadMemory((const uint8_t*)(uintptr_t)pool + 8, &size) ||
+        !ReadMemory((const uint8_t*)(uintptr_t)pool + 0x14, &used) || size <= 0 || size > 100000 || used < 0 || used > size) {
+        ++g.routeRoomUnknown;
+        return false;
+    }
+    g.routePoolSize = size;
+    if (used > g.routePoolMost) {
+        g.routePoolMost = used;
+        if (used * 2 >= size) Log("squad: the game's pool of point routes has %d of %d places in use, the most this match", used, size);
+    }
+    if (size - used >= kRouteSpare) return true;
+    if (g.routeRoomRefused++ < 5 || LabOption("routelog")) Log("squad: the game's pool of point routes has %d of %d places in use: a straight order instead", used, size);
+    return false;
+}
+
 bool Passed(const Member& member, int i, const Spot& here) {
     const bool exact = PointRoutes();
     const Spot at = WalkMapSpot(member.route[i]);
@@ -1937,7 +1976,7 @@ bool WalkRoute(void* thread, Member& member, uint32_t handle, const Spot& here, 
         if (++member.routeNext >= member.routeCount) return false;
     }
     member.nearSeen = now;
-    if (PointRoutes()) return OrderRoute(thread, member, handle, here, now);
+    if (PointRoutes() && RouteRoom()) return OrderRoute(thread, member, handle, here, now);
     int leg = member.routeNext;
     for (; leg + 1 < member.routeCount && !member.careful; ++leg) {
         if (Steep(member, leg) && !Steep(member, leg - 1)) break;
@@ -2833,7 +2872,7 @@ int TeamOf(uint32_t slot) {
 // Painkillers, as the mode script gives them to a player: none at the start of a life when health comes back by
 // itself (one can then be had from a fallen fighter: Loot), kPillsAtStart when it does not. A bot takes
 // one the way Rockstar's own bot script does: when its health is below kPillBelow.
-const int kPillsHeld = 1, kPillsHeldWithBottle = 3, kPillBelow = 150;
+const int kPillsHeld = 1, kPillsHeldWithBottle = 3, kPillBelow = 200;
 const unsigned long kPillAfterMs = 700;
 void Painkiller(void* thread, Member& member, uint32_t handle, unsigned long now) {
     if (member.pills <= 0 || member.special || member.health <= kHealthNone || member.health >= kPillBelow || now - member.hurtAt < kPillAfterMs) return;
@@ -3291,7 +3330,7 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
         if (OutOfSight(thread, targetHandle, there, apart, place, &sights)) to = place, how = "a step aside", counted = &g.hidesAside;
     }
     // Where somebody has walked to from here, the nearest by way first.
-    if (!how && PointRoutes()) {
+    if (!how && PointRoutes() && RouteRoom()) {
         int reach[kHideReach];
         const int reached = WalkMapReach((int)member.slot, here, kHideWithin, reach, kHideReach);
         for (int i = 0; i < reached && !how && sights > 0; ++i) {
@@ -4414,6 +4453,8 @@ void Summary() {
     if (g.routeOrders) {
         Log("squad: in that match bots got %d point route order(s); of those looked at again %d moved the bot and %d left it standing%s", g.routeOrders,
             g.routeMoved, g.routeStood, g.routeTaskOff ? " (straight orders were used after that)" : "");
+        Log("squad: the game's pool of point routes: %d place(s), at most %d in use; %d order(s) went straight as it was nearly full, %d as it could not be read",
+            g.routePoolSize, g.routePoolMost, g.routeRoomRefused, g.routeRoomUnknown);
     }
     if (g.hides || g.nowhere || g.hidesNone) {
         Log("squad: in that match hurt bots went for a place out of sight %d time(s) (%d a step or two aside, %d along a walked way, %d back "

@@ -10,7 +10,7 @@ struct Damage {
     unsigned long hitAt = 0;  // the last hit
 };
 struct DamageMatch {
-    int hits = 0, headHits = 0, headExtras = 0, lost = 0;
+    int hits = 0, headHits = 0, headExtras = 0, lost = 0, spawnHeals = 0;
     int bodiesLogged = 0;
     int humanHealth = 0;
     float humanTop = 0;

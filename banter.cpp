@@ -71,8 +71,9 @@ const unsigned long kTypingMinMs = 1200, kTypingSpanMs = 2800;
 // The chat stays sparse whatever the number of bots: a fresh line only kGapMs after the one before (a line that waits
 // longer than kStaleMs is dropped, as a player does not say it that late either), a bot's own lines kOwnGapMs apart.
 // Answers go sooner: a small conversation (React).
-const unsigned long kGapMs = 15000, kReplyGapMs = 2500, kOwnGapMs = 45000, kStaleMs = 9000;
+const unsigned long kGapMs = 25000, kReplyGapMs = 2500, kOwnGapMs = 60000, kStaleMs = 9000;
 const int kMostWaiting = 6;
+const unsigned long kCalloutGapMs = 60000;  // team callouts in the chat: one a minute at most, from those who talk
 
 // Who talks at all. Many players never type in a match; some now and then; a few often (a bot's kind follows its
 // name, so the same bot is the same kind in every match).
@@ -375,7 +376,10 @@ void BanterMatchOver(unsigned long now) {
 void BanterCallout(uint32_t slot, const char* text, bool team, unsigned long now) {
     if (!SettingsNow().chat || LabOption("nochat") || slot >= kSlots || !g_minds[slot].in || g_waitingCount >= kMostWaiting) return;
     // (Team callouts too come from those who talk: never from a silent bot, seldom from one that rarely types.)
-    if (!LabOption("chatall") && !Roll(kTalkerShare[(int)TalkerOf(g_minds[slot].name)] * 0.6f)) return;
+    // (And seldom at all: with fifteen bots the team chat was all callouts, a line every 15 s.)
+    static unsigned long calledAt = 0;
+    if (!LabOption("chatall") && ((calledAt && now - calledAt < kCalloutGapMs) || !Roll(kTalkerShare[(int)TalkerOf(g_minds[slot].name)] * 0.3f))) return;
+    calledAt = now ? now : 1;
     Waiting& waiting = g_waiting[g_waitingCount++];
     waiting.kind = -1;
     waiting.level = 0;

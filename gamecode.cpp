@@ -58,25 +58,27 @@ bool CanWrite(DWORD protect) {
 
 // What Windows says about memory regions, kept for the present tick of the system clock (about 16 ms) on each thread.
 // The plugin checks every read of the game's memory, thousands of times a second with many bots (every script
-// command looked its own table entry up that way); asking Windows each time cost the game frames. Within one tick
-// the answer for a region the same thread asked about a moment ago is taken again.
+// command looked its own table entry up that way); asking Windows each time cost the game frames, and a question
+// about one of the game's big blocks (its heaps are hundreds of megabytes) costs about a millisecond: Windows walks
+// the whole block. So an answer is taken again for a while: for a small region within the same millisecond, for a
+// big one (which the game keeps for as long as it runs) for two seconds.
 struct KnownRegion {
     const uint8_t* begin;
     const uint8_t* end;
-    DWORD state, protect;
+    DWORD state, protect, until;
 };
-const int kKnownRegions = 24;
+const int kKnownRegions = 32;
+const SIZE_T kBigRegion = 4u << 20;
+const DWORD kBigRegionMs = 2000;
 thread_local KnownRegion t_known[kKnownRegions];
-thread_local int t_knownCount = 0, t_knownNext = 0;
-thread_local DWORD t_knownTick = 0;
+thread_local int t_knownNext = 0;
 std::atomic<unsigned long> g_queries{0}, g_answered{0};
 
 bool Query(const uint8_t* at, MEMORY_BASIC_INFORMATION* info) {
     const DWORD tick = GetTickCount();
-    if (tick != t_knownTick) t_knownTick = tick, t_knownCount = 0, t_knownNext = 0;
-    for (int i = 0; i < t_knownCount; ++i) {
+    for (int i = 0; i < kKnownRegions; ++i) {
         const KnownRegion& known = t_known[i];
-        if (at >= known.begin && at < known.end) {
+        if (at >= known.begin && at < known.end && (long)(known.until - tick) >= 0) {
             info->BaseAddress = (void*)known.begin;
             info->RegionSize = (SIZE_T)(known.end - known.begin);
             info->State = known.state;
@@ -87,8 +89,9 @@ bool Query(const uint8_t* at, MEMORY_BASIC_INFORMATION* info) {
     }
     g_queries.fetch_add(1, std::memory_order_relaxed);
     if (!VirtualQuery(at, info, sizeof *info)) return false;
-    KnownRegion& slot = t_known[t_knownCount < kKnownRegions ? t_knownCount++ : t_knownNext++ % kKnownRegions];
-    slot = {(const uint8_t*)info->BaseAddress, (const uint8_t*)info->BaseAddress + info->RegionSize, info->State, info->Protect};
+    KnownRegion& slot = t_known[t_knownNext++ % kKnownRegions];
+    slot = {(const uint8_t*)info->BaseAddress, (const uint8_t*)info->BaseAddress + info->RegionSize, info->State, info->Protect,
+            tick + (info->RegionSize >= kBigRegion && info->State == MEM_COMMIT ? kBigRegionMs : 0)};
     return true;
 }
 
@@ -125,7 +128,37 @@ PatternResult FindInGameCode(const char* pattern) {
     return total;
 }
 
-bool IsReadableMemory(const void* p, size_t size) { return WholeRange(p, size, CanRead); }
+// The game's own data sections (not its code) are mapped with the program and stay readable while it runs. Asking
+// Windows about them is slow: its data section is 284 MB, and every question about it walked the whole of it (about
+// a millisecond each, measured 12-01: the plugin's single read of the session's state cost 40 ms a second). A read
+// inside one of them needs no question.
+bool InImageData(const void* p, size_t size) {
+    struct Section {
+        const uint8_t* begin;
+        const uint8_t* end;
+    };
+    static Section sections[16];
+    static int count = -1;
+    if (count < 0) {
+        int found = 0;
+        auto base = (const uint8_t*)GetModuleHandleW(nullptr);
+        const IMAGE_NT_HEADERS* nt = Headers(base);
+        const IMAGE_SECTION_HEADER* section = IMAGE_FIRST_SECTION(nt);
+        for (int i = 0; i < nt->FileHeader.NumberOfSections && found < 16; ++i, ++section) {
+            const DWORD flags = section->Characteristics;
+            if (!(flags & IMAGE_SCN_MEM_READ) || (flags & (IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_CNT_CODE)) || !section->Misc.VirtualSize) continue;
+            sections[found++] = {base + section->VirtualAddress, base + section->VirtualAddress + section->Misc.VirtualSize};
+        }
+        count = found;
+    }
+    auto begin = (const uint8_t*)p;
+    for (int i = 0; i < count; ++i) {
+        if (begin >= sections[i].begin && begin < sections[i].end && size <= (size_t)(sections[i].end - begin)) return true;
+    }
+    return false;
+}
+
+bool IsReadableMemory(const void* p, size_t size) { return (size && InImageData(p, size)) || WholeRange(p, size, CanRead); }
 bool IsWritableMemory(const void* p, size_t size) { return WholeRange(p, size, CanWrite); }
 
 bool IsGameMemory(const void* p, size_t size) {

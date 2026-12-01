@@ -13,7 +13,7 @@ namespace kex {
 namespace {
 
 const unsigned long kReportEveryMs = 10000;
-const char* const kNames[] = {"squad", "think", "target", "menu", "lobby rows", "chat", "board", "bridge", "walk save"};
+const char* const kNames[] = {"squad", "think", "target", "menu", "lobby rows", "chat", "board", "bridge", "walk save", "unlock keys", "bridge waits", "session watch", "lobby step", "session read", "session ui", "session tail"};
 static_assert(sizeof kNames / sizeof kNames[0] == (int)PerfPart::Count, "a name per part");
 
 struct Part {

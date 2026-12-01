@@ -14,6 +14,7 @@ struct Mind {
     unsigned long legAt = 0, legUntil = 0;
     Spot legFrom, legTo;
     int legSide = 1, legAmmo = -1;
+    int legLooks = 0, legFiring = 0;    // looks at the body during the leg, and how many saw it firing (MindTick)
     uint32_t legWhom = 0;               // the body it was fighting on this leg
     bool stepNext = false;              // kWayStepBurst: a step comes next, else a burst
     // Its aim settling on one opponent: since when it has had this one in sight.
@@ -42,10 +43,11 @@ struct Mind {
 
 struct MindMatch {
     // The ways of fighting, as measured: legs, legs that fired at least a round, rounds, time, metres; standing too.
-    int legs[kWayCount] = {}, legsFired[kWayCount] = {}, rounds[kWayCount] = {}, legsNowhere[kWayCount] = {};
+    // (Firing is judged by looking whether the body shoots at each tick: a bot's rounds are not counted down by the game.)
+    int legs[kWayCount] = {}, legsFired[kWayCount] = {}, rounds[kWayCount] = {}, legLooks[kWayCount] = {}, legsNowhere[kWayCount] = {};
     unsigned long legMs[kWayCount] = {};
     float metres[kWayCount] = {};
-    int stands = 0, standsFired = 0, standRounds = 0;
+    int stands = 0, standsFired = 0, standRounds = 0, standLooks = 0;
     unsigned long standMs = 0;
     int taps = 0, tapsFired = 0, tapRounds = 0;
     bool tapOff = false;

@@ -910,9 +910,19 @@ void KEX_NATIVE_CALL WaitThenWork(NativeCall* call) {
     PerfFrame(call->thread, PerfFrameThread(call->thread) ? Call(call->thread, kGetFrameTime).Float() : -1.0f);
     {
         PerfScope scope(PerfPart::Bridge);
-        UnlockWork(call->thread, now);
-        BridgeWhileScriptWaits(call->thread, ScriptTickQuietMs());
-        BridgeWatchSession(call->thread);
+        {
+            PerfScope part(PerfPart::Unlock);
+            UnlockWork(call->thread, now);
+        }
+        {
+            PerfScope part(PerfPart::Waits);
+            BridgeWhileScriptWaits(call->thread, ScriptTickQuietMs());
+        }
+        {
+            PerfScope part(PerfPart::Session);
+            BridgeWatchSession(call->thread);
+        }
+        PerfScope part(PerfPart::LobbyStep);
         BridgeLobbyStep(call->thread);
     }
     if (ScriptTickQuietMs() >= 1000) PerfReport(now);  // (between matches; in a match the script work reports)

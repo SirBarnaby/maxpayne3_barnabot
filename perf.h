@@ -10,7 +10,7 @@
 
 namespace kex {
 
-enum class PerfPart : int { Squad, Think, Choose, Menu, Rows, Chat, Board, Bridge, WalkSave, Count };
+enum class PerfPart : int { Squad, Think, Choose, Menu, Rows, Chat, Board, Bridge, WalkSave, Unlock, Waits, Session, LobbyStep, SessionRead, SessionUi, SessionTail, Count };
 
 uint64_t PerfNow();
 void PerfAdd(PerfPart part, uint64_t ticks);

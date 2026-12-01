@@ -195,7 +195,11 @@ void Use() {
 void UnlockWork(void* scriptThread, unsigned long nowMs) {
     std::unique_lock<std::mutex> lock(g_lock, std::try_to_lock);
     if (!lock.owns_lock()) return;
-    bool asked = WordTyped();
+    // (The keyboard is looked at every 30 ms, not at every script's WAIT: 26 key reads a hundred times a second
+    // were a good part of what the plugin cost in a frame.)
+    static unsigned long typedAt = 0;
+    bool asked = false;
+    if (nowMs - typedAt >= 30) typedAt = nowMs, asked = WordTyped();
     const bool look = nowMs - g_lastLook >= kLookEveryMs;
     if (look) {
         g_lastLook = nowMs;
