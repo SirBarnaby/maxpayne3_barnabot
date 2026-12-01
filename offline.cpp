@@ -464,4 +464,6 @@ bool OfflineSwitchOn() { return g_switchSet.load() || (g_switch && g_switch->nam
 
 int OfflineRefusals() { return g_refusals.load(); }
 
+int OfflineHeld() { return g_offline && g_guard ? g_refusals.load() : -1; }
+
 }  // namespace kex

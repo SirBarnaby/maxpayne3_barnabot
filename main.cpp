@@ -37,7 +37,7 @@
 
 namespace {
 
-const char kVersion[] = "1.1.0-wip (offline by itself, LAN career, bot shootdodge, grenades seen in flight; on top of 1.0.0)";
+const char kVersion[] = "1.1.0 (offline by itself with a lobby badge, LAN career, bot shootdodge, grenades seen in flight)";
 HMODULE g_self = nullptr;
 LONG g_started = 0;
 

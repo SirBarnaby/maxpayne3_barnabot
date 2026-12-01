@@ -30,4 +30,9 @@ bool OfflineSwitchOn();
 // How many connections, packets or name lookups to the internet the guard has refused so far.
 int OfflineRefusals();
 
+// For the badge in the LAN lobby (menu.cpp): -1 when the game is not kept offline (MP3Kex.ini says network = online,
+// or a lab run left the guard off); otherwise how many internet calls the guard has refused so far. Also lent to the
+// logic library (hostapi.h).
+int OfflineHeld();
+
 }  // namespace kex

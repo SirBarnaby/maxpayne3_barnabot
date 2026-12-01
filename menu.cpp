@@ -15,6 +15,7 @@
 #include "lab.h"
 #include "log.h"
 #include "natives.h"
+#include "offline.h"
 #include "peek.h"
 #include "scripttick.h"
 #include "settings.h"
@@ -537,8 +538,9 @@ bool Rows() {
 }
 
 // The host lobby's heading says "PRIVATE MATCH" for any single match; in a LAN game it says "LAN", followed by the
-// number of bots the match will have (the player list draws no rows for them) and, while the unlock code is on
-// (unlock.h), by a notice of that. Anything after "LAN" is text shown as written.
+// number of bots the match will have (the player list draws no rows for them), by "OFFLINE" while the plugin keeps the
+// game off the internet (offline.h; with the number of internet calls it refused, if any) and, while the unlock code
+// is on (unlock.h), by a notice of that. Anything after "LAN" is text shown as written.
 void Heading() {
     static const uint32_t kHeadingName = PieceNameHash("MP_Custom.Header");
     static const char kOurs[] = "LAN - ";
@@ -551,6 +553,9 @@ void Heading() {
     char wanted[80] = "";
     const int bots = SquadLobbyBots();  // (one in Dead Men Walking)
     if (bots > 0) snprintf(wanted, sizeof wanted, "%s%d BOT%s", kOurs, bots, bots == 1 ? "" : "S");
+    const int blocked = OfflineHeld();
+    if (blocked == 0) snprintf(wanted + strlen(wanted), sizeof wanted - strlen(wanted), "%sOFFLINE", wanted[0] ? " - " : kOurs);
+    if (blocked > 0) snprintf(wanted + strlen(wanted), sizeof wanted - strlen(wanted), "%sOFFLINE, %d BLOCKED", wanted[0] ? " - " : kOurs, blocked);
     if (UnlockIsOn()) snprintf(wanted + strlen(wanted), sizeof wanted - strlen(wanted), "%sALL UNLOCKED, NOT SAVED", wanted[0] ? " - " : kOurs);
     if (wanted[0]) {
         if (written && TextIs(heading + kTextKey, wanted)) return;

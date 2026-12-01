@@ -10,6 +10,7 @@
 #include "lab.h"
 #include "log.h"
 #include "natives.h"
+#include "offline.h"
 #include "scripttick.h"
 
 namespace kex {
@@ -32,7 +33,8 @@ int g_generation = 0;
 void LogLine(const char* text) { Log("%s", text); }
 
 const HostApi g_api = {sizeof(HostApi), LogLine,          LabOption,    NativeHandler,    NativeSetHandler,
-                       IsReadableMemory, IsWritableMemory, IsGameMemory, ScriptTickQuietMs, FindInGameCode, IsOpenGameCode};
+                       IsReadableMemory, IsWritableMemory, IsGameMemory, ScriptTickQuietMs, FindInGameCode, IsOpenGameCode,
+                       OfflineHeld};
 
 ULONGLONG FileTime(const wchar_t* path) {
     WIN32_FILE_ATTRIBUTE_DATA data;

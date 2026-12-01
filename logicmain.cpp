@@ -21,6 +21,7 @@
 #include "menu.h"
 #include "unlock.h"
 #include "natives.h"
+#include "offline.h"
 #include "paths.h"
 #include "peek.h"
 #include "uitick.h"
@@ -56,6 +57,7 @@ bool IsGameMemory(const void* p, size_t size) { return g_host && g_host->isGameM
 PatternResult FindInGameCode(const char* pattern) { return g_host ? g_host->findInGameCode(pattern) : PatternResult{}; }
 bool IsOpenGameCode(const void* p, size_t size) { return g_host && g_host->isOpenGameCode(p, size); }
 unsigned long ScriptTickQuietMs() { return g_host ? g_host->scriptQuietMs() : 0xFFFFFFFFul; }
+int OfflineHeld() { return g_host ? g_host->offlineHeld() : -1; }
 
 void LogicFile(const wchar_t* name, wchar_t* out) {
     DWORD length = GetModuleFileNameW(g_self, out, MAX_PATH);

@@ -25,6 +25,7 @@ struct HostApi {
     unsigned long (*scriptQuietMs)();
     PatternResult (*findInGameCode)(const char* pattern);  // outside the protected start of the game's code
     bool (*isOpenGameCode)(const void* p, size_t size);
+    int (*offlineHeld)();  // offline.h
 };
 
 // The logic library's exports.

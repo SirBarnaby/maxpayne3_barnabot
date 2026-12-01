@@ -2,7 +2,7 @@
 
 Offline bots for Max Payne 3 multiplayer. Host a LAN match alone and the empty slots fill with bots that fight, chat and score like players. The game itself never goes on the internet.
 
-**Status: 1.1 in progress.** Every feature below has run in test matches on the PC game (Steam, latest patch). The 1.1 additions, marked *(new in 1.1)*, had their first test matches on 1 December 2026. "Limits" lists what the game does not let a plugin do.
+**Status: 1.1.0.** Every feature below has run in test matches on the PC game (Steam, latest patch). The 1.1 additions are marked *(new in 1.1)*. "Limits" lists what the game does not let a plugin do.
 
 ## Features
 
@@ -63,15 +63,14 @@ Offline bots for Max Payne 3 multiplayer. Host a LAN match alone and the empty s
   - **Match:** kinds, even teams, XP for you, regulars, crews, lobby life.
 - **Leaving a match.** When the pause menu shows its QUIT box, or when a match ends and the game goes back to the lobby, the bots are taken out of the world first and the game moves on once their bodies are gone, so it can close the match cleanly with 15 bots in it.
 - **Unlock code.** Type PAINKILLERS in a LAN lobby to open every unlock for that launch. Your profile is copied first and put back afterwards, so nothing from that launch is saved.
-- **Offline by itself.** *(new in 1.1)* From the first second of a launch the plugin turns on the game's own switch for playing without Social Club online, so LAN opens while Steam and the Rockstar launcher stay signed in, and it lets the game reach only this computer and your local network. No firewall rule is needed. Every connection it refuses is written to the log.
+- **Offline by itself.** *(new in 1.1)* From the first second of a launch the plugin turns on the game's own switch for playing without Social Club online, so LAN opens while Steam and the Rockstar launcher stay signed in, and it lets the game reach only this computer and your local network. No firewall rule is needed. The LAN lobby's heading says so: "LAN - 3 BOTS - OFFLINE". If the game ever tried to reach the internet, the heading adds how many of those calls were blocked ("OFFLINE, 2 BLOCKED"), and each one is written to the log. In a test with the game's firewall rules switched off, a whole session (start, LAN lobby, a full match, the result pages) made no internet connection and tried none.
 - **Offline only.** Bots only run in a LAN session. The plugin does not touch the game's protected code or its anti-cheat, and it never contacts Rockstar's servers.
 
 ## Install
 
 1. Put the Win32 `dinput8.dll` of [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader) into the game folder, next to `MaxPayne3.exe`.
 2. Make a folder `plugins` there and copy `MP3Kex.asi` and `MP3KexLogic.dll` into it.
-3. Until 1.1 is released, keep the game itself off the internet with an outbound and an inbound Windows Firewall rule that blocks `MaxPayne3.exe`. The Rockstar launcher and Steam can stay online. From 1.1 the plugin does this by itself.
-4. Start the game, choose MULTIPLAYER, then LAN, and host a match.
+3. Start the game as usual (Steam and the Rockstar launcher can stay online), choose MULTIPLAYER, then LAN, and host a match. The lobby's heading ends in "OFFLINE" when the plugin is keeping the game off the internet.
 
 To remove it, delete `dinput8.dll` and the `plugins` folder. No game file is changed.
 
