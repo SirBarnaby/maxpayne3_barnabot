@@ -72,10 +72,10 @@ const unsigned long kNowhereCutMs = 700;  // a leg on the move that has gone les
 const float kNowhereMoved = 0.4f;
 const unsigned long kFrameEveryMs = 12;   // MindFrame at most this often (the game's scripts wait more than once a frame)
 const int kForceToJudge = 40;             // the game's fire command: tries before it is judged ...
-const uint32_t kForceSeenFrames = 6;
+const uint32_t kForceSeenFrames = 6;     // ... seen firing within this many frames after it was given
 // What a match learned about run and gun is kept for the next matches of this launch (fire command, pace).
 bool g_runBulletsLearned = false;
-int g_runPaceLearned = 0;      // ... seen firing within this many frames after it was given
+int g_runPaceLearned = 0;
 const float kForceSeenAtLeast = 0.6f;     // ... and the part of them that must be seen firing (the aiming task fires by
                                           // itself too: about one frame in twelve, measured, so chance alone gives ~0.4)
 // The weakest bots' bursts while running: rounds, then a pause.
@@ -115,11 +115,15 @@ static_assert(sizeof kWayNames / sizeof kWayNames[0] == kWayCount, "a name per w
 // A way is judged once it has had enough legs: one whose legs mostly fire nothing (or go nowhere) gives way to the next.
 void MindJudge() {
     const MindWay way = g.mi.way;
-    if (g.mi.wayJudged[way] || g.mi.legs[way] < kWayJudge || MindWayFixed()) return;
+    // (Run and gun fires real bullets whenever the bot has a line on its target, so its firing is not in doubt: a leg
+    // without a shot is one without a line, common in a match's first seconds. It is judged on its legs going
+    // somewhere only, and over more legs: 8 legs once threw it out at a match's start, 2026-12-01.)
+    const bool runGun = way == kWayRunGun;
+    if (g.mi.wayJudged[way] || g.mi.legs[way] < (runGun ? 3 * kWayJudge : kWayJudge) || MindWayFixed()) return;
     g.mi.wayJudged[way] = true;
     const float fired = (float)g.mi.legsFired[way] / (float)g.mi.legs[way], nowhere = (float)g.mi.legsNowhere[way] / (float)g.mi.legs[way];
     const char* const* kNames = kWayNames;
-    const bool bad = fired < kWayFiresAtLeast || nowhere > kWayNowhereAtMost;
+    const bool bad = (!runGun && fired < kWayFiresAtLeast) || nowhere > kWayNowhereAtMost;
     if (bad && way + 1 < kWayCount) {
         g.mi.way = (MindWay)(way + 1);
         Log("squad: mind: %s fired in %.0f%% of %d legs and went nowhere in %.0f%%; bots fight with %s from now on", kNames[way], fired * 100.0f,
@@ -350,7 +354,9 @@ void MindRunFire(void* thread, Member& member, uint32_t handle, unsigned long no
     if (mi.magLeft <= 0) mi.magLeft = MagSize(member);
     const bool weakest = member.skill == kSkills;
     if (weakest && mi.burstLeft <= 0) mi.burstLeft = kWeakBurstFrom + (int)Dice(kWeakBurstTo - kWeakBurstFrom + 1);
-    if (g.mi.runBullets || g_runBulletsLearned || LabOption("runbullets")) {
+    // (The game's fire command was judged in three test matches, 2026-12-01: seen firing 4 of 24, 19 of 40 and 7 of
+    // 40 times, no better than the aiming task's own fire. So real bullets are the way; lab "forcefire" judges it again.)
+    if (!LabOption("forcefire") || g.mi.runBullets || g_runBulletsLearned) {
         RunBullet(thread, member, handle, mi.legWhom, now);
     } else {
         Call(thread, kSetPedForceFire, handle);
