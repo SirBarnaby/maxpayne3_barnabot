@@ -8,8 +8,8 @@
 // the way, lying on the ground a moment still firing, then up again. Steps:
 //   1. Launch: facing its opponent, the launch clip of the way it dives (left, right, forward, back, back left, back
 //      right; aimed up or down when the opponent is well above or below). Fires from 150 ms on.
-//   2. Crash: the landing on the back, aimed forward; it stays down (the last frame is held) and keeps firing.
-//   3. Down: a stronger bot stays down a little longer, firing, as players do.
+//   2. Crash: the landing on the back, aimed forward (its last frame held); it keeps firing.
+//   3. Down: lying on its back aimed over its feet (looped), a stronger bot a little longer, firing, as players do.
 //   4. Getup: the quick getup, to a side or forward. Then the bot is handed back to its fight.
 // Two things are not known before the lab sees them, so each is judged on the first dives of a match and the other
 // way is taken when it fails:
@@ -25,6 +25,7 @@
 const uint32_t kSetPedForceFire = 0x7FD3A5E9, kShootSingleBullet = 0xCB7415AC, kSetUseAnimatedVelocity = 0x92FE3DB8, kSetPedVelocity = 0xD34337FB;
 const uint32_t kHasPedAnimFinished = 0xBB6C6A0B, kGetPedAnimTotalTime = 0xB8945721, kGetPedAnimCurrentTime = 0x1BAAE533;
 const int kAnimHoldLast = 64;  // TASK_PLAY_ANIM: keep the clip's last frame (the story's knock-out collapse uses it to stay down)
+const int kAnimLoop = 16;      // TASK_PLAY_ANIM: over and over (lab r250)
 
 // The ways a bot dives, as the clips name them, with the direction in the bot's own frame (facing its opponent):
 // forward is toward the opponent, side +1 its left (MovePlace's sides).
@@ -56,9 +57,11 @@ bool DiveDicts(const Member& member, AnimDict* core, AnimDict* getup) {
 }
 const char* DiveKit(const Member& member) { return Sidearm(member) ? "pstl" : "rifle"; }
 
-bool PlayDiveClip(void* thread, uint32_t handle, AnimDict dict, const char* clip, bool hold) {
+// Plays a clip of the dive: once, keeping its last frame (`hold`), or over and over (`loop`: lying, aimed).
+enum class ClipWay { Once, Hold, Loop };
+bool PlayDiveClip(void* thread, uint32_t handle, AnimDict dict, const char* clip, ClipWay way) {
     const uint32_t dictText = ScriptText(kAnimDicts[dict]), clipText = ScriptText(clip);
-    const int flags = kAnimOnce | (hold && !LabOption("divenohold") ? kAnimHoldLast : 0);
+    const int flags = way == ClipWay::Loop ? kAnimLoop : kAnimOnce | (way == ClipWay::Hold && !LabOption("divenohold") ? kAnimHoldLast : 0);
     return dictText && clipText && Call(thread, kTaskPlayAnim, handle, dictText, clipText, 8.0f, -8.0f, -1, flags).ok;
 }
 
@@ -194,7 +197,7 @@ bool ToolkitDive(void* thread, Member& member, uint32_t handle, const Spot& here
     snprintf(clip, sizeof clip, "mped_%s_sd_launch_%s%s", DiveKit(member), kDiveWays[way].name, rise > kDiveHigh ? "_aimup" : rise < -kDiveHigh ? "_aimdown" : "");
     ToolkitStand(thread, member, handle);
     Call(thread, kSetPedHeading, handle, HeadingTo(here, there));
-    if (!PlayDiveClip(thread, handle, core, clip, true)) return false;
+    if (!PlayDiveClip(thread, handle, core, clip, ClipWay::Hold)) return false;
     // The way it flies, flat: the clip's direction turned into the world (for pushing and the look at how far).
     const DiveWay& w = kDiveWays[way];
     float flyX = -towardY * (float)w.side + towardX * w.along, flyY = towardX * (float)w.side + towardY * w.along;
@@ -216,7 +219,7 @@ bool ToolkitDive(void* thread, Member& member, uint32_t handle, const Spot& here
     snprintf(kit.diveClip, sizeof kit.diveClip, "%s", clip);
     // A stronger bot stays down a little longer, still firing.
     const int skill = member.skill - kSkills;
-    kit.diveDownMs = skill >= 4 ? 500 + Dice(700) : skill >= 3 ? 250 + Dice(400) : 0;
+    kit.diveDownMs = skill >= 4 ? 500 + Dice(700) : skill >= 3 ? 250 + Dice(400) : 150;
     kit.rollAt = now;
     member.holdUntil = now + kDiveHoldMost;
     member.lastOrder = 0;
@@ -273,23 +276,30 @@ void ToolkitDiveTick(void* thread, unsigned long now) {
                 const float rise = at.z - here.z;
                 snprintf(clip, sizeof clip, "mped_%s_pronebackcrash_aimforward%s", DiveKit(member), rise > kDiveHigh ? "up" : rise < -kDiveHigh ? "down" : "");
                 snprintf(kit.diveClip, sizeof kit.diveClip, "%s", clip);
-                PlayDiveClip(thread, handle, core, clip, true);
+                PlayDiveClip(thread, handle, core, clip, ClipWay::Hold);
                 kit.diveStep = kDiveCrash;
                 kit.diveStepAt = now;
                 break;
             }
-            case kDiveCrash:
+            case kDiveCrash: {
                 if (in < kCrashLeastMs || (in < kCrashMostMs && !DiveClipDone(thread, handle, core, kit.diveClip))) break;
+                // Lying on its back, aimed at the opponent over its feet, until it gets up (looped: the pose holds).
+                const Spot here = Where(thread, handle), at = Where(thread, kit.diveWhom);
+                const float rise = at.z - here.z;
+                snprintf(clip, sizeof clip, "mped_%s_proneback_aimforward%s", DiveKit(member), rise > kDiveHigh ? "up" : rise < -kDiveHigh ? "down" : "");
+                snprintf(kit.diveClip, sizeof kit.diveClip, "%s", clip);
+                PlayDiveClip(thread, handle, core, clip, ClipWay::Loop);
                 kit.diveStep = kDiveDown;
                 kit.diveStepAt = now;
                 break;
+            }
             case kDiveDown: {
                 if (in < kit.diveDownMs) break;
                 // Up again: forward most of the time, else to a side (as the player's quick getups).
                 const char* way = kGetupWays[Dice(3) ? 0 : 1 + Dice(4)];
                 snprintf(clip, sizeof clip, "mped_%s_sd_quickgetups_%s", DiveKit(member), way);
                 snprintf(kit.diveClip, sizeof kit.diveClip, "%s", clip);
-                if (!PlayDiveClip(thread, handle, getup, clip, false)) {
+                if (!PlayDiveClip(thread, handle, getup, clip, ClipWay::Once)) {
                     EndDive(thread, member, handle, now, true);
                     break;
                 }

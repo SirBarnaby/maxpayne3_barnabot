@@ -2,7 +2,7 @@
 
 Offline bots for Max Payne 3 multiplayer. Host a LAN match alone and the empty slots fill with bots that fight, chat and score like players. The game itself never goes on the internet.
 
-**Status: 1.0.** Every feature below has run in test matches on the PC game (Steam, latest patch). "Limits" lists what the game does not let a plugin do.
+**Status: 1.1 in progress.** Every 1.0 feature below has run in test matches on the PC game (Steam, latest patch). The 1.1 additions marked *(1.1, not yet tried on the PC)* are built and wait for their first test matches. "Limits" lists what the game does not let a plugin do.
 
 ## Features
 
@@ -28,8 +28,9 @@ Offline bots for Max Payne 3 multiplayer. Host a LAN match alone and the empty s
 - **The player's toolkit.**
   - Loadouts like a player's of the bot's level: weapon ranks, attachments, a second gun, body armour, items and weight.
   - Bursts (Bullet Time, Big Dog and the others) with adrenaline from kills.
+  - Shootdodge like a player: a dive to a side, forward or back with the gun firing on the way, a moment lying on the back still firing, then the quick getup, all with the players' own animations. Better bots dive more often and stay down longer. *(1.1, not yet tried on the PC)*
   - Rolls out of the line of fire with the evasive roll of the story's gunmen, and firing from a crouch. (The grab finisher stays in the lab only: the game's own grab task can freeze the game.)
-  - Grenade kinds (frag, flash, incendiary, tear gas, smoke), thrown with the players' own throw.
+  - Grenade kinds (frag, flash, incendiary, tear gas, smoke), thrown with the players' own throw. The grenade is seen in the air on the arc of a real throw and bounces off what it hits. *(Seen in the air: 1.1, not yet tried on the PC)*
   - Voice taunts.
   - Your bullet time slows the bots down.
 - **Team brain.**
@@ -51,7 +52,8 @@ Offline bots for Max Payne 3 multiplayer. Host a LAN match alone and the empty s
 - **In the lobby.** The bots of the next match are listed in the lobby's player list with their levels and crew tags. They say hello as they come and goodbye when they go, some say they are ready, and after a match they talk about it.
 - **Looks.** In Deathmatch every bot has its own look. In team modes bots wear their gang's colours.
 - **Scoreboard.** Bots show on the HUD score bar, the scoreboard, the final score page and the "killed by" screen with their names.
-- **Experience.** The result pages show the experience a match with bots earned: none, as the game gives it, or scaled by how good the bots were (the default). The game keeps no LAN experience in your rank, so your online rank is never touched.
+- **Experience.** The result pages show the experience a match with bots earned: none, as the game gives it, or scaled by how good the bots were (the default).
+- **Your LAN career.** *(1.1, not yet tried on the PC)* Your first LAN match starts a LAN career from the experience and rank you have online. From then on LAN matches add to it, with the game's own experience bar, award texts and rank-ups, and it is kept between launches in `plugins\MP3Kex.career`. Your online rank is never touched. Delete the file to start again from your online experience.
 
 ### Around the game
 
@@ -61,13 +63,14 @@ Offline bots for Max Payne 3 multiplayer. Host a LAN match alone and the empty s
   - **Match:** kinds, even teams, XP for you, regulars, crews, lobby life.
 - **Leaving a match.** When the pause menu shows its QUIT box, or when a match ends and the game goes back to the lobby, the bots are taken out of the world first and the game moves on once their bodies are gone, so it can close the match cleanly with 15 bots in it.
 - **Unlock code.** Type PAINKILLERS in a LAN lobby to open every unlock for that launch. Your profile is copied first and put back afterwards, so nothing from that launch is saved.
+- **Offline by itself.** *(1.1, not yet tried on the PC)* From the first second of a launch the plugin turns on the game's own switch for playing without Social Club online, so LAN opens while Steam and the Rockstar launcher stay signed in, and it lets the game reach only this computer and your local network. No firewall rule is needed. Every connection it refuses is written to the log.
 - **Offline only.** Bots only run in a LAN session. The plugin does not touch the game's protected code or its anti-cheat, and it never contacts Rockstar's servers.
 
 ## Install
 
 1. Put the Win32 `dinput8.dll` of [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader) into the game folder, next to `MaxPayne3.exe`.
 2. Make a folder `plugins` there and copy `MP3Kex.asi` and `MP3KexLogic.dll` into it.
-3. Keep the game itself off the internet. Add an outbound and an inbound Windows Firewall rule that blocks `MaxPayne3.exe`. The Rockstar launcher and Steam can stay online.
+3. Until 1.1 is released, keep the game itself off the internet with an outbound and an inbound Windows Firewall rule that blocks `MaxPayne3.exe`. The Rockstar launcher and Steam can stay online. From 1.1 the plugin does this by itself.
 4. Start the game, choose MULTIPLAYER, then LAN, and host a match.
 
 To remove it, delete `dinput8.dll` and the `plugins` folder. No game file is changed.
@@ -98,16 +101,15 @@ The menu rows write `plugins\MP3Kex.ini`. You can also edit it by hand; a change
 | `xp = scaled` | off, normal, scaled | The experience the result pages show for a match with bots |
 | `lobby = on` | on, off | Bots are listed, come and go and talk in the lobby |
 | `vendettas = on` | on, off | Whether bots declare Vendettas |
+| `career = on` | on, off | Your LAN career: LAN matches add to a rank of their own, kept in `MP3Kex.career` |
+| `network = offline` | offline, online | offline: the game stays in Social Club's offline mode and reaches only your computer and local network. online: the plugin leaves the game's network alone (bots then only join sessions that never reached the internet) |
 
 ## Limits
 
 These are the game's, not the plugin's choices: a plugin could only change them by touching the game's protected code, which this one never does.
 
-- Bots do not use shootdodge: the game's shootdodge belongs to the local player only, and its command does nothing for any other body. Bots roll instead.
-- Bots do not vote for the next map: the vote belongs to the game's network session.
-- Bots do not go prone: no command lies a body down to fire. They fire from a crouch instead.
-- The grenade a bot throws is not seen in the air: it appears where it lands, a moment after the throw, as the mode scripts make grenades.
-- The game does not add experience from LAN matches to your rank.
+- Bots do not vote for the next map yet: the vote belongs to the game's network session. Finding where the game keeps the votes is the next step.
+- A bot's shootdodge is made of the players' own animations, not the game's shootdodge task, which refuses every body but the local player in a network game. It looks and plays the same.
 
 ## Build
 
