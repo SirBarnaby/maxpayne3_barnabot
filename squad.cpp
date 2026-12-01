@@ -18,6 +18,7 @@
 #include "gangwars.h"
 #include "lab.h"
 #include "log.h"
+#include "perf.h"
 #include "looks.h"
 #include "natives.h"
 #include "paths.h"
@@ -191,6 +192,10 @@ const Weapon kWeapons[] = {
     {"MG_21E", 0x130E6DFC, 60, 32, 22, 40, 3, 0},
 };
 const int kWeaponCount = (int)(sizeof kWeapons / sizeof kWeapons[0]);
+// How much good players of this game's multiplayer favour each weapon (of 10), in kWeapons' order: the strongest bots
+// carry the best of their kind (WeaponWanted).
+const int kMeta[] = {3, 6, 8, 4, 4, 10, 6, 5, 9, 3, 6, 7, 8, 3, 4, 2, 4, 4, 6, 4};
+static_assert(sizeof kMeta / sizeof kMeta[0] == sizeof kWeapons / sizeof kWeapons[0], "a favour per weapon");
 const int kStartAmmo = 300;
 
 // The mode scripts give the fighter of the player in slot N the relationship group 8 + N and make all those groups
@@ -301,12 +306,12 @@ struct Skill {
     bool steady;    // (game) its shots are not thrown off by distance or by having just appeared
 };
 const Skill kSkills[] = {
-    {"fugitive", "Fugitive", "AIT_NOVICE", 1100, 1200, 900, 50, 2.5f, false, false, false, 1, 8, 0, 20, 3.5f, 50, 80, false},
-    {"hardboiled", "Hard-Boiled", "AIT_NOVICE", 800, 1300, 700, 60, 3.0f, false, false, false, 9, 16, 25, 30, 3.0f, 65, 95, false},
-    {"deadonarrival", "Dead on Arrival", "AIT_NORMAL", 550, 1400, 500, 70, 3.5f, true, false, false, 17, 25, 45, 40, 2.2f, 80, 110, false},
-    {"hardcore", "Hardcore", "AIT_NORMAL", 350, 1500, 300, 80, 4.0f, true, true, false, 26, 34, 60, 45, 1.8f, 90, 135, false},
-    {"oldschool", "Old School", "AIT_EXPERT", 150, 1500, 150, 90, 4.5f, true, true, true, 35, 44, 75, 55, 1.2f, 100, 180, true},
-    {"newyorkminute", "New York Minute", "AIT_EXPERT", 0, 1500, 0, 100, 5.0f, true, true, true, 45, 50, 85, 60, 1.0f, 100, 180, true},
+    {"fugitive", "Fugitive", "AIT_NOVICE", 900, 900, 900, 50, 2.5f, false, false, false, 1, 8, 0, 20, 3.5f, 50, 80, false},
+    {"hardboiled", "Hard-Boiled", "AIT_NOVICE", 700, 1400, 600, 60, 3.0f, false, false, false, 9, 16, 25, 30, 3.0f, 65, 95, false},
+    {"deadonarrival", "Dead on Arrival", "AIT_NORMAL", 500, 1800, 400, 70, 3.5f, true, false, false, 17, 25, 45, 40, 2.2f, 80, 110, false},
+    {"hardcore", "Hardcore", "AIT_NORMAL", 380, 2200, 250, 80, 4.0f, true, true, false, 26, 34, 60, 45, 1.8f, 90, 135, false},
+    {"oldschool", "Old School", "AIT_EXPERT", 260, 2500, 150, 90, 4.5f, true, true, true, 35, 44, 75, 55, 1.2f, 100, 180, true},
+    {"newyorkminute", "New York Minute", "AIT_EXPERT", 200, 2500, 100, 100, 5.0f, true, true, true, 45, 50, 85, 60, 1.0f, 100, 180, true},
 };
 const int kSkillCount = sizeof kSkills / sizeof kSkills[0];
 // The words of earlier builds, as lab options.
@@ -357,6 +362,8 @@ const float kOnLevel = 0.35f, kPastStairEnd = 0.6f;
 const unsigned long kLabSetEveryMs = 15000;
 const float kSlowWithin = 3.0f;
 const int kSlowPace = 2;
+const float kSprintFrom = 6.0f;  // a walk map point at least this far is sprinted to (mind.inc TravelPace); nearer ones are run to
+
 // Stairs and ramps are narrow: no straight stretch is walked across the point where a route begins to climb or go
 // down this much (a bot beside a stair head ran into the railing). The point cannot be asked for more exactly than
 // kAtPoint: the game's straight walk does not move a body that is already within about 1 m of where it is sent.
@@ -595,6 +602,8 @@ enum class Doing { Nothing, Exploring, ClosingIn, Walking, Trail, Straight, Shoo
 #include "toolkit_state.inc"
 #include "brain_state.inc"
 #include "modes_state.inc"
+#include "damage_state.inc"
+#include "mind_state.inc"
 
 struct Member {
     uint32_t slot = 0;
@@ -743,6 +752,8 @@ struct Member {
     Kit tk;                         // what it has of the player's toolkit (toolkit.inc)
     Brain br;                       // its judgement, role and play (brain.inc)
     Modes md;                       // its hero look and last stand (modes.inc)
+    Damage dm;                      // what it lost lately (damage.inc)
+    Mind mi;                        // how it fights and moves (mind.inc)
     unsigned long backAt = 0;       // Away: another bot comes into its slot then
     unsigned long quitSince = 0;    // it has said it leaves in a huff (0: it has not); tried until it is out
 };
@@ -829,6 +840,8 @@ struct Squad {
     KitMatch tk;               // the toolkit's side of the match (toolkit.inc)
     BrainMatch br;             // the team brain's side of the match (brain.inc)
     ModesMatch md;             // the modes' side of the match (modes.inc)
+    DamageMatch dm;            // hits to bots in this match (damage.inc)
+    MindMatch mi;              // how the bots fought and moved (mind.inc)
     // Native finish (batch 5). Vendettas: who killed whom how often in this match; the slot each bot has a Vendetta
     // on (-1 none) and one it is about to declare (and when); the human's own Vendetta as last read.
     int pairKills[kSlots][kSlots] = {};
@@ -851,6 +864,11 @@ Squad g;
 // The toolkit (toolkit.inc), used before it comes in the file.
 Member* MemberIn(uint32_t slot);
 void ToolkitNewBody(void* thread, Member& member, unsigned long now);
+void DamageNewBody(void* thread, Member& member, uint32_t handle);
+int TravelPace(Member& member, unsigned long now);
+bool MindLooksToward(const Member& member, float toward, unsigned long now);
+bool MindForcesDive(const Member& member, unsigned long now);
+bool MindOn();
 uint32_t ToolkitGive(void* thread, Member& member, uint32_t handle);
 uint32_t ToolkitSure(const Member& member, uint32_t target, unsigned long now);
 unsigned long ToolkitBurstMs(const Member& member);
@@ -987,13 +1005,15 @@ struct Fire {
     float shotFrom, shotTo, burstFrom, burstTo;
     uint32_t sure;
 };
+// Every bot but the weakest empties its magazine at an opponent it has in sight (as players of this game do); the
+// weakest fire short bursts. (A burst of 30 is a magazine: the game reloads in between by itself.)
 const Fire kFire[] = {
-    {2, 3, 0.20f, 0.32f, 1.10f, 1.70f, 0},
-    {3, 4, 0.16f, 0.24f, 0.90f, 1.30f, 0},
-    {3, 5, 0.12f, 0.18f, 0.65f, 1.00f, 8},
-    {4, 6, 0.10f, 0.14f, 0.45f, 0.75f, 16},
-    {5, 8, 0.08f, 0.12f, 0.30f, 0.50f, 28},
-    {6, 10, 0.07f, 0.10f, 0.20f, 0.35f, 40},
+    {3, 5, 0.18f, 0.28f, 0.60f, 1.00f, 0},
+    {6, 10, 0.13f, 0.19f, 0.35f, 0.60f, 4},
+    {10, 18, 0.11f, 0.15f, 0.25f, 0.40f, 10},
+    {15, 25, 0.09f, 0.12f, 0.15f, 0.30f, 18},
+    {20, 30, 0.08f, 0.10f, 0.10f, 0.20f, 28},
+    {25, 30, 0.07f, 0.09f, 0.08f, 0.15f, 38},
 };
 static_assert(sizeof kFire / sizeof kFire[0] == kSkillCount, "one way of firing per skill");
 
@@ -1123,6 +1143,23 @@ const Weapon* WeaponWanted(const Member& member) {
         }
         if (best) return best;
     }
+    // The strongest two skills mostly take what good players take (the best of its kind that its level has); the
+    // weakest two now and then take whatever they fancy, good or not.
+    const int skill = member.skill - kSkills;
+    if (skill >= 4 && Dice(100) < 75) {
+        int best = -1;
+        for (int i = 1; i < kWeaponCount; ++i) {
+            if (WeaponAllowed(member, i) && (any || KitOf(kWeapons[i]) == kit) && (best < 0 || kMeta[i] > kMeta[best])) best = i;
+        }
+        if (best > 0) return &kWeapons[best];
+    }
+    if (skill <= 1 && Dice(100) < 30) {
+        const int start = (int)Dice((uint32_t)others);
+        for (int i = 0; i < others; ++i) {
+            const int index = 1 + (start + i) % others;
+            if (WeaponAllowed(member, index)) return &kWeapons[index];
+        }
+    }
     for (int i = 0; i < others; ++i) {
         const int index = 1 + (place + i) % others;
         if (WeaponAllowed(member, index) && (any || KitOf(kWeapons[index]) == kit)) return &kWeapons[index];
@@ -1190,6 +1227,10 @@ void NewBody(void* thread, Member& member, uint32_t handle, unsigned long now) {
     member.following = false;
     member.anchorUntil = member.pushAfter = member.coverUntil = member.coverNotBefore = 0;
     ToolkitNewBody(thread, member, now);
+    DamageNewBody(thread, member, handle);
+    // (Half the bots think on one tick, half on the next: all fifteen thinking in the same frame was a stutter.)
+    member.lastThink = now - (member.slot & 1 ? kThinkEveryMs / 2 : 0);
+    member.mi = Mind{};
 }
 
 // The body's relationship group: its team's, or its own where everybody fights everybody (a free-for-all, and
@@ -1514,7 +1555,32 @@ void GrenadeLands(void* thread, Member& member, uint32_t handle, uint32_t kind, 
     else if (Tricks(member)) member.pushAfter = now + (unsigned long)(fuse * 1000.0f);
 }
 
+// A clear line of sight between two bodies, asked of the game once per pair and tick (every bot looks at every
+// opponent each thought, and two bots looking at each other ask the same thing).
+bool ClearSight(void* thread, uint32_t slotA, uint32_t handleA, uint32_t slotB, uint32_t handleB) {
+    struct Known {
+        unsigned long at;
+        uint32_t a, b;
+        bool clear;
+    };
+    static Known known[kSlots][kSlots];
+    ++g.mi.losAsked;
+    const bool low = slotA < slotB;
+    Known& k = known[low ? slotA : slotB][low ? slotB : slotA];
+    const uint32_t a = low ? handleA : handleB, b = low ? handleB : handleA;
+    if (k.at == g_orderNow && k.a == a && k.b == b && g_orderNow) {
+        ++g.mi.losCached;
+        return k.clear;
+    }
+    k = Known{g_orderNow, a, b, Call(thread, kHasPedClearLosToPed, handleA, handleB).Bool()};
+    return k.clear;
+}
+
 uint32_t ChooseTarget(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
+    PerfScope perfScope(PerfPart::Choose);
+    const uint32_t hitBy = now < member.mi.whoHitUntil ? member.mi.whoHit : kSlots;
+    float hitByAt = 0;
+    bool hitByThere = false, hitByClear = false;
     uint32_t seen = kSlots, nearest = kSlots;
     float seenAt = 0, nearestAt = 0, currentAt = 0;
     bool nearestClear = false, currentThere = false, currentClear = false;
@@ -1556,15 +1622,18 @@ uint32_t ChooseTarget(void* thread, Member& member, uint32_t handle, const Spot&
         const Spot theirs = Where(thread, other);
         const float distance = Between(theirs, here);
         if (ToolkitSneakedPast(thread, member, slot, other, distance, now)) continue;
-        bool clear = distance <= kSeeWithin && !ToolkitSmokeBetween(here, theirs, now) && Call(thread, kHasPedClearLosToPed, handle, other).Bool();
-        // Honest senses: an opponent outside what the bot looks at is not noticed from afar, unless the bot was
-        // just hit or is already after them. One that shoots near by is heard.
-        if (clear && member.skill->sees < 180.0f && distance > kNoticeWithin && slot != member.target && now - member.hurtAt > kHitAlertsMs && !LabOption("allround")) {
-            float off = std::fabs(facing - std::atan2(-(theirs.x - here.x), theirs.y - here.y) * 57.29578f);
+        // Honest senses: an opponent outside what the bot looks at (ahead, or aside where it just looked: mind.inc)
+        // is not noticed from afar, unless the bot was just hit or is already after them. One that shoots near by is
+        // heard. (Where it looks is judged first: no sight line is asked for one it would not notice anyway.)
+        bool looks = true;
+        if (member.skill->sees < 180.0f && distance > kNoticeWithin && slot != member.target && now - member.hurtAt > kHitAlertsMs && !LabOption("allround")) {
+            const float toward = std::atan2(-(theirs.x - here.x), theirs.y - here.y) * 57.29578f;
+            float off = std::fabs(facing - toward);
             off = std::isfinite(off) ? std::fmod(off, 360.0f) : 0.0f;  // (no loop: a huge value would never come down)
             if (off > 180.0f) off = 360.0f - off;
-            if (off > member.skill->sees) clear = false;
+            looks = off <= member.skill->sees || MindLooksToward(member, toward, now);
         }
+        const bool clear = looks && distance <= kSeeWithin && !ToolkitSmokeBetween(here, theirs, now) && ClearSight(thread, member.slot, handle, slot, other);
         if (!clear && distance <= ToolkitHears(member, slot) && (heard == kSlots || distance < heardAt) && Call(thread, kIsPedShooting, other).Bool()) heard = slot, heardAt = distance;
         if (clear && distance <= kFoeNear) ++member.foesSeen;
         if (clear && (seen == kSlots || distance < seenAt)) seen = slot, seenAt = distance;
@@ -1573,6 +1642,13 @@ uint32_t ChooseTarget(void* thread, Member& member, uint32_t handle, const Spot&
         if (slot == temper.nemesis) grudgeThere = true, grudgeAt = distance, grudgeClear = clear;
         if (slot == marked) markedThere = true, markedAt = distance, markedClear = clear;
         if (slot == called) calledThere = true, calledAt = distance, calledClear = clear;
+        if (slot == hitBy) hitByThere = true, hitByAt = distance, hitByClear = clear;
+    }
+    // Hit by someone: it turns on them when it sees them, when it has nobody else in sight, or when it is about to
+    // flick round at them (mind.inc).
+    if (hitByThere && (hitByClear || !currentThere || !currentClear || member.mi.flickAt)) {
+        member.lastDistance = hitByAt, member.lastClear = hitByClear;
+        return hitBy;
     }
     if (markedThere && (seen == kSlots || seen == marked || seenAt > kTargetYieldsWithin)) {
         if (member.target != marked) Log("squad: %s goes for the round's target, the player in slot %u (%.0f m away)", member.name, (unsigned)marked, markedAt);
@@ -1602,6 +1678,10 @@ uint32_t ChooseTarget(void* thread, Member& member, uint32_t handle, const Spot&
     // every thought was sent a different way each time and stood where it was.
     const bool keepSeen = currentThere && currentClear && currentAt <= seenAt * kKeepTargetTimes + kKeepTargetPlus;
     const bool keepNear = currentThere && seen == kSlots && currentAt <= nearestAt * kKeepTargetTimes + kKeepTargetPlus;
+    if (seen != kSlots && seen != member.target && currentThere && currentClear && !keepSeen) {
+        ++g.mi.switches;  // (a nearer opponent in sight takes the place of the one it was shooting at)
+        if (LabOption("mindlog")) Log("squad: mind: %s turns from slot %u (%.0f m) to the nearer slot %u (%.0f m)", member.name, (unsigned)member.target, currentAt, (unsigned)seen, seenAt);
+    }
     if (keepSeen || keepNear) {
         chosen = member.target, member.lastDistance = currentAt, member.lastClear = currentClear;
     } else if (seen != kSlots) {
@@ -1799,7 +1879,7 @@ bool OrderRoute(void* thread, Member& member, uint32_t handle, const Spot& here,
         last = end;
         index = end + 1;
     }
-    Call(thread, kTaskFollowPointRoute, handle, member.careful ? kSlowPace : 3, 0);
+    Call(thread, kTaskFollowPointRoute, handle, member.careful ? kSlowPace : TravelPace(member, now), 0);
     NoteOrderPlace(member.slot, first.x, first.y, first.z);
     ++g.routeOrders;
     if (g.routesLogged < 12 || LabOption("routelog")) {
@@ -1884,7 +1964,7 @@ bool WalkRoute(void* thread, Member& member, uint32_t handle, const Spot& here, 
         return true;
     }
     // (A point close by at a slower pace: at full pace the game's straight walk often does not start for it.)
-    Call(thread, kTaskGoStraightToCoord, handle, to.x, to.y, to.z, flat < kSlowWithin ? kSlowPace : 3, 20000);
+    Call(thread, kTaskGoStraightToCoord, handle, to.x, to.y, to.z, flat < kSlowWithin ? kSlowPace : flat > kSprintFrom ? TravelPace(member, now) : 3, 20000);
     member.routeLeg = leg;
     member.routeEnd = false;
     member.lastOrder = now;
@@ -1925,7 +2005,7 @@ bool FollowTrail(void* thread, Member& member, uint32_t handle, const Spot& here
             member.routeCount = 0;
             return false;
         }
-        Call(thread, kTaskGoStraightToCoord, handle, goal.x, goal.y, goal.z, 3, 20000);
+        Call(thread, kTaskGoStraightToCoord, handle, goal.x, goal.y, goal.z, TravelPace(member, now), 20000);
         member.routeEnd = true;
         member.lastOrder = now;
     }
@@ -2119,7 +2199,7 @@ void ExploreOnFoot(void* thread, Member& member, uint32_t handle, const Spot& he
     else way = (int)Dice(kLookWays);
     const float angle = (float)way * 6.2831853f / kLookWays;
     member.goal = {here.x + kLookAhead * std::cos(angle), here.y + kLookAhead * std::sin(angle), here.z};
-    Call(thread, kTaskGoStraightToCoord, handle, member.goal.x, member.goal.y, member.goal.z, 3, 20000);
+    Call(thread, kTaskGoStraightToCoord, handle, member.goal.x, member.goal.y, member.goal.z, TravelPace(member, now), 20000);
 }
 
 const uint32_t kFocusDraws[] = {15, 45, 80};  // of 100 times a bot chooses where to go next, how often it is the fighting (setting "focus")
@@ -2161,7 +2241,7 @@ void Explore(void* thread, Member& member, uint32_t handle, const Spot& here, un
     member.exploreByRoute = (count || isDrawn) && !NoNavMesh() && !g.learn;
     if (member.exploreByRoute) {
         member.goal = isDrawn ? drawn : g.places[far[Dice(count)]];
-        Call(thread, kTaskFollowNavMeshToCoord, handle, member.goal.x, member.goal.y, member.goal.z, 3, 20000, 0.25f, 0, 0);
+        Call(thread, kTaskFollowNavMeshToCoord, handle, member.goal.x, member.goal.y, member.goal.z, TravelPace(member, now), 20000, 0.25f, 0, 0);
     } else if (isDrawn && FollowTrail(thread, member, handle, here, drawn, -1, now)) {
         member.goal = drawn;
         member.exploreOnTrail = true;
@@ -2301,7 +2381,7 @@ bool GoForGoal(void* thread, Member& member, uint32_t handle, const Spot& here, 
     }
     if (route) {
         if (now - member.lastOrder < kChaseAgainMs) return false;
-        Call(thread, kTaskFollowNavMeshToCoord, handle, spot.x, spot.y, spot.z, 3, 20000, 0.25f, 0, 0);
+        Call(thread, kTaskFollowNavMeshToCoord, handle, spot.x, spot.y, spot.z, TravelPace(member, now), 20000, 0.25f, 0, 0);
         member.lastOrder = now;
     } else if (!FollowTrail(thread, member, handle, here, spot, -1, now) && now - member.lastOrder >= kChaseAgainMs) {
         // No way there is known. Only a goal close by is walked to in a straight line (from far off that led bots
@@ -2312,7 +2392,7 @@ bool GoForGoal(void* thread, Member& member, uint32_t handle, const Spot& here, 
             member.doing = Doing::Nothing;
             return false;
         }
-        Call(thread, kTaskGoStraightToCoord, handle, spot.x, spot.y, spot.z, 3, 20000);
+        Call(thread, kTaskGoStraightToCoord, handle, spot.x, spot.y, spot.z, TravelPace(member, now), 20000);
         member.lastOrder = now;
     }
     return false;
@@ -2522,7 +2602,7 @@ bool RunFromStunner(void* thread, Member& member, uint32_t handle, const Spot& h
         return false;
     }
     if (!running) Log("squad: %s runs from the stunner in slot %u (%.0f m away)", member.name, (unsigned)stunner, member.lastDistance);
-    Call(thread, kTaskGoStraightToCoord, handle, to.x, to.y, to.z, 3, 20000);
+    Call(thread, kTaskGoStraightToCoord, handle, to.x, to.y, to.z, MindOn() && !LabOption("nosprint") ? 4 : 3, 20000);
     member.doing = Doing::Running;
     member.target = stunner;
     member.lastOrder = now;
@@ -3345,12 +3425,15 @@ bool Hides(void* thread, Member& member, uint32_t handle, const Spot& here, uint
 }
 
 #include "toolkit.inc"
+#include "damage.inc"
 #include "dive.inc"
 #include "flight.inc"
 #include "brain.inc"
 #include "modes.inc"
+#include "mind.inc"
 
 void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
+    PerfScope perfScope(PerfPart::Think);
     if (member.vaultAt && now >= member.vaultAt) {
         member.vaultAt = 0;
         Call(thread, kSetPedCoordsNoOffset, handle, member.vaultTo.x, member.vaultTo.y, member.vaultTo.z);
@@ -3525,6 +3608,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         return;
     }
     const uint32_t target = g.learn ? kSlots : ChooseTarget(thread, member, handle, here, now);
+    if (MindOn()) MindEntry(member, target, now), MindSaw(thread, member, target, now);
     if (!g.learn) ToolkitBurst(thread, member, handle, here, target, now);
     // (An objective player goes for its mode's goal and fights only who is upon it.)
     const bool minds = target != kSlots && !(PersonaOf(member) == Persona::Objective && member.traits != &kTraits[0] && member.lastDistance > kObjectiveFights);
@@ -3552,6 +3636,12 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     }
     member.exploringSince = 0;
     if (member.lastClear) member.lastClearAt = now, member.lastClearWhom = target;
+    // Hit from where it was not looking: it turns on them (mind.inc).
+    if (MindOn() && MindFlick(thread, member, handle, here, target, now)) {
+        member.doing = Doing::Shooting;
+        member.target = target;
+        return;
+    }
     // Under fire from some way off: a shootdodge (dive.inc) or a roll out of the line of fire (toolkit.inc).
     if (ToolkitDive(thread, member, handle, here, targetHandle, now) || ToolkitRoll(thread, member, handle, here, targetHandle, now)) {
         member.doing = Doing::Shooting;
@@ -3633,6 +3723,8 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
                 Call(thread, kTaskMeleeLite, handle, targetHandle, 1);
                 member.lastMelee = member.lastOrder = now;
             }
+        } else if (MindOn()) {
+            MindFight(thread, member, handle, here, target, targetHandle, sameTarget, now);  // (on the move and firing: mind.inc)
         } else if (FightMove(thread, member, handle, here, targetHandle, targetHealth, sameTarget && member.doing == Doing::Shooting, now)) {
             ToolkitStand(thread, member, handle);  // (on the move between two bursts)
         } else if (!sameTarget || member.doing != Doing::Shooting || now - member.lastOrder >= ToolkitBurstMs(member) + ToolkitPauseMs(member, now)) {
@@ -3706,9 +3798,9 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         }
         if (doing != Doing::Trail && (!sameTarget || doing != member.doing || now - member.lastOrder >= kChaseAgainMs)) {
             if (doing == Doing::Walking) {
-                Call(thread, kTaskFollowNavMeshToCoord, handle, toward.x, toward.y, toward.z, 3, 20000, 0.25f, 0, 0);
+                Call(thread, kTaskFollowNavMeshToCoord, handle, toward.x, toward.y, toward.z, TravelPace(member, now), 20000, 0.25f, 0, 0);
             } else if (doing == Doing::Straight) {
-                Call(thread, kTaskGoStraightToCoord, handle, toward.x, toward.y, toward.z, 3, 20000);
+                Call(thread, kTaskGoStraightToCoord, handle, toward.x, toward.y, toward.z, TravelPace(member, now), 20000);
             } else {
                 Call(thread, kTaskAttackMoveWhileAimingAtPed, handle, toward.x, toward.y, toward.z, targetHandle, 1,
                      member.lastClear && !pushing ? member.weapon->stopShort * member.traits->stands : kStopShortBlocked, -1.0f, -1.0f, 3);
@@ -3878,6 +3970,8 @@ void WorkOn(void* thread, Member& member, unsigned long now) {
                 member.target = kSlots;
                 break;
             }
+            if (DamageWatch(thread, member, handle, now) && MindOn()) MindHit(thread, member, handle, now);
+            MindTick(thread, member, handle, member.at, now);
             // (In a shoot-out a bot thinks twice as often: its moves between bursts are short.)
             if (now - member.lastThink >= (member.doing == Doing::Shooting ? kThinkEveryMs / 2 : kThinkEveryMs)) {
                 Think(thread, member, handle, now);
@@ -4315,7 +4409,7 @@ void Summary() {
             g.xpAwards, g.xpAsked, g.xpGiven, kXpWords[(int)SettingsNow().xp], g.vendettasDeclared, g.vendettasWon, g.vendettasLost, g.vendettasOnBots,
             g.quits, g.replaced, g.vendettaMode || g.vendettasDeclared ? "" : " (no Vendettas in this mode)");
     }
-    if (g.count) ToolkitSummary(), DiveSummary(), FlightSummary();
+    if (g.count) ToolkitSummary(), DiveSummary(), FlightSummary(), MindSummary();
     if (g.count) BrainSummary(), ModesSummary();
     if (g.routeOrders) {
         Log("squad: in that match bots got %d point route order(s); of those looked at again %d moved the bot and %d left it standing%s", g.routeOrders,
@@ -4336,6 +4430,7 @@ void SquadSummary() {
 }
 
 void SquadWork(void* thread, unsigned long now) {
+    PerfScope perfScope(PerfPart::Squad);
     // This work only runs from a mode script's event loop in an offline LAN session, and a mode script only runs
     // while its match does.
     if (g.match && (now - g.lastWork > kScriptQuietMs || LobbyVisits() != g.lobbyVisits)) {
@@ -4422,6 +4517,7 @@ void SquadWork(void* thread, unsigned long now) {
         if (health <= 0 || health >= g.playerHurtFrom) g.playerHurtSince = 0;
         g.playerHealth = health;
     }
+    DamageWatchHuman(thread, player, now);
     LearnTour(thread, now);
     // Lab aid "humanlive": the human's health is put back while the human stands idle in a test (Dead Men Walking's
     // enemies take an idle human down in the first wave, and the match ends with it). The lab file MP3Kex.letdie
@@ -4505,6 +4601,7 @@ void SquadWork(void* thread, unsigned long now) {
     }
     if (now - g.lastSave >= kSaveEveryMs) {
         g.lastSave = now;
+        PerfScope saveScope(PerfPart::WalkSave);
         WalkMapSave();
         RecordsSave();
         ProfileSave();
@@ -4523,7 +4620,9 @@ void SquadWork(void* thread, unsigned long now) {
         }
         BridgeKeepNote(now);
         CareerTick(thread, now);
-        Report(thread, player);
+        // (Where every bot is and what it does: every 30 s in play, every 5 s with the lab word "report5".)
+        static unsigned long reportedAt = 0;
+        if (LabOption("report5") || LabOption("chatty") || now - reportedAt >= 30000) reportedAt = now, Report(thread, player);
     }
 }
 

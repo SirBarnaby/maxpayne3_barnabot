@@ -24,6 +24,9 @@ bool IsGameMemory(const void* p, size_t size);
 // follow or call. Any address read out of the game's code is checked with this before it is used.
 bool IsOpenGameCode(const void* p, size_t size);
 
+// How often Windows was asked about memory since the last call, and how often a recent answer was used instead.
+void MemoryQueryCounts(unsigned long* asked, unsigned long* known);
+
 // The address written in a piece of the game's code. The game is a 32-bit program: its addresses are 4 bytes.
 const uint8_t* AddressInCode(const uint8_t* code);
 

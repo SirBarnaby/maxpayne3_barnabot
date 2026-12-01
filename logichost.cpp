@@ -34,7 +34,7 @@ void LogLine(const char* text) { Log("%s", text); }
 
 const HostApi g_api = {sizeof(HostApi), LogLine,          LabOption,    NativeHandler,    NativeSetHandler,
                        IsReadableMemory, IsWritableMemory, IsGameMemory, ScriptTickQuietMs, FindInGameCode, IsOpenGameCode,
-                       OfflineHeld};
+                       OfflineHeld, MemoryQueryCounts};
 
 ULONGLONG FileTime(const wchar_t* path) {
     WIN32_FILE_ATTRIBUTE_DATA data;

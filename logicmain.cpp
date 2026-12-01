@@ -18,6 +18,7 @@
 #include "hostapi.h"
 #include "lab.h"
 #include "log.h"
+#include "perf.h"
 #include "menu.h"
 #include "unlock.h"
 #include "natives.h"
@@ -58,6 +59,10 @@ PatternResult FindInGameCode(const char* pattern) { return g_host ? g_host->find
 bool IsOpenGameCode(const void* p, size_t size) { return g_host && g_host->isOpenGameCode(p, size); }
 unsigned long ScriptTickQuietMs() { return g_host ? g_host->scriptQuietMs() : 0xFFFFFFFFul; }
 int OfflineHeld() { return g_host ? g_host->offlineHeld() : -1; }
+void MemoryQueryCounts(unsigned long* asked, unsigned long* known) {
+    if (g_host) g_host->memoryCounts(asked, known);
+    else *asked = *known = 0;
+}
 
 void LogicFile(const wchar_t* name, wchar_t* out) {
     DWORD length = GetModuleFileNameW(g_self, out, MAX_PATH);
@@ -331,6 +336,7 @@ __declspec(dllexport) void KexLogicWork(void* scriptThread, unsigned long nowMs)
     kex::WatchPace(nowMs);
     kex::KeepAwake(nowMs);
     kex::PeekWork(scriptThread, nowMs);
+    kex::PerfReport(nowMs);
 }
 
 __declspec(dllexport) void KexLogicHandlers(int on) {

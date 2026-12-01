@@ -165,15 +165,17 @@ bool ToolkitDive(void* thread, Member& member, uint32_t handle, const Spot& here
     if (kit.lastDiveAt && now - kit.lastDiveAt < (all ? 4000ul : kDiveEveryMs)) return false;
     if ((kit.rollAt && now - kit.rollAt < kDiveAfterRollMs) || (tk.lastDiveAt && now - tk.lastDiveAt < kDiveSpacingMs && !all)) return false;
     if (member.lastDistance < kDiveFrom || member.lastDistance > kDiveTo) return false;
-    const bool underFire = kit.drop >= 5 || Call(thread, kIsPedShooting, targetHandle).Bool();
+    // (The mind can ask for a dive: hit hard lately, or coming round a corner into a known fight: mind.inc.)
+    const bool forced = MindForcesDive(member, now);
+    const bool underFire = forced || kit.drop >= 5 || Call(thread, kIsPedShooting, targetHandle).Bool();
     if (!underFire && !all) return false;
-    int chance = all ? 100 : kDiveChance[member.skill - kSkills];
+    int chance = all || forced ? 100 : kDiveChance[member.skill - kSkills];
     switch (PersonaOf(member)) {
         case Persona::Rusher: case Persona::Flanker: case Persona::Duelist: case Persona::Wildcard: chance = chance * 3 / 2; break;
         case Persona::Marksman: case Persona::Anchor: chance /= 2; break;
         default: break;
     }
-    if (Dice(100) >= (uint32_t)chance) return false;
+    if (!forced && Dice(100) >= (uint32_t)chance) return false;
     const Spot there = Where(thread, targetHandle);
     float towardX = there.x - here.x, towardY = there.y - here.y;
     const float length = std::sqrt(towardX * towardX + towardY * towardY);
@@ -228,6 +230,7 @@ bool ToolkitDive(void* thread, Member& member, uint32_t handle, const Spot& here
     member.holdUntil = now + kDiveHoldMost;
     member.lastOrder = 0;
     ++tk.dives;
+    member.mi.forceDiveUntil = 0;
     ++tk.diveWays[way];
     if (LabOption("divelog")) Log("squad: %s shootdodges (%s), %.0f m from its opponent", member.name, clip, length);
     return true;

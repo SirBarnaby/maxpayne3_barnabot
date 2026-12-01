@@ -137,7 +137,9 @@ void Start() {
     PutProfileBack(false);  // before the game reads its profile
     kex::LabInit(g_self);
     kex::OfflineInit(g_self);  // before the game reads its command line and starts Social Club
-    if (kex::LabOption("crashlog")) kex::CrashLogInit();
+    // A fault in the game writes where it happened into the log (a crash the owner meets in normal play can be
+    // looked at afterwards); lab word nocrashlog leaves it out.
+    if (!kex::LabOption("nocrashlog")) kex::CrashLogInit();
     kex::GhostInit();  // before the game creates its input devices
     CloseHandle(CreateThread(nullptr, 0, Watch, nullptr, 0, nullptr));
 }

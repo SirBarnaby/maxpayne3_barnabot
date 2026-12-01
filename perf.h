@@ -1,0 +1,35 @@
+// Max Payne 3 KEX: how much of the game's time the plugin's logic takes, and how the game's frames run.
+//
+// Every 10 s of a session the log gets one "perf:" line: the time the plugin's work took per second of play (the
+// bots' thinking, the menu work, the chat, the lobby rows), the longest single piece, how many of the game's script
+// commands were called, how often Windows was asked about memory, and the game's frames: how many a second, the
+// longest one, and how the game's own clock kept up with the wall clock (below 1: the game runs slower than real
+// time, as it does when a frame takes longer than the game allows for one). Cheap: a counter read per piece.
+#pragma once
+#include <cstdint>
+
+namespace kex {
+
+enum class PerfPart : int { Squad, Think, Choose, Menu, Rows, Chat, Board, Bridge, WalkSave, Count };
+
+uint64_t PerfNow();
+void PerfAdd(PerfPart part, uint64_t ticks);
+// A game frame was seen (from the scripts' WAIT command; `gameSeconds`: the game's own time step of that frame, or
+// a negative number when not read).
+void PerfFrame(const void* scriptThread, float gameSeconds);
+void PerfCommand();
+// True for the script thread whose WAIT marks the frames (only then is the game's time step worth reading).
+bool PerfFrameThread(const void* scriptThread);
+// Writes the "perf:" line when its time has come (call often; any thread that does the plugin's work).
+void PerfReport(unsigned long nowMs);
+
+struct PerfScope {
+    PerfPart part;
+    uint64_t start;
+    explicit PerfScope(PerfPart p) : part(p), start(PerfNow()) {}
+    ~PerfScope() { PerfAdd(part, PerfNow() - start); }
+    PerfScope(const PerfScope&) = delete;
+    PerfScope& operator=(const PerfScope&) = delete;
+};
+
+}  // namespace kex

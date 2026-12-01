@@ -40,9 +40,25 @@ bool Find() {
 }
 
 // The game's entry for a command. Entries are static data of the game, so anything else is treated as "not there".
+// An entry once found stays where it is (the game registers each command once, at its start), so it is remembered:
+// looking it up and checking it for every call cost the game frames with many bots. (A command not registered yet
+// is looked up again next time.)
+const int kKnownEntries = 1024;  // (a power of two)
+struct KnownEntry {
+    volatile uint32_t hash;
+    TableEntry* volatile entry;
+};
+KnownEntry g_known[kKnownEntries];
+
 TableEntry* Entry(uint32_t hash) {
+    KnownEntry& known = g_known[(hash ^ (hash >> 10)) & (kKnownEntries - 1)];
+    if (hash && known.hash == hash && known.entry) return known.entry;
     TableEntry* entry = g_lookup ? g_lookup(g_table, 0, hash) : nullptr;
-    return entry && IsGameMemory(entry, sizeof *entry) ? entry : nullptr;
+    if (!entry || !IsGameMemory(entry, sizeof *entry)) return nullptr;
+    known.entry = nullptr;  // (a reader on another thread sees either nothing or a whole pair)
+    known.hash = hash;
+    known.entry = entry;
+    return entry;
 }
 
 }  // namespace

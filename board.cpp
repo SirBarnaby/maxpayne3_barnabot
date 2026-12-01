@@ -9,6 +9,7 @@
 #include "gamecode.h"
 #include "lab.h"
 #include "log.h"
+#include "perf.h"
 #include "natives.h"
 #include "peek.h"
 #include "scripttick.h"
@@ -229,6 +230,7 @@ void Hook(uint8_t* board) {
 }  // namespace
 
 void BoardWork(unsigned long now) {
+    PerfScope perfScope(PerfPart::Board);
     if (g_unexpected || LabOption("noboard")) return;
     if (now - g_lastLook < kLookEveryMs) return;
     g_lastLook = now;

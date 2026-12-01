@@ -13,6 +13,7 @@
 #include "gamecode.h"
 #include "gamedata.h"
 #include "lab.h"
+#include "perf.h"
 #include "log.h"
 #include "natives.h"
 #include "offline.h"
@@ -586,6 +587,7 @@ int g_lineWrites = 0;
 // show method lies in the protected part of the game's code and is not called from here.) `thread`: the script
 // whose WAIT the menu work runs in.
 const uint32_t kUiSet = 0xA2A179B2, kUiGet = 0x09608938;
+const uint32_t kGetFrameTime = 0x96374262;  // GET_FRAME_TIME: the game's time step of this frame, in seconds
 const int kUiShown = 0, kUiInt = 513, kUiBool = 257;
 void ShowPiece(void* thread, uint32_t name, bool shown) {
     if (thread) Call(thread, kUiSet, kUiShown, 2, kUiInt, name, kUiBool, shown ? 1u : 0u);
@@ -781,7 +783,13 @@ void ReleaseRows() {
     }
 }
 
+// The rows are looked at every 15 ms only while the game is busy with its list (a row was hidden again or written
+// lately); otherwise at the menu's own pace.
+const DWORD kRowsBusyMs = 2000;
+DWORD g_rowsBusyUntil = 0;
+
 void LobbyRows(void* thread, bool hostLobby) {
+    PerfScope scope(PerfPart::Rows);
     const bool on = thread && hostLobby && SettingsNow().lobby && !LabOption("nolobbyrows");
     if (!on && !g_listRows) return;
     // The rank badge keeps its number in a text piece of its own and remembers the rank it last showed (board.cpp).
@@ -803,10 +811,21 @@ void LobbyRows(void* thread, bool hostLobby) {
             HoldRow(item, itemName, false);
             continue;
         }
+        // A row that is shown as it was at the last look needs nothing (the lobby looks every 15 ms while bot rows
+        // are up: writing and showing all of them each time made the lobby stutter).
+        static const char* shownName[16] = {};
+        static int shownLevel[16] = {};
         if (row <= g_listRows) {
             ++g_rowLooks;
-            if (!PieceShown(thread, itemName)) ++g_rowsHiddenAgain;
+            const bool still = PieceShown(thread, itemName);
+            if (!still) ++g_rowsHiddenAgain, g_rowsBusyUntil = GetTickCount() + kRowsBusyMs;
+            if (still && shownName[row] == name && shownLevel[row] == level && !LabOption("rowsalways")) {
+                ++shown;
+                continue;
+            }
         }
+        shownName[row] = name, shownLevel[row] = level;
+        g_rowsBusyUntil = GetTickCount() + kRowsBusyMs;
         const uint32_t nameName = RowPiece("FriendName", row), rankName = RowPiece("Rank", row), tagName = RowPiece("ClanTag", row);
         uint8_t* text = FindPiece(nameName);
         WriteAsItStands(text, name);
@@ -880,7 +899,7 @@ void Work(void* thread, DWORD now) {
     }
     if (!hostLobby) return;
     KeepValues(manager, list);
-    if (Rows() || g_listRows) g_workEveryMs = kWorkEveryMsOnScreen;
+    if (Rows() || (g_listRows && (long)(g_rowsBusyUntil - GetTickCount()) > 0)) g_workEveryMs = kWorkEveryMsOnScreen;
     Heading();
 }
 
@@ -888,12 +907,18 @@ void KEX_NATIVE_CALL WaitThenWork(NativeCall* call) {
     NativeFn game = g_gameWait.load();
     if (game) game(call);
     const DWORD now = GetTickCount();
-    UnlockWork(call->thread, now);
-    BridgeWhileScriptWaits(call->thread, ScriptTickQuietMs());
-    BridgeWatchSession(call->thread);
-    BridgeLobbyStep(call->thread);
+    PerfFrame(call->thread, PerfFrameThread(call->thread) ? Call(call->thread, kGetFrameTime).Float() : -1.0f);
+    {
+        PerfScope scope(PerfPart::Bridge);
+        UnlockWork(call->thread, now);
+        BridgeWhileScriptWaits(call->thread, ScriptTickQuietMs());
+        BridgeWatchSession(call->thread);
+        BridgeLobbyStep(call->thread);
+    }
+    if (ScriptTickQuietMs() >= 1000) PerfReport(now);  // (between matches; in a match the script work reports)
     if (now - g_lastWork < g_workEveryMs) return;
     g_lastWork = now;
+    PerfScope scope(PerfPart::Menu);
     Work(call->thread, now);
 }
 

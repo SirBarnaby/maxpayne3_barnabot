@@ -9,6 +9,7 @@
 #include "log.h"
 #include "natives.h"
 #include "pattern.h"
+#include "perf.h"
 
 namespace kex {
 
@@ -128,6 +129,7 @@ CommandResult CallCommand(void* thread, uint32_t hash, const uint32_t* slots, in
     }
     uint32_t args[16] = {};
     for (int i = 0; i < count && i < 16; ++i) args[i] = slots[i];
+    PerfCommand();
     NativeCall call{thread, result.slot, (uint32_t)count, args};
     handler(&call);
     result.ok = true;

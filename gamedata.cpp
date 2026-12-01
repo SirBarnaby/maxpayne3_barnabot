@@ -2,6 +2,8 @@
 
 #include <windows.h>
 
+#include <algorithm>
+
 #include <cstring>
 
 #include "gamecode.h"
@@ -93,22 +95,47 @@ const void* Method(uint8_t* piece, int entry) {
 }  // namespace
 
 const uint8_t* CheckedCode(uint32_t place, const char* bytes) {
+    // (Code once checked stays as it is: the answer for a place is remembered.)
+    static uint32_t known[64] = {};
+    static const char* knownBytes[64] = {};
+    for (int i = 0; i < 64 && known[i]; ++i) {
+        if (known[i] == place && knownBytes[i] == bytes) return (const uint8_t*)GetModuleHandleW(nullptr) + place;
+    }
     const uint8_t* code = (const uint8_t*)GetModuleHandleW(nullptr) + place;
     if (!IsGameMemory(code, kCheckedBytes) || FindPattern(code, code + kCheckedBytes, bytes).first != code) return nullptr;
+    for (int i = 0; i < 64; ++i) {
+        if (known[i]) continue;
+        knownBytes[i] = bytes;
+        known[i] = place;
+        break;
+    }
     return code;
 }
 
 bool IsProtectedGameCode(const void* p) {
-    auto base = (const uint8_t*)GetModuleHandleW(nullptr);
-    auto nt = (const IMAGE_NT_HEADERS*)(base + ((const IMAGE_DOS_HEADER*)base)->e_lfanew);
-    const IMAGE_SECTION_HEADER* section = IMAGE_FIRST_SECTION(nt);
-    for (int i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++section) {
-        if (memcmp(section->Name, ".text", 6) != 0) continue;
-        const uint8_t* begin = base + section->VirtualAddress;
-        auto at = (const uint8_t*)p;
-        return at >= begin && at < begin + section->Misc.VirtualSize && (size_t)(at - begin) < kProtectedCodeBytes;
-    }
-    return false;
+    // (The code section's place never changes: it is found once.)
+    static const uint8_t* const protectedEnd = [] {
+        auto base = (const uint8_t*)GetModuleHandleW(nullptr);
+        auto nt = (const IMAGE_NT_HEADERS*)(base + ((const IMAGE_DOS_HEADER*)base)->e_lfanew);
+        const IMAGE_SECTION_HEADER* section = IMAGE_FIRST_SECTION(nt);
+        for (int i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++section) {
+            if (memcmp(section->Name, ".text", 6) != 0) continue;
+            const uint8_t* begin = base + section->VirtualAddress;
+            return begin + std::min<size_t>(section->Misc.VirtualSize, kProtectedCodeBytes);
+        }
+        return base;
+    }();
+    static const uint8_t* const protectedBegin = [] {
+        auto base = (const uint8_t*)GetModuleHandleW(nullptr);
+        auto nt = (const IMAGE_NT_HEADERS*)(base + ((const IMAGE_DOS_HEADER*)base)->e_lfanew);
+        const IMAGE_SECTION_HEADER* section = IMAGE_FIRST_SECTION(nt);
+        for (int i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++section) {
+            if (memcmp(section->Name, ".text", 6) == 0) return base + section->VirtualAddress;
+        }
+        return base;
+    }();
+    auto at = (const uint8_t*)p;
+    return at >= protectedBegin && at < protectedEnd;
 }
 
 uint32_t GameLobby() {
@@ -229,9 +256,11 @@ uint32_t PieceNameHash(const char* name) {
 }
 
 uint8_t* FindPiece(uint32_t nameHash) {
+    static int checked = 0;  // 1 the game's piece search looks as expected, -1 it does not (checked once)
     auto base = (const uint8_t*)GetModuleHandleW(nullptr);
     const uint8_t* code = base + kFindPiece;
-    if (!IsGameMemory(code, 16) || FindPattern(code, code + 16, "8B 0D ? ? ? ? 8B 49 20 33 C0 56 8B 74 24 08").first != code) return nullptr;
+    if (!checked) checked = IsGameMemory(code, 16) && FindPattern(code, code + 16, "8B 0D ? ? ? ? 8B 49 20 33 C0 56 8B 74 24 08").first == code ? 1 : -1;
+    if (checked < 0) return nullptr;
     uint8_t* piece = ((FindPieceFn)code)(nameHash);
     return piece && IsReadableMemory(piece, kTextRaw + 1) ? piece : nullptr;
 }
