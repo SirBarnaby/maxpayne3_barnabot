@@ -37,7 +37,7 @@
 
 namespace {
 
-const char kVersion[] = "1.1.0 (offline by itself with a lobby badge, LAN career, bot shootdodge, grenades seen in flight)";
+const char kVersion[] = "1.2 test build (bot brain rework: fighting on the move, awareness, health like a player, sparse chat with answers, speed, big-match crash fix)";
 HMODULE g_self = nullptr;
 LONG g_started = 0;
 

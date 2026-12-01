@@ -2,7 +2,7 @@
 
 Offline bots for Max Payne 3 multiplayer. Host a LAN match alone and the empty slots fill with bots that fight, chat and score like players. The game itself never goes on the internet.
 
-**Status: 1.1.0.** Every feature below has run in test matches on the PC game (Steam, latest patch). The 1.1 additions are marked *(new in 1.1)*. "Limits" lists what the game does not let a plugin do.
+**Status: 1.2 test build.** Every feature below has run in test matches on the PC game (Steam, latest patch). The 1.1 and 1.2 additions are marked *(new in 1.1)* and *(new in 1.2)*. "Limits" lists what the game does not let a plugin do.
 
 ## Features
 
@@ -24,7 +24,11 @@ Offline bots for Max Payne 3 multiplayer. Host a LAN match alone and the empty s
   - A step sets reaction time, how a bot fires, how steady its aim is, how well it sees and hears, how it moves in a fight, and when it gives up a lost fight.
   - Match Me follows your results: the bots get better when you win and easier when you lose.
 - **Levels.** Every bot has a level inside the range of its difficulty. The scoreboard shows it in the rank badge, with the bot's crew tag.
-- **Movement in a fight.** No bot stands still and shoots. After a burst it moves on with its gun on the opponent. Better bots are harder to read, turn round when hit, and step out of sight when hurt. A hurt bot stays out of sight until its health is back, until it is seen there or an opponent comes close, or until it has waited long enough for its difficulty.
+- **Fighting on the move.** *(new in 1.2)* A bot that meets an opponent keeps moving: short aimed steps to a side between bursts, empties its magazine rather than tapping, and dives out when it is losing the fight. Every bot fires full magazines; only the weakest step fires short bursts. Better bots settle their aim faster, react sooner (900 ms for the weakest step, 200 ms for New York Minute) and sometimes go for the head.
+- **Awareness.** *(new in 1.2)* Bots see what they look at. On the way somewhere they check corners and side openings with quick looks left and right, and sprint across open ground when nobody is about. A bot that sees a nearer threat turns to it. A bot hit from where it was not looking flicks round and fires back at once. A bot that keeps getting hit changes how it fights: it dives, or breaks away wider. Strong bots that know a fight is round a corner come into it with a shootdodge.
+- **Health like a player's.** *(new in 1.2)* The game kills its AI people with one hit to the head; bots no longer suffer that, so a single revolver round does not drop a healthy bot. A hit to the head still costs more than a hit to the body, as it does for a player.
+- **Loadouts by skill.** *(new in 1.2)* Strong bots mostly take the weapons players rate best; the weakest sometimes take an odd one.
+- **When hurt.** Better bots are harder to read and step out of sight when hurt. A hurt bot stays out of sight until its health is back, until it is seen there or an opponent comes close, or until it has waited long enough for its difficulty.
 - **The player's toolkit.**
   - Loadouts like a player's of the bot's level: weapon ranks, attachments, a second gun, body armour, items and weight.
   - Bursts (Bullet Time, Big Dog and the others) with adrenaline from kills.
@@ -47,6 +51,7 @@ Offline bots for Max Payne 3 multiplayer. Host a LAN match alone and the empty s
 ### Like players
 
 - **Chat and moods.** Bots write in the game's text chat. They have moods and hold a grudge against whoever keeps killing them. Rivals from earlier matches greet you as such.
+  - *(new in 1.2)* About half the bots never write at all, some write rarely and a few are chatty, and the chat as a whole is sparse. A line can get an answer from another bot (a comeback to a taunt, a laugh at a bad death, a greeting back), so short exchanges form now and then. The lobby has many more lines and idle talk between matches.
 - **Vendettas.** A bot that keeps dying to the same player may declare a Vendetta the way players do, and the game shows and settles it. A bot knows when you declare one on it.
 - **Leaving in a huff.** Once a match at most, a very sore bot leaves the match. A while later another bot takes its place.
 - **In the lobby.** The bots of the next match are listed in the lobby's player list with their levels and crew tags. They say hello as they come and goodbye when they go, some say they are ready, and after a match they talk about it.
@@ -64,6 +69,7 @@ Offline bots for Max Payne 3 multiplayer. Host a LAN match alone and the empty s
 - **Leaving a match.** When the pause menu shows its QUIT box, or when a match ends and the game goes back to the lobby, the bots are taken out of the world first and the game moves on once their bodies are gone, so it can close the match cleanly with 15 bots in it.
 - **Unlock code.** Type PAINKILLERS in a LAN lobby to open every unlock for that launch. Your profile is copied first and put back afterwards, so nothing from that launch is saved.
 - **Offline by itself.** *(new in 1.1)* From the first second of a launch the plugin turns on the game's own switch for playing without Social Club online, so LAN opens while Steam and the Rockstar launcher stay signed in, and it lets the game reach only this computer and your local network. No firewall rule is needed. The LAN lobby's heading says so: "LAN - 3 BOTS - OFFLINE". If the game ever tried to reach the internet, the heading adds how many of those calls were blocked ("OFFLINE, 2 BLOCKED"), and each one is written to the log. In a test with the game's firewall rules switched off, a whole session (start, LAN lobby, a full match, the result pages) made no internet connection and tried none.
+- **Light on the game.** *(new in 1.2)* The plugin's own work takes about 2% of the game's time in the lobby and about 3% in a 15-bot match. It also keeps 15 bots inside a limit of the game's that used to crash big matches (the game has room for 32 bot routes at once and did not check when it ran out).
 - **Offline only.** Bots only run in a LAN session. The plugin does not touch the game's protected code or its anti-cheat, and it never contacts Rockstar's servers.
 
 ## Install
