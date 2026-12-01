@@ -59,33 +59,31 @@ void FindCode() {
     g_code.looked = true;
     const PatternResult worker = FindInGameCode("6A FF 6A 00 50 51 E8 ? ? ? ? 8B C8 E8 ? ? ? ? 05 40 04 00 00 8B C8 E8");
     if (worker.count != 1) {
-        Log("career: the game's experience code was found %d time(s); LAN awards only change the number", worker.count);
+        Log("career: the game's experience code was found %d time(s); the LAN career is off", worker.count);
         return;
     }
     const uint8_t* local = CallTarget(worker.first + 7);
     const uint8_t* stats = CallTarget(worker.first + 14);
     const uint8_t* add7 = CallTarget(worker.first + 26);
     uint8_t localCode[9] = {}, statsCode[4] = {}, addCode[28] = {}, ownerCode[6] = {};
-    if (!CodeAt(local, localCode) || !CodeAt(stats, statsCode) || !CodeAt(add7, addCode)) {
-        Log("career: the game's experience code could not be followed; LAN awards only change the number");
-        return;
-    }
-    // <local player>: call <owner getter> / mov eax, [eax + 0x78] / ret; <owner getter>: mov eax, [holder] / ret.
-    const uint8_t* owner = localCode[0] == 0xE8 ? CallTarget(local + 1) : nullptr;
-    static const uint8_t kStats[4] = {0x8B, 0x41, 0x04, 0xC3};     // mov eax, [ecx + 4] / ret
-    static const uint8_t kAdd7Tail[4] = {0x56, 0x6A, 0x07, 0xE8};  // push esi / push 7 / call
+    // <local player>: call <owner getter> / mov eax, [eax + 0x78] / ret; <owner getter>: mov eax, [holder] / ret;
+    // <player's stats>: mov eax, [ecx + 4] / ret.
+    static const uint8_t kStats[4] = {0x8B, 0x41, 0x04, 0xC3};
+    const uint8_t* owner = CodeAt(local, localCode) && localCode[0] == 0xE8 ? CallTarget(local + 1) : nullptr;
     if (!CodeAt(owner, ownerCode) || ownerCode[0] != 0xA1 || ownerCode[5] != 0xC3 || localCode[5] != 0x8B || localCode[6] != 0x40 ||
-        localCode[8] != 0xC3 || memcmp(statsCode, kStats, 4) != 0 || memcmp(addCode + 23, kAdd7Tail, 4) != 0) {
-        Log("career: the game's experience code is not what this plugin knows; LAN awards only change the number");
+        localCode[8] != 0xC3 || !CodeAt(stats, statsCode) || memcmp(statsCode, kStats, 4) != 0) {
+        Log("career: the game's experience record could not be found in its code; the LAN career is off");
         return;
     }
     uint32_t holder = 0;
     memcpy(&holder, ownerCode + 1, sizeof holder);
     g_code.holder = (void**)(uintptr_t)holder;
     g_code.playerAt = localCode[7];
-    g_code.add = (AddFn)(const void*)CallTarget(add7 + 27);
+    // <add, kind 7>: ... push esi / push 7 / call <the game's experience function> (push esi at +24, the call at +27).
+    static const uint8_t kAdd7Tail[4] = {0x56, 0x6A, 0x07, 0xE8};
+    if (CodeAt(add7, addCode) && memcmp(addCode + 24, kAdd7Tail, 4) == 0) g_code.add = (AddFn)(const void*)CallTarget(add7 + 28);
     g_code.ok = g_code.add != nullptr;
-    if (!g_code.ok) Log("career: the game's experience function lies outside its open code; LAN awards only change the number");
+    if (!g_code.ok) Log("career: the game's experience function is not what this plugin knows; LAN awards only change the number");
 }
 
 // The human's experience record (total, this match's part), or null while there is none.

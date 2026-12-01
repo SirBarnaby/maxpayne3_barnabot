@@ -3,6 +3,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
@@ -215,22 +216,51 @@ void ShowCandidates(const char* what, int32_t value) {
     Log("peek: %s %d: %d place(s)%s %s", what, value, g_candidateCount, g_candidateCount >= kMostCandidates ? " (stopped there)" : "", list);
 }
 
+// Only pages the game already has in memory are read: reading one it never used would make the system give it that
+// page, and in its big sections every page given makes each later question about an address there slower.
+struct WorkingSetPage {
+    void* address;
+    ULONG_PTR attributes;  // bit 0: the page is in memory
+};
+using QueryWorkingSetExFn = BOOL(WINAPI*)(HANDLE, PVOID, DWORD);
+
 void FindNumber(int32_t value) {
+    static const auto query = (QueryWorkingSetExFn)(void*)GetProcAddress(GetModuleHandleW(L"kernel32.dll"), "K32QueryWorkingSetEx");
+    if (!query) {
+        Log("peek: findi needs the system's working set query; not done");
+        return;
+    }
     g_candidateCount = 0;
+    const size_t kPage = 4096, kBatch = 256;
+    WorkingSetPage pages[kBatch];
     const uint8_t* at = (const uint8_t*)0x10000;
     MEMORY_BASIC_INFORMATION info;
+    int skipped = 0;
     while (g_candidateCount < kMostCandidates && VirtualQuery(at, &info, sizeof info)) {
         const uint8_t* begin = (const uint8_t*)info.BaseAddress;
         const uint8_t* end = begin + info.RegionSize;
         const bool data = info.State == MEM_COMMIT && info.Protect == PAGE_READWRITE && (info.Type == MEM_PRIVATE || IsGameMemory(begin, 4));
-        for (const uint8_t* p = begin; data && p + 4 <= end && g_candidateCount < kMostCandidates; p += 4) {
-            int32_t held;
-            memcpy(&held, p, 4);
-            if (held == value) g_candidates[g_candidateCount++] = (uint32_t)(uintptr_t)p;
+        for (const uint8_t* batch = begin; data && batch < end && g_candidateCount < kMostCandidates; batch += kBatch * kPage) {
+            const size_t count = std::min<size_t>(kBatch, (size_t)(end - batch) / kPage);
+            for (size_t i = 0; i < count; ++i) pages[i] = {(void*)(batch + i * kPage), 0};
+            if (!count || !query(GetCurrentProcess(), pages, (DWORD)(count * sizeof pages[0]))) continue;
+            for (size_t i = 0; i < count && g_candidateCount < kMostCandidates; ++i) {
+                if (!(pages[i].attributes & 1)) {
+                    ++skipped;
+                    continue;
+                }
+                const uint8_t* page = batch + i * kPage;
+                for (const uint8_t* p = page; p + 4 <= page + kPage && g_candidateCount < kMostCandidates; p += 4) {
+                    int32_t held;
+                    memcpy(&held, p, 4);
+                    if (held == value) g_candidates[g_candidateCount++] = (uint32_t)(uintptr_t)p;
+                }
+            }
         }
         if (end <= at) break;
         at = end;
     }
+    if (skipped) Log("peek: findi left out %d page(s) the game has not used yet", skipped);
     ShowCandidates("findi", value);
 }
 

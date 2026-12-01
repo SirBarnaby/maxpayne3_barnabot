@@ -7,6 +7,7 @@
 
 #include <tlhelp32.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstring>
@@ -98,17 +99,20 @@ bool g_offline = false;
 
 // Finds the record: the code that makes it is "push 0 / push <name> / push 0 / mov ecx, <record> / call".
 void FindSwitch() {
-    // The name, as its own zero-ended text, in the game's data (its code sections are never read here: the start of
-    // its code is protected).
+    // The name, as its own zero-ended text, in the game's read-only data, only as far as the exe file fills it. Its code
+    // sections are never read here (the start of its code is protected), and neither is its writable data: that is a
+    // 284 MB section of which the file fills 4 MB, and reading the rest would make the system give the game all of it
+    // (every page of it then has to be gone through each time the plugin asks the system about an address in it, which
+    // slowed the whole game to a crawl in the first 1.1 test).
     auto* base = (const uint8_t*)GetModuleHandleW(nullptr);
     auto* nt = (const IMAGE_NT_HEADERS*)(base + ((const IMAGE_DOS_HEADER*)base)->e_lfanew);
     const IMAGE_SECTION_HEADER* section = IMAGE_FIRST_SECTION(nt);
     const uint8_t* name = nullptr;
     int names = 0;
     for (int i = 0; i < nt->FileHeader.NumberOfSections; ++i, ++section) {
-        if (section->Characteristics & (IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_CNT_CODE)) continue;
+        if (section->Characteristics & (IMAGE_SCN_MEM_EXECUTE | IMAGE_SCN_CNT_CODE | IMAGE_SCN_MEM_WRITE)) continue;
         const uint8_t* begin = base + section->VirtualAddress;
-        const size_t size = section->Misc.VirtualSize;
+        const size_t size = std::min<size_t>(section->Misc.VirtualSize, section->SizeOfRawData);
         if (size <= sizeof kSwitchName || !IsReadableMemory(begin, size)) continue;
         for (const uint8_t* p = begin + 1; p + sizeof kSwitchName <= begin + size; ++p) {
             if (p[-1] == 0 && memcmp(p, kSwitchName, sizeof kSwitchName) == 0) name = p, ++names;
