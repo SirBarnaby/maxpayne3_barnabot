@@ -10,6 +10,8 @@
 
 #include <cstdio>
 #include <cstring>
+#include <string>
+#include <utility>
 #include <vector>
 
 #include "log.h"
@@ -33,7 +35,28 @@ std::vector<Seen> g_seen;
 int g_remotes = 0;
 int g_established = 0;
 
-// The game process and every process started by it, directly or not.
+// The names of the watched processes at the last look (for the log).
+std::vector<std::pair<DWORD, std::string>> g_names;
+
+const char* NameOf(DWORD pid) {
+    for (const auto& n : g_names) if (n.first == pid) return n.second.c_str();
+    return "?";
+}
+
+// When a process was started (0 when it cannot be asked).
+ULONGLONG StartedAt(DWORD pid) {
+    HANDLE h = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, pid);
+    if (!h) return 0;
+    FILETIME made, ended, kernel, user;
+    ULONGLONG at = 0;
+    if (GetProcessTimes(h, &made, &ended, &kernel, &user)) at = ((ULONGLONG)made.dwHighDateTime << 32) | made.dwLowDateTime;
+    CloseHandle(h);
+    return at;
+}
+
+// The game process and every process started by it, directly or not. Windows hands a process's number on once it
+// has ended, and a process keeps the number of a parent that is long gone, so a child must have been started after
+// the process it names as its parent: an unrelated program once showed up as "started by the game" (2026-12-01).
 void WatchedPids(std::vector<DWORD>& pids) {
     pids.assign(1, GetCurrentProcessId());
     HANDLE snap = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
@@ -43,12 +66,22 @@ void WatchedPids(std::vector<DWORD>& pids) {
     entry.dwSize = sizeof entry;
     for (BOOL more = Process32FirstW(snap, &entry); more; more = Process32NextW(snap, &entry)) all.push_back(entry);
     CloseHandle(snap);
+    std::vector<ULONGLONG> started(1, StartedAt(pids[0]));
+    g_names.clear();
     for (size_t i = 0; i < pids.size(); ++i) {
         for (const auto& p : all) {
             if (p.th32ParentProcessID != pids[i] || p.th32ProcessID == 0) continue;
             bool have = false;
             for (DWORD pid : pids) have = have || pid == p.th32ProcessID;
-            if (!have) pids.push_back(p.th32ProcessID);
+            if (have) continue;
+            const ULONGLONG at = StartedAt(p.th32ProcessID);
+            if (at && started[i] && at < started[i]) continue;  // (older than its "parent": not its child)
+            pids.push_back(p.th32ProcessID);
+            started.push_back(at);
+            char name[64];
+            WideCharToMultiByte(CP_UTF8, 0, p.szExeFile, -1, name, sizeof name, nullptr, nullptr);
+            name[sizeof name - 1] = 0;
+            g_names.emplace_back(p.th32ProcessID, name);
         }
     }
 }
@@ -99,7 +132,9 @@ int Note(DWORD pid, int family, Kind kind, const void* addr, unsigned short netP
 
     char text[64] = "?";
     inet_ntop(family, (void*)s.addr, text, sizeof text);
-    const char* who = WatchAll() ? "some process" : pid == GetCurrentProcessId() ? "the game" : "a process the game started";
+    char whoText[96];
+    if (!WatchAll() && pid != GetCurrentProcessId()) snprintf(whoText, sizeof whoText, "a process the game started (%s)", NameOf(pid));
+    const char* who = WatchAll() ? "some process" : pid == GetCurrentProcessId() ? "the game" : whoText;
     unsigned long p = (unsigned long)pid;
     switch (kind) {
         case Kind::Udp:
