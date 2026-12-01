@@ -381,10 +381,12 @@ void MindRunFire(void* thread, Member& member, uint32_t handle, unsigned long no
     }
 }
 
-// Run and gun's pace: the body's speed on legs of each pace; once both have enough looks, the clearly faster one stays.
+// Run and gun's pace: the body's speed on legs of each pace; once both have enough looks, the sprint (pace 4) stays
+// unless it is clearly slower. (A full 15-bot match measured 3.4 against 2.8 m/s; a short one 2.4 against 2.6, which
+// is within what corners and fights scatter.)
 const int kPaceLooks = 60;
 
-const float kPaceFaster = 1.1f;
+const float kPaceSlower = 0.85f;
 void RunPaceLook(void* thread, Member& member, uint32_t handle, unsigned long now) {
     Mind& mi = member.mi;
     if (now - mi.legSpeedAt < 500 || now - mi.legAt < 400) return;
@@ -395,7 +397,7 @@ void RunPaceLook(void* thread, Member& member, uint32_t handle, unsigned long no
     ++g.mi.paceSamples[i], g.mi.paceSum[i] += speed;
     if (g.mi.runPace || g.mi.paceSamples[0] < kPaceLooks || g.mi.paceSamples[1] < kPaceLooks) return;
     const float walk = g.mi.paceSum[0] / (float)g.mi.paceSamples[0], run = g.mi.paceSum[1] / (float)g.mi.paceSamples[1];
-    g.mi.runPace = g_runPaceLearned = run >= walk * kPaceFaster ? 4 : 3;
+    g.mi.runPace = g_runPaceLearned = run >= walk * kPaceSlower ? 4 : 3;
     Log("squad: mind: run and gun at pace 3 went %.1f m/s, at pace 4 %.1f m/s; pace %d from now on", walk, run, g.mi.runPace);
 }
 
