@@ -34,7 +34,7 @@
 
 namespace {
 
-const char kVersion[] = "0.6.0 (logic library, bots in player slots, host lobby with match settings in LAN, Dead Men Walking in the LAN list, unlock code guard, lab controls)";
+const char kVersion[] = "1.0.0 (logic library, bots in player slots, host lobby with match settings and bot rows in LAN, Dead Men Walking in the LAN list, unlock code guard, lab controls)";
 HMODULE g_self = nullptr;
 LONG g_started = 0;
 
