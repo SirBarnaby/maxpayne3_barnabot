@@ -258,6 +258,7 @@ void Line(void* thread, char* line) {
         for (char* word = strtok(line + 5, " "); word && count < 12; word = strtok(nullptr, " ")) {
             if (count < 0) hash = (uint32_t)strtoul(word, nullptr, 16);
             else if (word[0] == 's') slots[count] = BridgeSlotHandle((uint32_t)strtoul(word + 1, nullptr, 10));  // "s3": the body in slot 3
+            else if (word[0] == 't') slots[count] = ScriptText(word + 1);  // "tNPC_PSTL_DODGE": a text (command.h)
             else slots[count] = word[0] == 'f' ? CommandSlot((float)atof(word + 1)) : (uint32_t)strtoul(word, nullptr, 0);
             ++count;
         }

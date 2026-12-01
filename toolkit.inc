@@ -5,33 +5,30 @@
 //  - a loadout like a player's of its level (ToolkitGive): its weapon at a level of its own, the attachments that
 //    level gives, a second one in the other hand for some one-handed weapons, body armour, and items;
 //  - Bursts, the multiplayer streaks, paid for with adrenaline from kills and hits (ToolkitBurst);
-//  - a roll out of the line of fire when hit (ToolkitRoll), the grab finisher from close by (ToolkitGrapple),
-//    firing from a crouch at range (ToolkitCrouch);
-//  - grenades of other kinds than the frag, and a throw by its own hand where the game lets it (ToolkitThrowBegins);
+//  - a roll out of the line of fire when hit, with the story gunmen's roll (ToolkitRoll), the grab finisher from
+//    close by (ToolkitGrapple), firing from a crouch at range (ToolkitCrouch);
+//  - grenades of other kinds than the frag, thrown with the players' own throw (ToolkitThrowAnim);
 //  - its voice: a taunt after a kill, a swear when hit hard, a word when it saved a team mate (Speak);
 //  - the lobby's aiming option: with soft lock bots are a little sharper, with free aim and hardcore a little slower.
 // The game keeps its own Bursts for network players only (their record hangs off the player's body), so a bot's are
 // played here with what the game lets a script do: health, armour, the trigger, whom it sees.
 // Each order the game may not carry out for these bodies is tried and judged in the match, as the cover and the
-// point route are: a roll that does not move a bot, a grab that hurts nobody, a crouch the game does not show, a throw
-// that never leaves the hand, a voice that does not play. The log says when one is given up.
+// point route are: a roll that does not move a bot, a grab that hurts nobody, a crouch the game does not show, a voice
+// that does not play. The log says when one is given up.
 
 const uint32_t kEnableWeaponAttachment = 0x46AF0A59, kIsWeaponAttachmentEnabled = 0xE188437A;  // (weapon, number, on), (weapon, number)
 const uint32_t kSetAmmoInClip = 0xA54B0B10, kGetAmmoInPedWeapon = 0x0C755733;  // (body, weapon, rounds), (body, weapon)
 const uint32_t kAddArmourToPed = 0xF686B26E, kGetPedArmour = 0x2CE311A7;     // (body, amount), (body)
 const uint32_t kTaskCombatRoll = 0x8BB401CE;                                  // (body, 0): a roll the way it faces
+const uint32_t kRequestAnimDict = 0xDCA96950, kHasAnimDictLoaded = 0x05E6763C;  // (text, 0): streams a dictionary of animations / is it there
 const uint32_t kTaskMeleeGrapple = 0x51B6927F, kIsPedFacingPed = 0x0B775838;  // (body, opponent, 1), (body, other, degrees)
 
 // What a whole match showed never works on this computer is not tried again in later matches of the same game
 // (the game's roll moved no bot in the first Deathmatch test, 0 of 5; the roll made the bot stand still under fire).
-bool g_rollsNeverMoved = false, g_throwsNeverLeft = false;
+bool g_rollsNeverMoved = false;
 const uint32_t kPlayPedAmbientSpeech = 0xB4EB114E, kIsAmbientSpeechPlaying = 0x1972E8AA;
 const uint32_t kGetIsPlayerInBulletTime = 0x8E5084AD, kGetIsPlayerShootDodging = 0x1E8970C1;  // (player)
-const uint32_t kTaskSelectWeaponToHand = 0xEF4D8FD9, kSetCurrentPedWeapon = 0xB8278882;         // (body, weapon, 0), (body, weapon, 1)
-const uint32_t kTaskShootAtCoord = 0x601C22E3;  // (body, x, y, z, ms, firing pattern, 0, 0)
-const uint32_t kSetPedProjectileOverrideParameters = 0x708DE568, kSetPedFlagScriptedProjectileUse = 0x5D1A0A76;
-const uint32_t kThrowFiringPattern = 0x5D60E4E0;
-const int kGrenadeHolster = 5;
+const uint32_t kSetCurrentPedWeapon = 0xB8278882;  // (body, weapon, 1)
 
 
 // ---- Loadout ---------------------------------------------------------------------------------------------------
@@ -715,50 +712,6 @@ uint32_t GrenadeFor(const Member& member) {
     return kind;
 }
 
-// A throw by the bot's own hand: the grenade goes into its holster, then into its hand, and a moment later the
-// game's "shoot at this place" order (the one the story scripts give their throwers) should let it fly. Gives how
-// long until the grenade is on its way, 0 when the bot throws the plugin's way (the grenade made where it lands).
-const unsigned long kTakeInHandMs = 600, kThrowTakesMs = 1500;
-unsigned long ToolkitThrowBegins(void* thread, Member& member, uint32_t handle, const Spot& to, unsigned long now) {
-    Kit& kit = member.tk;
-    if (g.tk.throwOff || g_throwsNeverLeft || LabOption("nothrowanim") || member.special || kit.grenade == kBetty) return 0;
-    Call(thread, kGiveWeaponToPedHolster, handle, kit.grenade, 1, kGrenadeHolster);
-    if (Call(thread, kGetAmmoInPedWeapon, handle, kit.grenade).Int() <= 0) {
-        g.tk.throwOff = true;
-        Log("squad: the game did not give %s a %s grenade to hold; bots throw the plugin's way this match", member.name, GrenadeName(kit.grenade));
-        return 0;
-    }
-    Call(thread, kSetPedProjectileOverrideParameters, handle, 0, kThrowSpeed, -4.0f, 0, 0);
-    Call(thread, kSetPedFlagScriptedProjectileUse, handle, 1);
-    Call(thread, kTaskSelectWeaponToHand, handle, kit.grenade, 0);
-    kit.throwStage = 1;
-    kit.throwAt = now + kTakeInHandMs;
-    kit.throwTo = to;
-    ++g.tk.throwsTried;
-    return kTakeInHandMs + kThrowTakesMs;
-}
-
-// When a throw by hand should have landed: true when the grenade did leave the hand (nothing more to do). Else
-// the bot gets its gun back and the grenade is made where it was aimed, as before.
-bool ToolkitThrown(void* thread, Member& member, uint32_t handle) {
-    Kit& kit = member.tk;
-    if (!kit.throwStage) return false;
-    kit.throwStage = 0;
-    const int left = Call(thread, kGetAmmoInPedWeapon, handle, kit.grenade).Int();
-    Call(thread, kSetPedFlagScriptedProjectileUse, handle, 0);
-    if (left <= 0) {
-        if (++g.tk.throwsNative <= 3) Log("squad: %s threw its %s grenade by its own hand", member.name, GrenadeName(kit.grenade));
-        return true;
-    }
-    Call(thread, kRemoveWeaponFromPed, handle, kit.grenade);
-    Call(thread, kSetCurrentPedWeapon, handle, member.weapon->hash, 1);
-    if (!g.tk.throwOff && !g.tk.throwsNative && g.tk.throwsTried >= 3) {
-        g.tk.throwOff = g_throwsNeverLeft = true;
-        Log("squad: none of %d grenades left a bot's hand; bots throw the plugin's way this match and later ones of this game", g.tk.throwsTried);
-    }
-    return false;
-}
-
 // ---- Rolls, the grab finisher, firing from a crouch ---------------------------------------------------------
 
 // A bot of the third skill up that is hit from some way off sometimes rolls to a side, out of the line of fire.
@@ -775,9 +728,85 @@ void ToolkitStand(void* thread, Member& member, uint32_t handle) {
     if (!member.ducked) Call(thread, kSetPedDucking, handle, 0);
 }
 
+// ---- Rolls, the story's gunmen's way ----
+// The story streams its gunmen's dodge animations with each level (NPC_PSTL_DODGE for a pistol or a small gun,
+// NPC_RIFLE_DODGE for the long ones), among them the evasive roll to either side. Multiplayer never loads them, which
+// is why the game's roll command only made a bot drift. The plugin asks for both once a match and plays the roll
+// itself. A bot faces its opponent first, so "left" is its own left. Tried in the lab (r250): the roll plays once
+// (flag 32), takes about 3 s and carries the bot about 1.6 m, most of it in the first 1.5 s; the dictionaries' other
+// clips (the aimed evade steps, the flinches) barely move a bot, so they are not used.
+const char* const kAnimDicts[kAnimDictCount] = {"NPC_PSTL_DODGE", "NPC_RIFLE_DODGE", "MPED_GRENADE_CORE"};
+const char* const kRollKit[] = {"pstl", "rifle"};  // (in the roll clips' names, for kAnimPistolRoll and kAnimRifleRoll)
+const unsigned long kAnimAskEveryMs = 1000, kAnimRollTakesMs = 2200, kAnimRollLookMs = 2300;
+const int kAnimAsksMost = 30;
+const int kAnimOnce = 32;           // TASK_PLAY_ANIM's flags: once, the whole body, the clip's own movement
+const float kAnimRollMoved = 0.8f;  // (a roll that ends against a wall still counts as one)
+
+// Asks for the dictionaries until the game has them (each look also asks again, as the story does).
+void AnimDicts(void* thread, unsigned long now) {
+    KitMatch& tk = g.tk;
+    if (tk.animAsksOver || now - tk.animAskAt < kAnimAskEveryMs || LabOption("noanims")) return;
+    tk.animAskAt = now;
+    bool all = true;
+    for (int i = 0; i < kAnimDictCount; ++i) {
+        if (tk.animReady[i]) continue;
+        const uint32_t name = ScriptText(kAnimDicts[i]);
+        if (!name) {
+            tk.animAsksOver = true;  // (no texts for the game's commands: nothing can be asked for)
+            return;
+        }
+        Call(thread, kRequestAnimDict, name, 0);
+        tk.animReady[i] = Call(thread, kHasAnimDictLoaded, name, 0).Bool();
+        all = all && tk.animReady[i];
+    }
+    ++tk.animAsks;
+    if (all) {
+        tk.animAsksOver = true;
+        Log("squad: the gunmen's roll and the players' throw animations are loaded (asked %d time(s)); bots roll and throw with them", tk.animAsks);
+    } else if (tk.animAsks >= kAnimAsksMost) {
+        tk.animAsksOver = true;
+        Log("squad: the game did not load every animation (pistol roll %s, rifle roll %s, throw %s); bots do without the missing ones",
+            tk.animReady[kAnimPistolRoll] ? "yes" : "no", tk.animReady[kAnimRifleRoll] ? "yes" : "no", tk.animReady[kAnimThrow] ? "yes" : "no");
+    }
+}
+
+bool PlayAnim(void* thread, uint32_t handle, AnimDict dict, const char* clip) {
+    const uint32_t dictText = ScriptText(kAnimDicts[dict]), clipText = ScriptText(clip);
+    return dictText && clipText && Call(thread, kTaskPlayAnim, handle, dictText, clipText, 8.0f, -8.0f, -1, kAnimOnce).ok;
+}
+
+// A pistol or a small gun: one hand free for the "sidearm" throw, and the gunmen's pistol roll.
+bool Sidearm(const Member& member) {
+    const int kit = KitOf(*member.weapon);
+    return kit == kPistol || kit == kSmg;
+}
+
+// The players' own throw: the multiplayer bodies' grenade animations played on the bot, facing the place, gun still
+// in hand for a pistol or a small gun (the "sidearm" throws). The grenade is made where it lands once the arm has
+// come down and the flight is over. Gives how long until the grenade leaves the hand, 0 when the animation could not
+// play (the bot then throws the plugin's old way). Tried in the lab (r250): the short throw takes about 1.35 s.
+const unsigned long kThrowAnimMs = 1350, kThrowReleaseMs = 650;
+const float kThrowLongFrom = 18.0f;
+unsigned long ToolkitThrowAnim(void* thread, Member& member, uint32_t handle, const Spot& here, const Spot& to, uint32_t targetHandle, unsigned long now) {
+    if (!g.tk.animReady[kAnimThrow] || LabOption("nothrowanim") || member.special || member.tk.grenade == kBetty) return 0;
+    Call(thread, kSetPedHeading, handle, HeadingTo(here, to));
+    char clip[56];
+    snprintf(clip, sizeof clip, "mped_grenade_fwd_throw_%s%s", member.lastDistance >= kThrowLongFrom ? "long" : "short", Sidearm(member) ? "_sidearm" : "");
+    if (!PlayAnim(thread, handle, kAnimThrow, clip)) return 0;
+    member.tk.throwShootAt = now + kThrowAnimMs;
+    member.tk.throwShootWhom = targetHandle;
+    ++g.tk.throwsAnim;
+    return kThrowReleaseMs;
+}
+
 bool ToolkitRoll(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t targetHandle, unsigned long now) {
     Kit& kit = member.tk;
-    if (kit.drop < 5 || g.tk.rollOff || (g_rollsNeverMoved && !LabOption("rolllog")) || LabOption("noroll") || member.special || g.runAndStun) return false;
+    // With the gunmen's animation when the game has it for the bot's gun, else the game's roll command.
+    const AnimDict rollDict = Sidearm(member) ? kAnimPistolRoll : kAnimRifleRoll;
+    const bool byAnim = !g.tk.rollAnimOff && g.tk.animReady[rollDict] && !LabOption("nododgeanim");
+    if (kit.drop < 5 || (!byAnim && (g.tk.rollOff || (g_rollsNeverMoved && !LabOption("rolllog")))) || LabOption("noroll") || member.special || g.runAndStun) {
+        return false;
+    }
     if ((kit.rollAt && now - kit.rollAt < kRollEveryMs) || member.hideUntil || member.coverUntil || member.moveUntil) return false;
     if (member.lastDistance < kRollFrom || member.lastDistance > kRollTo || Dice(100) >= (uint32_t)kRollChance[member.skill - kSkills]) return false;
     const Spot there = Where(thread, targetHandle);
@@ -787,19 +816,33 @@ bool ToolkitRoll(void* thread, Member& member, uint32_t handle, const Spot& here
     towardX /= length, towardY /= length;
     const int first = Dice(2) ? 1 : -1;
     Spot to{};
-    bool found = false;
-    for (int i = 0; i < 2 && !found; ++i) found = MovePlace(thread, handle, here, towardX, towardY, i ? -first : first, 0.0f, kRollStep, &to);
-    if (!found) return false;
-    float heading = std::atan2(-(to.x - here.x), to.y - here.y) * 57.29578f;
-    if (heading < 0) heading += 360.0f;
+    int side = 0;
+    for (const int way : {first, -first}) {
+        if (MovePlace(thread, handle, here, towardX, towardY, way, 0.0f, kRollStep, &to)) {
+            side = way;
+            break;
+        }
+    }
+    if (!side) return false;
     ToolkitStand(thread, member, handle);
-    Call(thread, kSetPedHeading, handle, heading);
-    Call(thread, kTaskCombatRoll, handle, 0);
+    if (byAnim) {
+        // Facing the opponent: the clip moves it to its own left or right (MovePlace's side +1 is the left).
+        Call(thread, kSetPedHeading, handle, HeadingTo(here, there));
+        char clip[48];
+        snprintf(clip, sizeof clip, "plge_%s_roll_evasion_%s", kRollKit[rollDict], side > 0 ? "left" : "right");
+        if (!PlayAnim(thread, handle, rollDict, clip)) return false;
+        ++g.tk.animRolls;
+        if (LabOption("rolllog")) Log("squad: %s rolls (%s), %.0f m from its opponent", member.name, clip, length);
+    } else {
+        Call(thread, kSetPedHeading, handle, HeadingTo(here, to));
+        Call(thread, kTaskCombatRoll, handle, 0);
+    }
     kit.rollAt = now;
-    kit.rollCheckAt = now + kRollLookMs;
+    kit.rollCheckAt = now + (byAnim ? kAnimRollLookMs : kRollLookMs);
     kit.rollFrom = here;
+    kit.rollByAnim = byAnim;
     ++g.tk.rolls;
-    member.holdUntil = now + kRollTakesMs;
+    member.holdUntil = now + (byAnim ? kAnimRollTakesMs : kRollTakesMs);
     member.lastOrder = 0;
     return true;
 }
@@ -958,15 +1001,17 @@ void ToolkitNewBody(void* thread, Member& member, unsigned long now) {
     if (kit.grenade != kGrenade) Call(thread, kRequestWeapon, kit.grenade);
 }
 
-// Each think, before anything else is decided: what is due from the last few (a throw's second half, the looks at
+// Each think, before anything else is decided: what is due from the last few (the gun up after a throw, the looks at
 // whether a roll, a grab, a crouch or a line worked, a duck taunt, the end of others' effects on it).
 void ToolkitEarly(void* thread, Member& member, uint32_t handle, unsigned long now) {
     Kit& kit = member.tk;
     kit.drop = kit.lastHealth > 0 && member.health > 0 ? kit.lastHealth - member.health : 0;
     kit.lastHealth = member.health;
-    if (kit.throwStage == 1 && now >= kit.throwAt) {
-        kit.throwStage = 2;
-        Call(thread, kTaskShootAtCoord, handle, kit.throwTo.x, kit.throwTo.y, kit.throwTo.z, (int)kThrowTakesMs, kThrowFiringPattern, 0, 0);
+    if (kit.throwShootAt && now >= kit.throwShootAt) {
+        kit.throwShootAt = 0;
+        if (now + 200 < member.holdUntil && Living(thread, kit.throwShootWhom)) {
+            Call(thread, kTaskShootAtPed, handle, kit.throwShootWhom, (int)(member.holdUntil - now), kFiringPattern, 1, 0, 0);
+        }
     }
     if (kit.slowRate && now >= kit.slowUntil) {
         kit.slowRate = false;
@@ -979,14 +1024,22 @@ void ToolkitEarly(void* thread, Member& member, uint32_t handle, unsigned long n
     if (kit.rollCheckAt && now >= kit.rollCheckAt) {
         kit.rollCheckAt = 0;
         const float moved = BetweenFlat(Where(thread, handle), kit.rollFrom);
-        ++g.tk.rollsJudged;
-        if (moved >= kRollMoved) ++g.tk.rollsMoved;
-        if (LabOption("rolllog") || g.tk.rollsJudged <= 2) Log("squad: %s rolled %.1f m", member.name, moved);
-        if (!g.tk.rollOff && g.tk.rollsJudged >= kRollsToJudge && g.tk.rollsMoved * 2 < kRollsToJudge) {
-            g.tk.rollOff = true;
-            if (!g.tk.rollsMoved) g_rollsNeverMoved = true;
-            Log("squad: the game's roll moved %d of %d bots; bots do not roll in this match%s", g.tk.rollsMoved, g.tk.rollsJudged,
-                g.tk.rollsMoved ? "" : " or later ones of this game");
+        const int how = kit.rollByAnim ? 1 : 0;
+        ++g.tk.rollsJudged[how];
+        if (moved >= (kit.rollByAnim ? kAnimRollMoved : kRollMoved)) ++g.tk.rollsMoved[how];
+        if (LabOption("rolllog") || g.tk.rollsJudged[0] + g.tk.rollsJudged[1] <= 2) {
+            Log("squad: %s rolled %.1f m%s", member.name, moved, kit.rollByAnim ? " (the gunmen's roll)" : "");
+        }
+        // (A way of rolling that moves fewer than half of the first few bots is given up: the animation for the
+        // match, the game's roll command also for later matches of this game when it never moved anyone.)
+        if (g.tk.rollsJudged[how] >= kRollsToJudge && g.tk.rollsMoved[how] * 2 < kRollsToJudge) {
+            bool& off = kit.rollByAnim ? g.tk.rollAnimOff : g.tk.rollOff;
+            if (!off) {
+                off = true;
+                if (!kit.rollByAnim && !g.tk.rollsMoved[0]) g_rollsNeverMoved = true;
+                Log("squad: the %s moved %d of %d bots; bots do not roll that way in this match%s", kit.rollByAnim ? "gunmen's roll" : "game's roll",
+                    g.tk.rollsMoved[how], g.tk.rollsJudged[how], g_rollsNeverMoved && !kit.rollByAnim ? " or later ones of this game" : "");
+            }
         }
     }
     if (kit.grappleCheckAt && now >= kit.grappleCheckAt) {
@@ -1053,6 +1106,7 @@ const unsigned long kToolkitLookMs = 250, kHumanSlowsMs = 400, kHumanDodgeMs = 6
 void ToolkitMatchTick(void* thread, uint32_t player, unsigned long now) {
     if (now - g.tk.lastLook < kToolkitLookMs) return;
     g.tk.lastLook = now;
+    AnimDicts(thread, now);
     if (player && Living(thread, player)) {
         const int id = Call(thread, kGetPlayerId).Int();
         const bool slow = Call(thread, kGetIsPlayerInBulletTime, id).Bool();
@@ -1091,12 +1145,16 @@ void ToolkitSummary() {
     for (int i = 0; i < kBurstKinds; ++i) {
         if (tk.bursts[i]) used += (size_t)snprintf(bursts + used, sizeof bursts - used, "%s%s %d", used ? ", " : "", kBursts[i].name, tk.bursts[i]);
     }
-    Log("squad: toolkit in that match (aiming option %d): attachments %d asked, %d shown by the game; Bursts used: %s; rolls %d (%d of %d looked at moved the bot)%s; "
-        "grabs %d (%d hurt, %d did nothing)%s; crouched to fire %d time(s) (%d seen)%s; throws by hand %d (%d left the hand)%s; lines %d (%d heard playing)%s; "
-        "smoke %d, duck taunts %d",
-        tk.aim, tk.attachAsked, tk.attachTaken, bursts, tk.rolls, tk.rollsMoved, tk.rollsJudged, tk.rollOff ? ", given up" : "", tk.grapples, tk.grapplesHurt,
-        tk.grapplesMissed, tk.grappleOff ? ", given up" : "", tk.crouches, tk.crouchesSeen, tk.crouchOff ? ", given up" : "", tk.throwsTried, tk.throwsNative,
-        tk.throwOff ? ", given up" : "", tk.voices, tk.voicesPlayed, tk.speechOff ? ", given up" : "", tk.smokes, tk.duckTaunts);
+    Log("squad: toolkit in that match (aiming option %d): attachments %d asked, %d shown by the game; Bursts used: %s; rolls by the game's command %d (%d of %d looked at moved the bot)%s; "
+        "grabs %d (%d hurt, %d did nothing)%s; crouched to fire %d time(s) (%d seen)%s; lines %d (%d heard playing)%s; smoke %d, duck taunts %d",
+        tk.aim, tk.attachAsked, tk.attachTaken, bursts, tk.rolls - tk.animRolls, tk.rollsMoved[0], tk.rollsJudged[0], tk.rollOff ? ", given up" : "", tk.grapples,
+        tk.grapplesHurt, tk.grapplesMissed, tk.grappleOff ? ", given up" : "", tk.crouches, tk.crouchesSeen, tk.crouchOff ? ", given up" : "", tk.voices,
+        tk.voicesPlayed, tk.speechOff ? ", given up" : "", tk.smokes, tk.duckTaunts);
+    int ready = 0;
+    for (const bool there : tk.animReady) ready += there ? 1 : 0;
+    Log("squad: ... animations (gunmen's roll, players' throw) %s: rolls by them %d (%d of %d looked at moved the bot)%s; throws with them %d",
+        ready == kAnimDictCount ? "loaded" : ready ? "partly loaded" : "not loaded", tk.animRolls, tk.rollsMoved[1], tk.rollsJudged[1],
+        tk.rollAnimOff ? ", given up" : "", tk.throwsAnim);
     for (int i = 0; i < kWeaponCount; ++i) {
         if (tk.notLoaded[i]) Log("squad: ... the game had not loaded %s %d time(s) when a bot was armed", kWeapons[i].name, tk.notLoaded[i]);
     }

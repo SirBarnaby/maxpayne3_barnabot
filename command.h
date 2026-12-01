@@ -35,6 +35,17 @@ inline uint32_t CommandSlot(int v) { return (uint32_t)v; }
 inline uint32_t CommandSlot(uint32_t v) { return v; }
 inline uint32_t CommandSlot(bool v) { return v ? 1u : 0u; }
 
+// A text for a command that takes one (a name of an animation, for example). The game's commands read a text
+// argument as a script address: a kind in the top three bits and a place below. Kind 0 counts from a fixed place in
+// the game's data, so a copy of the text kept within reach of that place can be handed over. 0 when that is not
+// possible (unknown game code, no free memory within reach); the command must then not be called. The copy lives
+// until 64 more texts have been made.
+uint32_t ScriptText(const char* text);
+
+// TASK_PLAY_ANIM (body, dictionary, animation, blend in, blend out, ms or -1, flags): ScriptText finds its texts' base
+// through this command's handler.
+const uint32_t kTaskPlayAnim = 0x5AB552C6;
+
 template <typename... Args>
 CommandResult Call(void* thread, uint32_t hash, Args... args) {
     const uint32_t slots[] = {CommandSlot(args)..., 0u};

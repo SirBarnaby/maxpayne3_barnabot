@@ -49,8 +49,10 @@ unsigned LobbyVisits();
 bool MatchIsPayneKiller();
 // ... of the variant Run and Stun.
 bool MatchIsRunAndStun();
-// The current match is a Deathmatch of any variant (Payne Killer too): no teams chosen by gang.
+// The current match is a Deathmatch of any variant (Payne Killer too), not Team Deathmatch: every fighter for itself.
 bool MatchIsDeathmatch();
+// The current match's mode has teams (Team Deathmatch, Gang Wars).
+bool MatchHasTeams(int mode);
 // The game mode of the match the lobby's list plays now (its place in the manager's list of modes), or -1.
 const int kGameModeDeathmatch = 0, kGameModeTeams = 1, kGameModeGangWars = 2, kGameModeCoop = 3;  // (COOP: Dead Men Walking)
 int MatchGameMode();

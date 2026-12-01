@@ -170,8 +170,8 @@ void LobbySeen() {
 unsigned LobbyVisits() { return g_lobbyVisits; }
 
 namespace {
-// The Deathmatch option "variant" (number 32) of the current match: its choice, or -1 when the match's mode has no
-// such option (only Deathmatch has it; its modes are every fighter for itself).
+// The option "variant" (number 32) of the current match: its choice, or -1 when the match's mode has no such option
+// (Deathmatch and Team Deathmatch have it).
 int MatchVariant() {
     const int kVariant = 32;
     const uint32_t manager = GameModeManager(), lobby = GameLobby();
@@ -197,7 +197,11 @@ bool MatchIsRunAndStun() {
 }
 
 bool MatchIsDeathmatch() {
-    return MatchVariant() >= 0;
+    return MatchGameMode() == kGameModeDeathmatch;  // (Team Deathmatch has the variant option too, so that is no test)
+}
+
+bool MatchHasTeams(int mode) {
+    return mode == kGameModeTeams || mode == kGameModeGangWars;
 }
 
 int MatchGameMode() {

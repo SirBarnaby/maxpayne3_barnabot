@@ -2,6 +2,7 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
 #include <cstdlib>
@@ -785,16 +786,21 @@ void KEX_NATIVE_CALL ToTitleHandler(NativeCall* call) {
     NativeFn game = g_gameToTitle.load();
     if (game) game(call);
 }
-// The way back to the lobby at a match's natural end. Seen once in 21 natural ends with 15 bots (2026-11-29): the
-// game faulted 0.4 s after the bots' bodies were taken out, running a list entry whose object was already gone,
-// while it cleared the match. So at a natural end with bots the bodies are taken out first and the game's own step
-// back to the lobby comes a moment later (kLobbyLaterMs, from the next script work), when the game has had frames
-// to finish removing them. The script's own reason (a sending out, not a natural end) and lab "nodefer" go at once.
-const unsigned long kLobbyLaterMs = 250, kLobbyLatestMs = 2000;
+// The way back to the lobby at a match's natural end. Twice in about 28 natural ends (2026-11-29 with 15 bots,
+// 2026-12-01 with 7) the game faulted 0.4 s after the bots' bodies were taken out, running a list entry whose object
+// was already gone, while it cleared the match; both times the step followed the bodies by a fixed 0 or 250 ms. So
+// at a natural end with bots the bodies are taken out first, and the game's own step back to the lobby waits (from
+// the script work, BridgeLobbyStep) until the game has really removed every body it was handed: its "delete corpse"
+// only queues the removal, and a hidden game draws few frames a second. Bodies still there after kLobbyAgainMs are
+// handed over once more; the step comes kLobbyAfterGoneMs after the last one is gone, at least kLobbyLaterMs and at
+// most kLobbyLatestMs after the script asked. The script's own reason (a sending out, not a natural end) and lab
+// "nodefer" go at once.
+const unsigned long kLobbyLaterMs = 250, kLobbyAgainMs = 1000, kLobbyAfterGoneMs = 150, kLobbyLatestMs = 3000;
 struct LaterLobby {
-    bool owed = false;
+    bool owed = false, againDone = false;
     uint32_t arg = 0;
-    unsigned long since = 0;
+    unsigned long since = 0, goneAt = 0;  // (goneAt: 0 while a body is still there)
+    int mostLeft = 0;
 } g_laterLobby;
 bool g_lobbyNow = false;  // (our own call of the command passes straight through)
 
@@ -809,10 +815,12 @@ void KEX_NATIVE_CALL ToLobbyHandler(NativeCall* call) {
     for (uint32_t slot = 1; slot < kSlots; ++slot) bots += g_bots[slot].in ? 1 : 0;
     const bool natural = call->argCount >= 1 && call->args[0] == 0;
     if (natural && bots >= 2 && !g_laterLobby.owed && !LabOption("nodefer") && !LabFile(L"MP3Kex.nodefer")) {
+        g_laterLobby = LaterLobby{};
         g_laterLobby.owed = true;
         g_laterLobby.arg = call->args[0];
         g_laterLobby.since = GetTickCount();
-        Log("bridge: the step back to the lobby comes %lu ms later, after the %d bots' bodies are gone", kLobbyLaterMs, bots);
+        Log("bridge: the step back to the lobby waits until the %d bots' bodies are gone (at least %lu ms, at most %lu ms)", bots, kLobbyLaterMs,
+            kLobbyLatestMs);
         return;
     }
     if (game) game(call);
@@ -1042,12 +1050,45 @@ void BridgeSwapStep(void* thread, uint32_t slot) {
     if (BridgeSwapping(slot) && g_bots[slot].bodyOwed) MakeOwedBody(thread, slot);
 }
 
+// How many of the bots' bodies the game still holds (by the bots' event ids).
+int BodiesLeft(void* thread, bool takeOutAgain) {
+    int left = 0;
+    for (uint32_t slot = 1; slot < kSlots; ++slot) {
+        if (!g_bots[slot].in) continue;
+        const uint32_t handle = SlotHandle(slot);
+        if (!PedOfHandle(handle) && !Call(thread, kDoesPedExist, handle).Bool()) continue;
+        ++left;
+        if (takeOutAgain) TakeOut(thread, handle);
+    }
+    return left;
+}
+
 void BridgeLobbyStep(void* thread) {
     if (!g_laterLobby.owed) return;
-    const unsigned long waited = GetTickCount() - g_laterLobby.since;
+    const unsigned long now = GetTickCount(), waited = now - g_laterLobby.since;
     if (waited < kLobbyLaterMs) return;
+    const bool late = waited >= kLobbyLatestMs;
+    if (!late) {
+        // (Bodies still there after a second are handed over once more.)
+        const bool again = !g_laterLobby.againDone && waited >= kLobbyAgainMs;
+        g_laterLobby.againDone = g_laterLobby.againDone || again;
+        const int left = BodiesLeft(thread, again);
+        g_laterLobby.mostLeft = std::max(g_laterLobby.mostLeft, left);
+        if (left) {
+            g_laterLobby.goneAt = 0;
+            return;
+        }
+        if (!g_laterLobby.goneAt) g_laterLobby.goneAt = now;
+        if (now - g_laterLobby.goneAt < kLobbyAfterGoneMs) return;
+    }
     g_laterLobby.owed = false;
-    Log("bridge: now the step back to the lobby (%lu ms after the mode script asked)%s", waited, waited > kLobbyLatestMs ? ", later than meant" : "");
+    if (late) {
+        Log("bridge: now the step back to the lobby (%lu ms after the mode script asked): %d bot body(ies) still held by the game, waited no longer", waited,
+            BodiesLeft(thread, false));
+    } else {
+        Log("bridge: now the step back to the lobby (%lu ms after the mode script asked): every bot's body gone %lu ms before (at most %d still there while it waited)",
+            waited, now - g_laterLobby.goneAt, g_laterLobby.mostLeft);
+    }
     g_lobbyNow = true;
     Call(thread, kReturnToMpLobby, g_laterLobby.arg);
     g_lobbyNow = false;

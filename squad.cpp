@@ -2,6 +2,7 @@
 #include "settings.h"
 
 #include <algorithm>
+#include <chrono>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -641,6 +642,7 @@ struct Member {
     bool hideStraight = false;        // ... and whether the way between the two is a straight one
     bool ducked = false;              // ... it has been told to duck
     unsigned long duckAskAt = 0;      // ... and the game is asked then whether it did (0: not asked)
+    unsigned long duckedAt = 0;       // ... when it was told to duck (whether it is seen is judged once it is down)
     unsigned long hideNotBefore = 0;  // ... a place is not looked for again before then
     Spot hidPlace;                    // ... the place it hid in last, good until the opponent finds it there
     unsigned long hidAt = 0;          // ... and when (0: none)
@@ -793,6 +795,7 @@ struct Squad {
     int nowhere = 0, hides = 0;  // bots started again somewhere else (GoesNowhere); times a bot waited out of sight (Hides)
     int hidesAside = 0, hidesByWay = 0, hidesBack = 0, hidesNone = 0;  // where hurt bots found their place out of sight (GoesToHide)
     int ducksSeen = 0;           // ... and how many of those waiting the game said had ducked
+    int hideWhy[5] = {};  // why bots left a place out of sight (HideWhy)
     bool summed = false;         // the log has this match's summary (Summary)
     int routeOrders = 0, routeMoved = 0, routeStood = 0;  // point route orders in this match; those looked at again that moved the bot, or left it standing
     bool routeTaskOff = false;                            // ... the game's point route does not move bodies here: straight orders
@@ -849,9 +852,11 @@ bool ToolkitSmokeBetween(const Spot& a, const Spot& b, unsigned long now);
 void ToolkitSmoke(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now);
 void ToolkitAdrenaline(Member& member, float amount);
 bool ToolkitCamper(uint32_t slot, unsigned long now);
-unsigned long ToolkitThrowBegins(void* thread, Member& member, uint32_t handle, const Spot& to, unsigned long now);
+unsigned long ToolkitThrowAnim(void* thread, Member& member, uint32_t handle, const Spot& here, const Spot& to, uint32_t targetHandle, unsigned long now);
+const char* GrenadeName(uint32_t hash);
 const float kAdrenalineLoot = 0.4f;  // adrenaline for a painkiller from a fallen fighter (Loot)
 // The team brain (brain.inc), used before it comes in the file.
+float HeadingTo(const Spot& from, const Spot& to);
 uint32_t BrainCalled(const Member& member, int team);
 bool BrainFlanks(const Member& member, uint32_t target);
 int BrainFlankSide(const Member& member);
@@ -981,8 +986,9 @@ const Fire kFire[] = {
 };
 static_assert(sizeof kFire / sizeof kFire[0] == kSkillCount, "one way of firing per skill");
 
-// Cover by own judgement (Hides): how long a hurt bot of each skill waits out of its opponent's sight; 0 = it does not hide.
-const unsigned long kHideMs[] = {0, 0, 0, 2000, 3000, 4000};  // per skill: how long it waits out of sight
+// Cover by own judgement (Hides): how long a hurt bot of each skill waits out of its opponent's sight at most; 0 = it
+// does not hide. Within that it waits for its health to come back (a player's starts after 4.5 to 9 s, toolkit.inc).
+const unsigned long kHideMs[] = {0, 0, 3000, 7000, 9000, 11000};  // per skill: how long it waits out of sight at most
 static_assert(sizeof kHideMs / sizeof kHideMs[0] == kSkillCount, "one waiting time per skill");
 
 // Lab word "firetrial": the match goes through three ways of firing, a minute each, to measure them against each
@@ -1469,28 +1475,22 @@ bool ThrowGrenade(void* thread, Member& member, uint32_t handle, const Spot& her
     // The game's command makes the grenade where it lands, so it is made when the flight would be over: the
     // opponent has moved on by then, as with a real throw.
     const float flight = member.lastDistance / kThrowSpeed;
-    // (A throw by its own hand first takes the grenade in hand: toolkit.inc.)
-    const unsigned long byHand = ToolkitThrowBegins(thread, member, handle, place, now);
-    member.grenadeLandsAt = now + byHand + (unsigned long)(flight * 1000.0f);
+    // (The players' throw animation first, the grenade made where it lands as the arm comes down: toolkit.inc.)
+    const float fuse = std::max(kThrowFuse - flight, kThrowFuseLeast);
+    // (Until it has gone off the bot stays where it is and keeps the opponent's head down: walking on would take it into its own blast.)
+    const unsigned long stays = (unsigned long)((flight + fuse) * 1000.0f) + kThrowStaysMs;
+    const unsigned long byAnim = ToolkitThrowAnim(thread, member, handle, here, place, targetHandle, now);
+    member.grenadeLandsAt = now + byAnim + (unsigned long)(flight * 1000.0f);
     member.grenadePlace = place;
-    member.grenadeFuse = std::max(kThrowFuse - flight, kThrowFuseLeast);
-    Log("squad: %s throws its %s grenade at the player in slot %u (%.0f m away, %s; it lands %.1f m beside them)%s", member.name,
-        member.tk.grenade == kGrenade ? "frag" : member.tk.grenade == kFlashGrenade ? "flash" : member.tk.grenade == kFireGrenade ? "incendiary"
-        : member.tk.grenade == kGasGrenade ? "tear gas" : "other",
+    member.grenadeFuse = fuse;
+    Log("squad: %s throws its %s at the player in slot %u (%.0f m away, %s; it lands %.1f m beside them)%s", member.name, GrenadeName(member.tk.grenade),
         (unsigned)target, member.lastDistance, camper && !hidden && !group ? "camping" : hidden ? (group ? "out of sight, in a group" : "out of sight") : "in a group",
-        miss, byHand ? "; by its own hand" : "");
+        miss, byAnim ? "; with the players' throw" : "");
     --member.grenades;
     threwAt = now;
-    if (byHand) {
-        member.lastOrder = now;
-        member.holdUntil = member.grenadeLandsAt + kThrowStaysMs;
-        return true;
-    }
-    // Until it has gone off the bot stays where it is and keeps the opponent's head down (walking on would take it into its own blast).
-    const int stays = (int)((flight + member.grenadeFuse) * 1000.0f) + (int)kThrowStaysMs;
-    Call(thread, kTaskShootAtPed, handle, targetHandle, stays, kFiringPattern, 1, 0, 0);
     member.lastOrder = now;
-    member.holdUntil = now + stays;
+    member.holdUntil = now + byAnim + stays;
+    if (!byAnim) Call(thread, kTaskShootAtPed, handle, targetHandle, (int)stays, kFiringPattern, 1, 0, 0);
     return true;
 }
 
@@ -3258,17 +3258,29 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
     return true;
 }
 
+// Why a bot leaves its place out of sight (in this order when more than one is true).
+enum class HideWhy { Healed, Seen, Near, Other, TimeUp };
+const char* const kHideWhyText[] = {"its health is back", "it is seen there", "the opponent is near", "another opponent sees it", "time is up"};
+
 // True while the bot is on its way out of sight or waits there.
 bool Hides(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t target, uint32_t targetHandle, unsigned long now) {
     if (!member.hideUntil) return false;
     const bool arrived = !member.moveUntil || now >= member.moveUntil || BetweenFlat(here, member.moveTo) <= kMoveThere;
-    const bool found = arrived && member.lastClear;
-    if (target != member.hideTarget || now >= member.hideUntil || Well(member.health) >= kHideWell || member.lastDistance < kHideBreak || found) {
+    // Whether it is seen there is judged once its body is down: low cover hides a crouching body, not a standing one.
+    const bool settled = member.ducked && now - member.duckedAt >= kDuckTakesMs;
+    const bool found = settled && member.lastClear;
+    // (Another opponent is no reason to come out while that one cannot see it either.)
+    const bool other = target != member.hideTarget && member.lastClear;
+    const bool healed = Well(member.health) >= kHideWell, near = member.lastDistance < kHideBreak && target == member.hideTarget;
+    if (other || now >= member.hideUntil || healed || near || found) {
+        const HideWhy why = healed ? HideWhy::Healed : found ? HideWhy::Seen : near ? HideWhy::Near : other ? HideWhy::Other : HideWhy::TimeUp;
+        ++g.hideWhy[(int)why];
         // Out again to fire, the way it came, when the opponent is still where they were; else it fights from here.
         const bool out = target == member.hideTarget && !member.lastClear && member.lastDistance >= kHideBreak && member.hideStraight &&
                          BetweenFlat(here, member.moveTo) <= kMoveThere;
         if (LabOption("movelog")) {
-            Log("squad: %s (health %d) %s", member.name, member.health, out ? "steps out again to fire" : "gives its place out of sight up");
+            Log("squad: %s (health %d) %s (%s)", member.name, member.health, out ? "steps out again to fire" : "gives its place out of sight up",
+                kHideWhyText[(int)why]);
         }
         // (A place the opponent has found, or that it never got to, is no place to come back to.)
         if (found || BetweenFlat(here, member.moveTo) > kMoveThere) member.hidAt = 0;
@@ -3295,12 +3307,16 @@ bool Hides(void* thread, Member& member, uint32_t handle, const Spot& here, uint
     if (arrived && !member.ducked) {
         member.moveUntil = 0;
         member.ducked = true;
+        member.duckedAt = now;
         ++g.hides;
         Call(thread, kSetPedDucking, handle, 1);
         Call(thread, kTaskAimGunAtPed, handle, targetHandle, (int)(member.hideUntil - now), 0);
         Call(thread, kReloadPedWeapons, handle);
         member.duckAskAt = now + kDuckTakesMs;
-        if (LabOption("movelog")) Log("squad: %s (health %d) waits out of the sight of the player in slot %u", member.name, member.health, (unsigned)target);
+        if (LabOption("movelog")) {
+            Log("squad: %s (health %d) waits out of the sight of the player in slot %u (at most %lu s)", member.name, member.health, (unsigned)target,
+                (member.hideUntil - now) / 1000);
+        }
     } else if (member.ducked && member.duckAskAt && now >= member.duckAskAt) {
         member.duckAskAt = 0;
         if (Call(thread, kIsPedDucking, handle).Bool()) ++g.ducksSeen;
@@ -3321,11 +3337,8 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     }
     if (member.grenadeLandsAt && now >= member.grenadeLandsAt) {
         member.grenadeLandsAt = 0;
-        // (A grenade that left the bot's own hand is in the world already: toolkit.inc.)
         const uint32_t kind = member.tk.grenade ? member.tk.grenade : kGrenade;
-        if (!ToolkitThrown(thread, member, handle)) {
-            Call(thread, kSpawnGrenade, handle, kind, member.grenadePlace.x, member.grenadePlace.y, member.grenadePlace.z, member.grenadeFuse);
-        }
+        Call(thread, kSpawnGrenade, handle, kind, member.grenadePlace.x, member.grenadePlace.y, member.grenadePlace.z, member.grenadeFuse);
         // A strong bot goes in after its grenade; anybody after a flash grenade, while the opponent cannot see.
         if (kind == kFlashGrenade) member.pushAfter = now + 300;
         else if (Tricks(member)) member.pushAfter = now + (unsigned long)(member.grenadeFuse * 1000.0f);
@@ -4190,9 +4203,24 @@ int SquadBotLevel(uint32_t slot) {
     return 0;
 }
 
+// Even teams: in a team mode one bot more (or one less at the most bots), so that with the human both teams have
+// as many players. The lobby's count and the match use the same rule.
+int EvenTeams(int wanted, int mode) {
+    if (wanted <= 0 || !MatchHasTeams(mode) || !SettingsNow().even || LabOption("noeven") || (wanted + 1) % 2 == 0) return wanted;
+    return wanted < kMaxBots ? wanted + 1 : wanted - 1;
+}
+
+// (The lobby asks many times a second, once for each row and line: worked out again at most every 250 ms.)
 int SquadLobbyBots() {
-    const int wanted = SquadWanted();
-    return MatchGameMode() == kGameModeCoop && !LabOption("nocoop") ? std::min(wanted, kCoopPartners) : wanted;
+    const auto kLobbyBotsFor = std::chrono::milliseconds(250);
+    static std::chrono::steady_clock::time_point at{};
+    static int bots = 0;
+    const auto now = std::chrono::steady_clock::now();
+    if (at != std::chrono::steady_clock::time_point{} && now - at < kLobbyBotsFor) return bots;
+    at = now;
+    const int wanted = SquadWanted(), mode = MatchGameMode();
+    bots = mode == kGameModeCoop && !LabOption("nocoop") ? std::min(wanted, kCoopPartners) : EvenTeams(wanted, mode);
+    return bots;
 }
 
 int SquadWanted() {
@@ -4277,8 +4305,10 @@ void Summary() {
     if (g.hides || g.nowhere || g.hidesNone) {
         Log("squad: in that match hurt bots went for a place out of sight %d time(s) (%d a step or two aside, %d along a walked way, %d back "
             "where they hid before) and waited there %d time(s), ducked %d time(s) by the game's word; %d time(s) they found no such place; "
-            "%d time(s) a bot that got nowhere started again elsewhere",
-            g.hidesAside + g.hidesByWay + g.hidesBack, g.hidesAside, g.hidesByWay, g.hidesBack, g.hides, g.ducksSeen, g.hidesNone, g.nowhere);
+            "%d time(s) a bot that got nowhere started again elsewhere; they came out with their health back %d time(s), seen there %d, "
+            "opponent near %d, another opponent seeing them %d, time up %d",
+            g.hidesAside + g.hidesByWay + g.hidesBack, g.hidesAside, g.hidesByWay, g.hidesBack, g.hides, g.ducksSeen, g.hidesNone, g.nowhere,
+            g.hideWhy[0], g.hideWhy[1], g.hideWhy[2], g.hideWhy[3], g.hideWhy[4]);
     }
 }
 
@@ -4325,11 +4355,8 @@ void SquadWork(void* thread, unsigned long now) {
         g.gameMode = MatchGameMode();
         g.runAndStun = MatchIsRunAndStun();
         if (g.runAndStun) Log("squad: this match is a Run and Stun");
-        g.deathmatch = MatchIsDeathmatch();
-        // Even teams: in a team mode one bot more, so that with the human both teams have as many players.
-        if (g.wanted > 0 && !g.deathmatch && SettingsNow().even && !LabOption("noeven") && (g.wanted + 1) % 2 != 0) {
-            const int was = g.wanted;
-            g.wanted = g.wanted < kMaxBots ? g.wanted + 1 : g.wanted - 1;
+        g.deathmatch = g.gameMode == kGameModeDeathmatch;
+        if (const int was = g.wanted; (g.wanted = EvenTeams(was, g.gameMode)) != was) {
             Log("squad: even teams: %d bot(s) instead of %d, %d players a team", g.wanted, was, (g.wanted + 1) / 2);
         }
         ModesCoopCheck(now);  // (Dead Men Walking by its game mode: one partner, and no Gang Wars reading of its globals)

@@ -625,9 +625,8 @@ void BotsLine(void* thread, bool hostLobby) {
 // name as a text piece to the right of the badge ("MP_PList.FriendName.N"), the crew tag "MP_PList.ClanTag.N", and
 // marks for the host, the party leader and a microphone. Here the rows after the human's are filled in with the
 // bots that will play (name, level in the badge, crew tag) and shown with the game's own UI_SET at every look.
-// (Lab only for now, option "lobbyrows": whether the list leaves such a row on the screen is not known yet; the log
-// says how often the game had hidden a row again. With "rowtitle" the name is also written as the item's own
-// text.)
+// (On with the setting "lobby"; lab option "nolobbyrows" leaves the list as the game has it. The log says how often
+// the game had hidden a row again. With "rowtitle" the name is also written as the item's own text.)
 int g_listRows = 0, g_rowLooks = 0, g_rowsHiddenAgain = 0;
 
 uint32_t RowPiece(const char* part, int row) {
@@ -778,7 +777,7 @@ void ReleaseRows() {
 }
 
 void LobbyRows(void* thread, bool hostLobby) {
-    const bool on = thread && hostLobby && LabOption("lobbyrows");
+    const bool on = thread && hostLobby && SettingsNow().lobby && !LabOption("nolobbyrows");
     if (!on && !g_listRows) return;
     // The rank badge keeps its number in a text piece of its own and remembers the rank it last showed (board.cpp).
     const int kRankNumber = 0xDC, kRankShown = 0xE4;

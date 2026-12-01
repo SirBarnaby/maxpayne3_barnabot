@@ -48,6 +48,7 @@ struct Kit {
     // A roll out of the line of fire (ToolkitRoll), and the look at how far it got.
     unsigned long rollAt = 0, rollCheckAt = 0;
     Spot rollFrom;
+    bool rollByAnim = false;
     int lastHealth = 0, drop = 0;  // its health at the last think, and how much it lost since the one before
     // A grab finisher (ToolkitGrapple).
     unsigned long grappleAt = 0, grappleCheckAt = 0;
@@ -56,11 +57,11 @@ struct Kit {
     // Firing from a crouch (ToolkitCrouch).
     bool crouched = false;
     unsigned long crouchAskAt = 0;
-    // Grenades: the kind it has this life, and a throw by its own hand (ToolkitThrowBegins).
+    // Grenades: the kind it has this life; after the players' throw animation (ToolkitThrowAnim), when the bot takes
+    // up its gun again to keep the opponent's head down from where it stands (until its hold ends), and whom at.
     uint32_t grenade = 0;
-    int throwStage = 0;            // 1 the grenade is being taken in hand, 2 the throw is ordered
-    unsigned long throwAt = 0;
-    Spot throwTo;
+    unsigned long throwShootAt = 0;
+    uint32_t throwShootWhom = 0;
     // Its voice (ToolkitSpeak) and a crouch taunt over a fallen opponent.
     const char* voice = nullptr;
     unsigned long voiceAt = 0, voiceCheckAt = 0, swearAt = 0;
@@ -68,14 +69,25 @@ struct Kit {
     unsigned long duckTauntAt = 0;
 };
 
+// The animation dictionaries the plugin streams itself (toolkit.inc kAnimDicts): the story gunmen's dodges with a
+// pistol or small gun and with a long gun (their rolls), and the multiplayer bodies' grenade throws.
+enum AnimDict { kAnimPistolRoll, kAnimRifleRoll, kAnimThrow, kAnimDictCount };
+
 // The toolkit's side of a match.
 struct KitMatch {
     int aim = -1;                  // the match's aiming option: 0 soft lock, 1 free aim, 2 hardcore (-1 not read)
-    bool rollOff = false, grappleOff = false, crouchOff = false, throwOff = false, speechOff = false;
-    int rolls = 0, rollsMoved = 0, rollsJudged = 0;
+    bool rollOff = false, grappleOff = false, crouchOff = false, speechOff = false;
+    // Rolls, and of those looked at how many moved the bot: [0] by the game's roll command, [1] by the gunmen's roll.
+    int rolls = 0, rollsJudged[2] = {}, rollsMoved[2] = {};
+    // The animation dictionaries (AnimDict): asked for until there or until the asks are over; the gunmen's roll is
+    // given up for the match when it moves nobody (rollAnimOff).
+    bool animReady[kAnimDictCount] = {};
+    unsigned long animAskAt = 0;
+    int animAsks = 0;
+    bool animAsksOver = false, rollAnimOff = false;
+    int animRolls = 0, throwsAnim = 0;
     int grapples = 0, grapplesHurt = 0, grapplesMissed = 0;
     int crouches = 0, crouchesSeen = 0;
-    int throwsTried = 0, throwsNative = 0;
     int voices = 0, voicesPlayed = 0, voiceVariant = 0, voiceTries = 0;
     bool voiceKnown = false;
     int bursts[kBurstKinds] = {};
