@@ -3,6 +3,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cstdarg>
 #include <cmath>
 #include <cstdint>
 #include <cstdio>
@@ -23,6 +24,7 @@
 #include "natives.h"
 #include "paths.h"
 #include "pattern.h"
+#include "tracefile.h"
 #include "walkmap.h"
 
 namespace kex {
@@ -98,6 +100,8 @@ const char* OrderName(uint32_t hash) {
     }
 }
 
+void TraceOrder(uint32_t slot, uint32_t hash, float x, float y, float z);  // (trace.inc)
+
 void NoteOrder(uint32_t hash, const uint32_t* slots, int count) {
     if (!OrderName(hash) || count < 1 || !(slots[0] & 0x80000000u)) return;
     const uint32_t slot = (slots[0] & 0xFFu) - 1;
@@ -109,6 +113,7 @@ void NoteOrder(uint32_t hash, const uint32_t* slots, int count) {
     note.x = place ? CommandResult{true, {slots[1]}}.Float() : 0;
     note.y = place ? CommandResult{true, {slots[2]}}.Float() : 0;
     note.z = place ? CommandResult{true, {slots[3]}}.Float() : 0;
+    TraceOrder(slot, hash, note.x, note.y, note.z);
 }
 
 void LogOrders(uint32_t slot, unsigned long now) {
@@ -863,6 +868,8 @@ struct Squad {
 
 Squad g;
 
+// The match trace (trace.inc), used before it comes in the file.
+void TraceShot(uint32_t slot);
 // The toolkit (toolkit.inc), used before it comes in the file.
 Member* MemberIn(uint32_t slot);
 void ToolkitNewBody(void* thread, Member& member, unsigned long now);
@@ -1563,22 +1570,22 @@ void GrenadeLands(void* thread, Member& member, uint32_t handle, uint32_t kind, 
 // kBlockedSightMs: the game's sight test is the costliest command the bots use, and most pairs are blocked; a body
 // that steps into view is noticed that much later at most, well inside every bot's reaction time.
 const unsigned long kBlockedSightMs = 400;
+struct KnownSight {
+    unsigned long at;
+    uint32_t a, b;  // the bodies of the lower and the higher slot
+    bool clear;
+};
+KnownSight g_knownSight[kSlots][kSlots];  // [lower slot][higher slot]
 bool ClearSight(void* thread, uint32_t slotA, uint32_t handleA, uint32_t slotB, uint32_t handleB) {
-    struct Known {
-        unsigned long at;
-        uint32_t a, b;
-        bool clear;
-    };
-    static Known known[kSlots][kSlots];
     ++g.mi.losAsked;
     const bool low = slotA < slotB;
-    Known& k = known[low ? slotA : slotB][low ? slotB : slotA];
+    KnownSight& k = g_knownSight[low ? slotA : slotB][low ? slotB : slotA];
     const uint32_t a = low ? handleA : handleB, b = low ? handleB : handleA;
     if (g_orderNow && k.a == a && k.b == b && (k.at == g_orderNow || (!k.clear && g_orderNow - k.at <= kBlockedSightMs))) {
         ++g.mi.losCached;
         return k.clear;
     }
-    k = Known{g_orderNow, a, b, Call(thread, kHasPedClearLosToPed, handleA, handleB).Bool()};
+    k = KnownSight{g_orderNow, a, b, Call(thread, kHasPedClearLosToPed, handleA, handleB).Bool()};
     return k.clear;
 }
 
@@ -3474,6 +3481,7 @@ bool Hides(void* thread, Member& member, uint32_t handle, const Spot& here, uint
 #include "brain.inc"
 #include "modes.inc"
 #include "mind.inc"
+#include "trace.inc"
 
 void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     PerfScope perfScope(PerfPart::Think);
@@ -4271,6 +4279,7 @@ void Tally(void* thread, unsigned long now) {
         VendettaKill(killer, victims[i], now);
         BanterKill(killer, BridgeBotName(killer), victims[i], BridgeBotName(victims[i]), now);
         BrainKill(killer, victims[i], fellKnown[i] ? &fell[i] : nullptr, killerThere ? &killerAt : nullptr);
+        TraceKill(killer, victims[i], now);
         if (winner) ToolkitKill(thread, *winner, fellKnown[i] ? &fell[i] : nullptr, now);
         // (The human has the first player slot.)
         if (winner && victims[i] == 0) ++g_records[winner->who - kCharacters].won, g_recordsChanged = true;
@@ -4440,6 +4449,7 @@ void SquadLabDodge(void* thread, uint32_t slot, bool flag, float a, float b, boo
 void Summary() {
     if (g.summed) return;
     g.summed = true;
+    TraceClose("the match was summed up", g.lastWork);
     CareerMatchEnd();
     if (g.moves) {
         Log("squad: shoot-outs of that match: %d move(s) between bursts, %.0f m in all; %d got the bot nowhere, during %d the opponent lost health, in %d the bot was seen firing, %d time(s) there was no room to move%s",
@@ -4474,8 +4484,11 @@ void SquadSummary() {
     if (g.match) Summary();
 }
 
+bool SquadMatchRunning(unsigned long now) { return g.match && !g.summed && !BridgeLeaving() && now - g.lastWork <= 1000; }
+
 void SquadFrame(void* thread, unsigned long now) {
     if (!g.match || !g.count || BridgeLeaving() || now - g.lastWork > 1000) return;
+    TraceFrame(thread, now);
     MindFrame(thread, now);
 }
 
@@ -4487,6 +4500,7 @@ void SquadWork(void* thread, unsigned long now) {
         Log("squad: the mode script was quiet for %lu s%s, so that match is over (%d bot(s) were in)", (now - g.lastWork) / 1000,
             LobbyVisits() != g.lobbyVisits ? " and the lobby was back" : "", g.count);
         Summary();
+        TraceClose("match over", now);
         BridgeMatchOver();
         WalkMapSave();
         RecordsSave();
@@ -4506,6 +4520,7 @@ void SquadWork(void* thread, unsigned long now) {
     LabFollow(thread, now);
     if (!g.match) {
         g.match = true;
+        TraceMatchStart(now);
         g.lobbyVisits = LobbyVisits();
         g.wanted = SquadWanted();
         g.dice = (uint32_t)now;

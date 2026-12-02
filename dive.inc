@@ -105,6 +105,7 @@ void DiveShot(void* thread, Member& member, uint32_t handle) {
         Call(thread, kShootSingleBullet, from.x + x * 0.7f, from.y + y * 0.7f, from.z + rise, at.x + scatter(), at.y + scatter(), at.z + 0.3f + scatter() * 0.5f, damage, 1,
              member.weapon->hash, handle);
     }
+    TraceShot(member.slot);
 }
 
 // The first dives of a match: did the clip carry the body, did the gun fire? The other way is taken when not.

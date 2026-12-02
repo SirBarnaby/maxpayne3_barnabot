@@ -37,6 +37,10 @@ void SquadWork(void* scriptThread, unsigned long nowMs);
 // bodies (mind.inc). Script thread.
 void SquadFrame(void* scriptThread, unsigned long nowMs);
 
+// True while a match runs with the player in it: its mode script works, its end is not summed up and nobody is being
+// taken out of it. Script thread.
+bool SquadMatchRunning(unsigned long nowMs);
+
 // Writes what the bots did in the present match to the log, when that has not been done yet: called when the lobby
 // is back and when the library is taken out (a match that was left only ends for the squad when the next starts).
 void SquadSummary();

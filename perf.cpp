@@ -13,7 +13,7 @@ namespace kex {
 namespace {
 
 const unsigned long kReportEveryMs = 10000;
-const char* const kNames[] = {"squad", "think", "target", "menu", "lobby rows", "chat", "board", "bridge", "walk save", "unlock keys", "bridge waits", "session watch", "lobby step", "session read", "session ui", "session tail", "frame"};
+const char* const kNames[] = {"squad", "think", "target", "menu", "lobby rows", "chat", "board", "bridge", "walk save", "unlock keys", "bridge waits", "session watch", "lobby step", "session read", "session ui", "session tail", "frame", "trace"};
 static_assert(sizeof kNames / sizeof kNames[0] == (int)PerfPart::Count, "a name per part");
 
 struct Part {
@@ -123,7 +123,7 @@ void PerfReport(unsigned long nowMs) {
         const uint32_t count = p.count.exchange(0);
         if (!count) continue;
         const double ms = (double)total / perMs / seconds;
-        if (i != (int)PerfPart::Think && i != (int)PerfPart::Choose && i != (int)PerfPart::Rows) all += ms;
+        if (i != (int)PerfPart::Think && i != (int)PerfPart::Choose && i != (int)PerfPart::Rows && i != (int)PerfPart::Trace) all += ms;  // (parts measured inside others)
         if (used < (int)sizeof line - 80) used += snprintf(line + used, sizeof line - used, " %s %.2f ms (%.0f a second, longest %.2f ms);", kNames[i], ms, count / seconds, (double)longest / perMs);
     }
     unsigned long asked = 0, known = 0;

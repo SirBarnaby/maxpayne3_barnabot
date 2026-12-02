@@ -343,6 +343,7 @@ void RunBullet(void* thread, Member& member, uint32_t handle, uint32_t targetHan
         Call(thread, kShootSingleBullet, from.x + x * 0.6f, from.y + y * 0.6f, from.z + 0.45f, at.x + scatter(), at.y + scatter(),
              at.z + (head ? 0.6f : 0.25f) + scatter() * 0.4f, damage, 1, member.weapon->hash, handle);
     }
+    TraceShot(member.slot);
     ++g.mi.bulletsFired;
 }
 
