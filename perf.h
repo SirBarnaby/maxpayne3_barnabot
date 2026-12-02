@@ -13,6 +13,8 @@ namespace kex {
 enum class PerfPart : int { Squad, Think, Choose, Menu, Rows, Chat, Board, Bridge, WalkSave, Unlock, Waits, Session, LobbyStep, SessionRead, SessionUi, SessionTail, Frame, Trace, Count };
 
 uint64_t PerfNow();
+// PerfNow units in milliseconds.
+double PerfMs(uint64_t ticks);
 void PerfAdd(PerfPart part, uint64_t ticks);
 // A game frame was seen (from the scripts' WAIT command; `gameSeconds`: the game's own time step of that frame, or
 // a negative number when not read).

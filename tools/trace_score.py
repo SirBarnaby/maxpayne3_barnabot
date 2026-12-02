@@ -113,7 +113,7 @@ def parse(lines) -> Trace:
             continue  # a line cut short (the game was closed mid-write)
     for samples in trace.samples.values():
         samples.sort(key=lambda s: s.t)
-        for before, now in zip(samples, samples[1:]):
+        for before, now in zip(samples, samples[1:], strict=False):
             dt = now.t - before.t
             if 0 < dt <= MAX_STEP_S and not (before.flags & DOWN) and not (now.flags & DOWN):
                 speed = math.dist((before.x, before.y), (now.x, now.y)) / dt
@@ -320,7 +320,7 @@ def human_numbers(trace) -> dict:
     human = trace.samples.get(0, [])
     bots = [slot for slot in trace.samples if slot != 0]
     distances = []
-    for i, h in enumerate(human):
+    for h in human:
         if not (h.flags & SHOOTING) or h.flags & DOWN:
             continue
         facing = human_facing(trace, human, h.t)

@@ -220,6 +220,11 @@ void Read() {
 }
 }  // namespace
 
+const char* SkillWord(SkillChoice skill) {
+    const int i = (int)skill;
+    return i >= 0 && i < kSkillChoices ? kSkillWords[i] : "?";
+}
+
 void SettingsInit(void* module) {
     DWORD len = GetModuleFileNameW((HMODULE)module, g_path, MAX_PATH);
     while (len > 0 && g_path[len - 1] != L'\\') --len;

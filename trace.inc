@@ -21,7 +21,7 @@
 
 const unsigned long kTraceEveryMs = 100, kTraceSightFreshMs = 450, kTraceOwnSightMs = 200, kTraceFlushMs = 2000;
 const float kTraceViewDeg = 60.0f, kTraceSightWithin = 90.0f;
-const size_t kTraceBuffer = 64 * 1024, kTraceFlushAt = 48 * 1024;
+const size_t kTraceFlushAt = 48 * 1024;
 enum : uint32_t {
     kTraceDucking = 0x1, kTraceCover = 0x2, kTraceAir = 0x4, kTraceRagdoll = 0x8, kTraceGettingUp = 0x10, kTraceMelee = 0x20,
     kTraceDiving = 0x40, kTraceBulletTime = 0x80, kTraceProne = 0x100, kTraceReloading = 0x200, kTraceSprinting = 0x400,
@@ -31,20 +31,24 @@ enum : uint32_t {
 // Commands looked up once per match; their answers go into the trace only when the game has them (the usual script
 // names, hashed as the game hashes them). r278 (2026-12-02): the game has the camera, reloading, vaulting and both
 // targetting commands; it has no IS_PED_PRONE, IS_PED_SPRINTING or IS_PLAYER_FREE_AIMING (sprint is told from speed).
-const uint32_t kTraceCamRot = 0x13A010B5;       // GET_GAMEPLAY_CAM_ROT (2) -> pitch, roll, yaw (checked: yaw in degrees)
-const uint32_t kTraceProneCmd = 0x02C2A6C3;     // IS_PED_PRONE (body)
-const uint32_t kTraceReloadCmd = 0x961E1745;    // IS_PED_RELOADING (body)
-const uint32_t kTraceSprintCmd = 0x4F3E0633;    // IS_PED_SPRINTING (body)
-const uint32_t kTraceVaultCmd = 0xC3169BDA;     // IS_PED_VAULTING (body)
-const uint32_t kTraceAimingCmd = 0x456DB50D;    // IS_PLAYER_TARGETTING_ANYTHING (player)
-const uint32_t kTraceAimingAtCmd = 0xDBE470DD;  // IS_PLAYER_TARGETTING_PED (player, body)
+enum TraceCmd { kCmdCamera, kCmdProne, kCmdReload, kCmdSprint, kCmdVault, kCmdAiming, kCmdAimingAt, kTraceCmds };
+const struct {
+    uint32_t hash;
+    const char* word;  // (in the file's head and the log)
+} kTraceCmd[kTraceCmds] = {
+    {0x13A010B5, "camera"},     // GET_GAMEPLAY_CAM_ROT (2) -> pitch, roll, yaw (checked: yaw in degrees)
+    {0x02C2A6C3, "prone"},      // IS_PED_PRONE (body)
+    {0x961E1745, "reloading"},  // IS_PED_RELOADING (body)
+    {0x4F3E0633, "sprinting"},  // IS_PED_SPRINTING (body)
+    {0xC3169BDA, "vaulting"},   // IS_PED_VAULTING (body)
+    {0x456DB50D, "aiming"},     // IS_PLAYER_TARGETTING_ANYTHING (player)
+    {0xDBE470DD, "aiming at"},  // IS_PLAYER_TARGETTING_PED (player, body)
+};
 
 struct TraceState {
-    bool open = false;
-    bool tried = false;           // this match's trace was looked at (the file opened, or not wanted)
+    bool tried = false;  // this match's trace was looked at (the file opened, or not wanted)
     unsigned long startedAt = 0, lastSample = 0, lastFlush = 0;
-    size_t used = 0;  // in g_traceBuffer
-    bool hasCam = false, hasProne = false, hasReload = false, hasSprint = false, hasVault = false, hasAiming = false, hasAimingAt = false;
+    bool has[kTraceCmds] = {};
     int shots[kSlots] = {};          // shots since the last sample: frames the body began firing in, and the plugin's own bullets
     bool shotLast[kSlots] = {};      // ... whether it fired in the frame before
     const char* doing[kSlots] = {};  // a bot's last word for what it does
@@ -52,63 +56,37 @@ struct TraceState {
     uint32_t lastOrder[kSlots] = {};
     unsigned long ownSightAt[kSlots] = {};  // the trace's own sight tests of the human: when, and the answer
     int ownSight[kSlots] = {};
-    long long samples = 0, bytes = 0, ownSights = 0;
+    long long samples = 0, ownSights = 0;
 };
-TraceState g_trace;  // (small: reset by assigning a fresh one; the buffer is kept apart, out of the stack's way)
-char g_traceBuffer[kTraceBuffer];
+TraceState g_trace;  // (small: reset by assigning a fresh one)
 LabFile g_traceFile;
 
 bool TraceWanted() { return LabOption("trace") || LabFileThere(L"MP3Kex.trace"); }
 
-void TraceFlush() {
-    if (!g_trace.open || !g_trace.used) return;
-    g_traceFile.Write(g_traceBuffer, g_trace.used);
-    g_trace.used = 0;
-}
-
-void TraceWrite(const char* text, size_t length) {
-    if (!g_trace.open || length > kTraceBuffer) return;
-    if (g_trace.used + length > kTraceBuffer) TraceFlush();
-    memcpy(g_traceBuffer + g_trace.used, text, length);
-    g_trace.used += length;
-    g_trace.bytes += (long long)length;
-}
-
-void TracePrint(const char* format, ...) __attribute__((format(printf, 1, 2)));
-void TracePrint(const char* format, ...) {
-    if (!g_trace.open) return;
-    char line[512];
-    va_list args;
-    va_start(args, format);
-    const int length = vsnprintf(line, sizeof line, format, args);
-    va_end(args);
-    if (length > 0) TraceWrite(line, std::min((size_t)length, sizeof line - 1));
+// Asks one of the commands above about a body or the player, when the game has it.
+template <typename... Args>
+bool TraceAsk(void* thread, TraceCmd cmd, Args... args) {
+    return g_trace.has[cmd] && Call(thread, kTraceCmd[cmd].hash, args...).Bool();
 }
 
 unsigned long TraceTime(unsigned long now) { return now - g_trace.startedAt; }
 
-// The trace of the present match ends (match over, the lobby back, the library taken out). `again`: a new match may
-// open the next one.
+// The trace of the present match ends (the match summed up, or the library taken out); the next match opens the next.
 void TraceClose(const char* why, unsigned long now) {
-    if (g_trace.open) {
-        TracePrint("# end (%s) after %lu ms, %lld sample(s)\n", why, TraceTime(now), g_trace.samples);
-        TraceFlush();
+    if (g_traceFile.IsOpen()) {
+        g_traceFile.Print("# end (%s) after %lu ms, %lld sample(s)\n", why, TraceTime(now), g_trace.samples);
         g_traceFile.Close();
         const double seconds = (double)TraceTime(now) / 1000.0;
         Log("trace: closed (%s): %lld sample(s), %.1f MB; %lld sight test(s) of its own (%.1f a second)", why, g_trace.samples,
-            (double)g_trace.bytes / 1048576.0, g_trace.ownSights, seconds > 0 ? (double)g_trace.ownSights / seconds : 0.0);
+            (double)g_traceFile.Bytes() / 1048576.0, g_trace.ownSights, seconds > 0 ? (double)g_trace.ownSights / seconds : 0.0);
     }
     g_trace = TraceState{};
     g_trace.tried = true;  // (until the next match starts: TraceMatchStart)
 }
 
-// A match begins: its trace is opened at its first frame, when wanted.
-void TraceMatchStart(unsigned long now) {
-    if (g_trace.open) TraceClose("a new match began", now);
-    g_trace = TraceState{};
-}
-
-const char* const kTraceSkillWords[] = {"fugitive", "hardboiled", "deadonarrival", "hardcore", "oldschool", "newyorkminute", "mixed", "matchme"};
+// A match begins: its trace is opened at its first frame, when wanted. (The one before was closed when that match
+// was summed up.)
+void TraceMatchStart() { g_trace = TraceState{}; }
 
 void TraceOpen(unsigned long now) {
     g_trace.tried = true;
@@ -118,25 +96,21 @@ void TraceOpen(unsigned long now) {
         Log("trace: could not make the trace file %s", name);
         return;
     }
-    g_trace.open = true;
     g_trace.startedAt = now;
     g_trace.lastFlush = now;
-    g_trace.hasCam = NativeHandler(kTraceCamRot) != nullptr;
-    g_trace.hasProne = NativeHandler(kTraceProneCmd) != nullptr;
-    g_trace.hasReload = NativeHandler(kTraceReloadCmd) != nullptr;
-    g_trace.hasSprint = NativeHandler(kTraceSprintCmd) != nullptr;
-    g_trace.hasVault = NativeHandler(kTraceVaultCmd) != nullptr;
-    g_trace.hasAiming = NativeHandler(kTraceAimingCmd) != nullptr;
-    g_trace.hasAimingAt = NativeHandler(kTraceAimingAtCmd) != nullptr;
-    const int skill = (int)SettingsNow().skill;
-    TracePrint("# mp3kex-trace 1\n# logic build %s %s\n# local time %s\n", __DATE__, __TIME__, stamp);
-    TracePrint("# level %d game mode %d deathmatch %d payne killer %d bots wanted %d skill %s\n", g.level, g.gameMode, g.deathmatch ? 1 : 0,
-               g.payneKiller ? 1 : 0, g.wanted, skill >= 0 && skill < kSkillChoices ? kTraceSkillWords[skill] : "?");
-    TracePrint("# commands: camera %d prone %d reloading %d sprinting %d vaulting %d aiming %d aiming at %d\n", g_trace.hasCam, g_trace.hasProne,
-               g_trace.hasReload, g_trace.hasSprint, g_trace.hasVault, g_trace.hasAiming, g_trace.hasAimingAt);
-    TracePrint("# S t slot x y z heading health flags target doing leg way lof sees shots\n");
-    Log("trace: writing this match to traces\\%s (camera %d, prone %d, reloading %d, sprinting %d, vaulting %d, aiming %d, aiming at %d)", name,
-        g_trace.hasCam, g_trace.hasProne, g_trace.hasReload, g_trace.hasSprint, g_trace.hasVault, g_trace.hasAiming, g_trace.hasAimingAt);
+    char head[160] = "", log[160] = "";
+    size_t inHead = 0, inLog = 0;
+    for (int i = 0; i < kTraceCmds; ++i) {
+        g_trace.has[i] = NativeHandler(kTraceCmd[i].hash) != nullptr;
+        inHead += (size_t)snprintf(head + inHead, sizeof head - inHead, " %s %d", kTraceCmd[i].word, g_trace.has[i]);
+        inLog += (size_t)snprintf(log + inLog, sizeof log - inLog, "%s%s %d", i ? ", " : "", kTraceCmd[i].word, g_trace.has[i]);
+    }
+    g_traceFile.Print("# mp3kex-trace 1\n# logic build %s %s\n# local time %s\n", __DATE__, __TIME__, stamp);
+    g_traceFile.Print("# level %d game mode %d deathmatch %d payne killer %d bots wanted %d skill %s\n", g.level, g.gameMode, g.deathmatch ? 1 : 0,
+                      g.payneKiller ? 1 : 0, g.wanted, SkillWord(SettingsNow().skill));
+    g_traceFile.Print("# commands:%s\n", head);
+    g_traceFile.Print("# S t slot x y z heading health flags target doing leg way lof sees shots\n");
+    Log("trace: writing this match to traces\\%s (%s)", name, log);
 }
 
 // One of the plugin's own bullets for this slot's body (run and gun, a dive).
@@ -144,15 +118,13 @@ void TraceShot(uint32_t slot) {
     if (slot < kSlots) ++g_trace.shots[slot];
 }
 
-void TraceKill(uint32_t killer, uint32_t victim, unsigned long now) {
-    if (g_trace.open) TracePrint("K %lu %u %u\n", TraceTime(now), killer, victim);
-}
+void TraceKill(uint32_t killer, uint32_t victim, unsigned long now) { g_traceFile.Print("K %lu %u %u\n", TraceTime(now), killer, victim); }
 
 void TraceOrder(uint32_t slot, uint32_t hash, float x, float y, float z) {
-    if (!g_trace.open || slot >= kSlots || g_trace.lastOrder[slot] == hash) return;
+    if (!g_traceFile.IsOpen() || slot >= kSlots || g_trace.lastOrder[slot] == hash) return;
     g_trace.lastOrder[slot] = hash;
     const char* name = OrderName(hash);
-    TracePrint("O %lu %u %s %.2f %.2f %.2f\n", TraceTime(g_orderNow), slot, name ? name : "?", x, y, z);
+    g_traceFile.Print("O %lu %u %s %.2f %.2f %.2f\n", TraceTime(g_orderNow), slot, name ? name : "?", x, y, z);
 }
 
 uint32_t TraceFlags(void* thread, uint32_t handle, bool human, int playerId) {
@@ -163,15 +135,15 @@ uint32_t TraceFlags(void* thread, uint32_t handle, bool human, int playerId) {
     if (Call(thread, kIsPedRagdoll, handle).Bool()) flags |= kTraceRagdoll;
     if (Call(thread, kIsPedGettingUp, handle).Bool()) flags |= kTraceGettingUp;
     if (Call(thread, kIsPedInMeleeCombat, handle).Bool()) flags |= kTraceMelee;
-    if (g_trace.hasProne && Call(thread, kTraceProneCmd, handle).Bool()) flags |= kTraceProne;
-    if (g_trace.hasReload && Call(thread, kTraceReloadCmd, handle).Bool()) flags |= kTraceReloading;
-    if (g_trace.hasSprint && Call(thread, kTraceSprintCmd, handle).Bool()) flags |= kTraceSprinting;
-    if (g_trace.hasVault && Call(thread, kTraceVaultCmd, handle).Bool()) flags |= kTraceVaulting;
+    if (TraceAsk(thread, kCmdProne, handle)) flags |= kTraceProne;
+    if (TraceAsk(thread, kCmdReload, handle)) flags |= kTraceReloading;
+    if (TraceAsk(thread, kCmdSprint, handle)) flags |= kTraceSprinting;
+    if (TraceAsk(thread, kCmdVault, handle)) flags |= kTraceVaulting;
     if (human) {
         if (Call(thread, kGetIsPlayerShootDodging, playerId).Bool()) flags |= kTraceDiving;
         if (Call(thread, kGetIsPlayerInBulletTime, playerId).Bool()) flags |= kTraceBulletTime;
-        if (g_trace.hasAiming && Call(thread, kTraceAimingCmd, playerId).Bool()) flags |= kTraceAiming;
-    } else if (g_trace.hasAimingAt && Call(thread, kTraceAimingAtCmd, playerId, handle).Bool()) {
+        if (TraceAsk(thread, kCmdAiming, playerId)) flags |= kTraceAiming;
+    } else if (TraceAsk(thread, kCmdAimingAt, playerId, handle)) {
         flags |= kTraceAimedAt;
     }
     return flags;
@@ -192,18 +164,12 @@ void TraceFrameShots(void* thread) {
 }
 
 // Whether the bot (in `slot`, body `handle`, at `at` facing `heading`) could see the human at `human` now (see "sees"
-// above). ClearSight keeps a pair under its lower slot, the human's 0, with the bodies as the bots name them: the
-// human's is BridgeSlotHandle(0), not the player's own body handle.
+// above). The bots name the human's body BridgeSlotHandle(0), not the player's own body handle.
 int TraceSees(void* thread, uint32_t slot, uint32_t handle, const Spot& at, float heading, const Spot& human, unsigned long now) {
-    const float dx = human.x - at.x, dy = human.y - at.y;
-    if (dx * dx + dy * dy > kTraceSightWithin * kTraceSightWithin) return 0;
-    float off = std::fabs(heading - std::atan2(-dx, dy) * 57.29578f);
-    off = std::isfinite(off) ? std::fmod(off, 360.0f) : 0.0f;
-    if (off > 180.0f) off = 360.0f - off;
-    if (off > kTraceViewDeg) return 0;
+    if (BetweenFlat(at, human) > kTraceSightWithin || AngleOff(heading, HeadingTo(at, human)) > kTraceViewDeg) return 0;
     const uint32_t humanBody = BridgeSlotHandle(0);
-    const KnownSight& k = g_knownSight[0][slot];
-    if (k.at && k.a == humanBody && k.b == handle && g_orderNow - k.at <= kTraceSightFreshMs) return k.clear ? 1 : 0;
+    const int known = KnownClearSight(0, humanBody, slot, handle, kTraceSightFreshMs);
+    if (known >= 0) return known;
     if (g_trace.ownSightAt[slot] && now - g_trace.ownSightAt[slot] < kTraceOwnSightMs) return g_trace.ownSight[slot];
     g_trace.ownSightAt[slot] = now;
     g_trace.ownSight[slot] = Call(thread, kHasPedClearLosToPed, handle, humanBody).Bool() ? 1 : 0;
@@ -235,7 +201,7 @@ void TraceSample(void* thread, unsigned long now) {
         if (member) {
             if (member->name != g_trace.named[slot]) {
                 g_trace.named[slot] = member->name;
-                TracePrint("N %lu %u %s\n", t, slot, member->name);
+                g_traceFile.Print("N %lu %u %s\n", t, slot, member->name);
             }
             target = member->target < kSlots ? (int)member->target : -1;
             doing = member->hurt ? 10 : (int)member->doing;
@@ -246,33 +212,32 @@ void TraceSample(void* thread, unsigned long now) {
             const char* word = DoingText(*member);
             if (word != g_trace.doing[slot]) {
                 g_trace.doing[slot] = word;
-                TracePrint("D %lu %u %s\n", t, slot, word);
+                g_traceFile.Print("D %lu %u %s\n", t, slot, word);
             }
         }
-        TracePrint("S %lu %u %.2f %.2f %.2f %.0f %d %x %d %d %d %d %d %d %d\n", t, slot, at.x, at.y, at.z, heading, health, flags, target, doing, leg, way,
-                   lof, sees, g_trace.shots[slot]);
+        g_traceFile.Print("S %lu %u %.2f %.2f %.2f %.0f %d %x %d %d %d %d %d %d %d\n", t, slot, at.x, at.y, at.z, heading, health, flags, target, doing, leg,
+                          way, lof, sees, g_trace.shots[slot]);
         g_trace.shots[slot] = 0;
         ++g_trace.samples;
     }
-    if (g_trace.hasCam && humanThere) {
-        const CommandResult rot = Call(thread, kTraceCamRot, 2);
-        TracePrint("C %lu %.1f %.1f %.1f\n", t, rot.Float(0), rot.Float(1), rot.Float(2));
+    if (g_trace.has[kCmdCamera] && humanThere) {
+        const CommandResult rot = Call(thread, kTraceCmd[kCmdCamera].hash, 2);
+        g_traceFile.Print("C %lu %.1f %.1f %.1f\n", t, rot.Float(0), rot.Float(1), rot.Float(2));
     }
 }
 
 // Once a frame in a match (SquadFrame), before the bots' own frame work.
 void TraceFrame(void* thread, unsigned long now) {
-    if (!g.match) return;
     if (!g_trace.tried) TraceOpen(now);
-    if (!g_trace.open) return;
+    if (!g_traceFile.IsOpen()) return;
     PerfScope perfScope(PerfPart::Trace);
     TraceFrameShots(thread);
     if (now - g_trace.lastSample >= kTraceEveryMs) {
         g_trace.lastSample = now;
         TraceSample(thread, now);
     }
-    if (now - g_trace.lastFlush >= kTraceFlushMs || g_trace.used >= kTraceFlushAt) {
+    if (now - g_trace.lastFlush >= kTraceFlushMs || g_traceFile.Buffered() >= kTraceFlushAt) {
         g_trace.lastFlush = now;
-        TraceFlush();
+        g_traceFile.Flush();
     }
 }

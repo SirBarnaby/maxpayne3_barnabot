@@ -9,6 +9,7 @@
 
 #include "gamedata.h"
 #include "log.h"
+#include "perf.h"
 
 namespace kex {
 
@@ -81,23 +82,11 @@ int LineProbe(const float from[3], const float to[3], uint32_t types, LineHit* h
     return 1;
 }
 
-namespace {
-
-double MsSince(const LARGE_INTEGER& start) {
-    LARGE_INTEGER now, frequency;
-    QueryPerformanceCounter(&now);
-    QueryPerformanceFrequency(&frequency);
-    return (double)(now.QuadPart - start.QuadPart) * 1000.0 / (double)frequency.QuadPart;
-}
-
-}  // namespace
-
 void LineProbeShow(const float from[3], const float to[3], uint32_t types) {
     LineHit hit;
-    LARGE_INTEGER start;
-    QueryPerformanceCounter(&start);
+    const uint64_t start = PerfNow();
     const int found = LineProbe(from, to, types, &hit);
-    const double ms = MsSince(start);
+    const double ms = PerfMs(PerfNow() - start);
     if (found < 0) {
         Log("peek: line: the game's probe is not the researched code; not asked");
         return;
@@ -121,8 +110,7 @@ void WallRing(float x, float y, float z, int count, float length, uint32_t types
     char list[64 * 8 + 1] = "";
     size_t used = 0;
     int hits = 0;
-    LARGE_INTEGER start;
-    QueryPerformanceCounter(&start);
+    const uint64_t start = PerfNow();
     for (int i = 0; i < count; ++i) {
         // Heading as the game counts it: 0 is +y, 90 is -x.
         const float heading = 360.0f * (float)i / (float)count, radians = heading * 0.017453293f;
@@ -140,7 +128,7 @@ void WallRing(float x, float y, float z, int count, float length, uint32_t types
         }
         if (used < sizeof list - 8) used += (size_t)snprintf(list + used, sizeof list - used, found ? " %.1f" : " -", distance);
     }
-    const double ms = MsSince(start);
+    const double ms = PerfMs(PerfNow() - start);
     Log("peek: walls around (%.1f, %.1f, %.1f), %d lines of %.1f m, types %u: %d hit, %.4f ms a line; from heading 0 on:%s", x, y, z, count, length, types, hits,
         ms / count, list);
 }

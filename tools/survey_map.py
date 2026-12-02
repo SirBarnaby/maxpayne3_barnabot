@@ -219,7 +219,7 @@ def draw(s: Survey, band, all_edges, walk, out_path, scale):
         if not (z0 <= za <= z1) or not e.bits or not e.level:
             continue
         ax, ay = e.a[0], e.a[1]
-        bx, by = e.b[0], e.b[1]
+        bx = e.b[0]
         # the border between the two cells
         if bx < ax:   # left neighbour: a vertical line on the left side of a
             x, y = px(ax, ay)

@@ -21,8 +21,10 @@
 #include "natives.h"
 #include "paths.h"
 #include "pattern.h"
+#include "perf.h"
 #include "squad.h"
 #include "survey.h"
+#include "tour.h"
 #include "worldprobe.h"
 
 namespace kex {
@@ -324,24 +326,32 @@ int CommandWords(char* text, uint32_t* hash, uint32_t* slots) {
 
 // Calls a command `times` times in a row and logs how long one call took (for the cost of the game's sight tests).
 void TimeCommand(void* thread, uint32_t hash, const uint32_t* slots, int count, int times) {
-    LARGE_INTEGER frequency, start, end;
-    QueryPerformanceFrequency(&frequency);
     CommandResult got;
-    double longest = 0;
-    QueryPerformanceCounter(&start);
+    uint64_t longest = 0;
+    const uint64_t start = PerfNow();
     for (int i = 0; i < times; ++i) {
-        LARGE_INTEGER before, after;
-        QueryPerformanceCounter(&before);
+        const uint64_t before = PerfNow();
         got = CallCommand(thread, hash, slots, count);
-        QueryPerformanceCounter(&after);
-        longest = std::max(longest, (double)(after.QuadPart - before.QuadPart));
+        longest = std::max(longest, PerfNow() - before);
         if (!got.ok) break;
     }
-    QueryPerformanceCounter(&end);
-    const double perMs = (double)frequency.QuadPart / 1000.0;
+    const double ms = PerfMs(PerfNow() - start);
     Log("peek: time %08X with %d argument(s), %d time(s): %s; %.4f ms a call, longest %.4f ms; last result %08X (%d, %.3f)", (unsigned)hash, count, times,
-        got.ok ? "called" : "not a command", (double)(end.QuadPart - start.QuadPart) / perMs / times, longest / perMs, (unsigned)got.slot[0], got.Int(),
-        got.Float());
+        got.ok ? "called" : "not a command", ms / times, PerfMs(longest), (unsigned)got.slot[0], got.Int(), got.Float());
+}
+
+// False, with a line in the log, when there is no script thread to run `line` on.
+bool HasThread(void* thread, const char* line) {
+    if (!thread) Log("peek: '%s' needs a running match", line);
+    return thread != nullptr;
+}
+
+// Where the human's body is (its middle, about 1 m over its feet), `rise` m higher.
+void HumanPlace(void* thread, float rise, float* x, float* y, float* z) {
+    const CommandResult at = Call(thread, kGetPedCoords, Call(thread, kGetPlayerPed, Call(thread, kGetPlayerId).Int()).Int());
+    *x = at.Float(0);
+    *y = at.Float(1);
+    *z = at.Float(2) + rise;
 }
 
 void Line(void* thread, char* line) {
@@ -351,8 +361,7 @@ void Line(void* thread, char* line) {
     if (!*line) return;
     if (!strncmp(line, "ui ", 3)) {
         if (UiPiece(thread, line + 3)) return;
-        if (thread) Ui(thread, line + 3);
-        else Log("peek: '%s' needs a running match", line);
+        if (HasThread(thread, line)) Ui(thread, line + 3);
         return;
     }
     if (!strncmp(line, "say ", 4)) {  // "say <name> <text>": a line in the game's chat window (chat.h)
@@ -363,10 +372,7 @@ void Line(void* thread, char* line) {
         return;
     }
     if (!strncmp(line, "call ", 5)) {  // "call <command hash, hex> <argument>...": a script command; "f1.5" is a float
-        if (!thread) {
-            Log("peek: '%s' needs a running match", line);
-            return;
-        }
+        if (!HasThread(thread, line)) return;
         uint32_t slots[kMostArguments] = {};
         uint32_t hash = 0;
         const int count = CommandWords(line + 5, &hash, slots);
@@ -377,10 +383,7 @@ void Line(void* thread, char* line) {
         return;
     }
     if (!strncmp(line, "time ", 5)) {  // "time <times> <command hash, hex> <argument>...": as "call", that many times, timed
-        if (!thread) {
-            Log("peek: '%s' needs a running match", line);
-            return;
-        }
+        if (!HasThread(thread, line)) return;
         char* rest = line + 5;
         const int times = std::max(1, std::min(kMostTimedCalls, (int)strtol(rest, &rest, 10)));
         uint32_t slots[kMostArguments] = {};
@@ -394,34 +397,23 @@ void Line(void* thread, char* line) {
         for (char* word = strtok(line + 4, " "); word; word = strtok(nullptr, " ")) {
             const bool hex = word[0] == '0' && (word[1] == 'x' || word[1] == 'X');
             const uint32_t hash = hex ? (uint32_t)strtoul(word + 2, nullptr, 16) : PieceNameHash(word);
-            const uintptr_t handler = (uintptr_t)(void*)NativeHandler(hash), exe = (uintptr_t)GetModuleHandleW(nullptr);
+            const auto handler = reinterpret_cast<uintptr_t>(NativeHandler(hash)), exe = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
             if (handler) Log("peek: has %s (%08X): yes, at exe+%X", word, (unsigned)hash, (unsigned)(handler - exe));
             else Log("peek: has %s (%08X): no", word, (unsigned)hash);
         }
         return;
     }
     if (!strncmp(line, "probes", 6)) {  // "probes [count] [radius] [x y z]": the game's ground probe, timed (around the human)
-        if (!thread) {
-            Log("peek: '%s' needs a running match", line);
-            return;
-        }
+        if (!HasThread(thread, line)) return;
         int count = 200;
         float radius = 20, x = 0, y = 0, z = 0;
         const int read = sscanf(line + 6, "%d %f %f %f %f", &count, &radius, &x, &y, &z);
-        if (read < 5) {
-            const CommandResult at = Call(thread, kGetPedCoords, Call(thread, kGetPlayerPed, Call(thread, kGetPlayerId).Int()).Int());
-            x = at.Float(0);
-            y = at.Float(1);
-            z = at.Float(2) + 20.0f;
-        }
+        if (read < 5) HumanPlace(thread, 20.0f, &x, &y, &z);
         SurveyTimeProbes(x, y, z, radius, count);
         return;
     }
     if (!strncmp(line, "line ", 5)) {  // "line x0 y0 z0 x1 y1 z1 [types]": the game's line probe (worldprobe.h)
-        if (!thread) {
-            Log("peek: '%s' needs a running match", line);
-            return;
-        }
+        if (!HasThread(thread, line)) return;
         float from[3], to[3];
         unsigned types = kProbeLevel;
         if (sscanf(line + 5, "%f %f %f %f %f %f %u", &from[0], &from[1], &from[2], &to[0], &to[1], &to[2], &types) < 6) {
@@ -432,20 +424,12 @@ void Line(void* thread, char* line) {
         return;
     }
     if (!strncmp(line, "walls", 5)) {  // "walls [n] [length] [types] [x y z]": n level lines all round (the human's chest)
-        if (!thread) {
-            Log("peek: '%s' needs a running match", line);
-            return;
-        }
+        if (!HasThread(thread, line)) return;
         int count = 16;
-        float length = 10, x = 0, y = 0, z = 0;
+        float reach = 10, x = 0, y = 0, z = 0;
         unsigned types = kProbeLevel;
-        if (sscanf(line + 5, "%d %f %u %f %f %f", &count, &length, &types, &x, &y, &z) < 6) {
-            const CommandResult at = Call(thread, kGetPedCoords, Call(thread, kGetPlayerPed, Call(thread, kGetPlayerId).Int()).Int());
-            x = at.Float(0);
-            y = at.Float(1);
-            z = at.Float(2) + 0.5f;  // (a body's coordinates are its middle, about 1 m over its feet)
-        }
-        WallRing(x, y, z, count, length, types);
+        if (sscanf(line + 5, "%d %f %u %f %f %f", &count, &reach, &types, &x, &y, &z) < 6) HumanPlace(thread, 0.5f, &x, &y, &z);
+        WallRing(x, y, z, count, reach, types);
         return;
     }
     if (!strncmp(line, "survey", 6)) {  // "survey <x0> <y0> <x1> <y1> [step] [top] [bottom]" or "survey stop" (survey.h)
@@ -515,9 +499,7 @@ void Line(void* thread, char* line) {
         const uint32_t botSlot = (uint32_t)strtoul(rest, &rest, 10);
         if (go) {
             LookGo(botSlot);
-        } else if (!thread) {
-            Log("peek: '%s' needs a running match", line);
-        } else {
+        } else if (HasThread(thread, line)) {
             const uint32_t hash = (uint32_t)strtoul(rest, &rest, 16);
             LookAsk(thread, botSlot, hash, *rest ? (int)strtol(rest, nullptr, 10) : -1);
         }
@@ -576,6 +558,7 @@ void PeekWork(void* thread, unsigned long nowMs) {
     static unsigned long lastLook = 0;
     g_now = nowMs;
     SurveyStep(thread, nowMs);
+    TourStep(thread, nowMs);
     if (nowMs - lastLook < kLookEveryMs) return;
     lastLook = nowMs;
     if (!LabOption("peek")) return;

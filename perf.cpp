@@ -63,6 +63,8 @@ uint64_t PerfNow() {
     return (uint64_t)c.QuadPart;
 }
 
+double PerfMs(uint64_t ticks) { return (double)ticks / TicksPerMs(); }
+
 void PerfAdd(PerfPart part, uint64_t ticks) {
     Part& p = g_parts[(int)part];
     p.total.fetch_add(ticks, std::memory_order_relaxed);

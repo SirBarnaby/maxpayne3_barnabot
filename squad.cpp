@@ -1576,10 +1576,11 @@ struct KnownSight {
     bool clear;
 };
 KnownSight g_knownSight[kSlots][kSlots];  // [lower slot][higher slot]
+KnownSight& SightRecord(uint32_t slotA, uint32_t slotB) { return slotA < slotB ? g_knownSight[slotA][slotB] : g_knownSight[slotB][slotA]; }
 bool ClearSight(void* thread, uint32_t slotA, uint32_t handleA, uint32_t slotB, uint32_t handleB) {
     ++g.mi.losAsked;
     const bool low = slotA < slotB;
-    KnownSight& k = g_knownSight[low ? slotA : slotB][low ? slotB : slotA];
+    KnownSight& k = SightRecord(slotA, slotB);
     const uint32_t a = low ? handleA : handleB, b = low ? handleB : handleA;
     if (g_orderNow && k.a == a && k.b == b && (k.at == g_orderNow || (!k.clear && g_orderNow - k.at <= kBlockedSightMs))) {
         ++g.mi.losCached;
@@ -1587,6 +1588,14 @@ bool ClearSight(void* thread, uint32_t slotA, uint32_t handleA, uint32_t slotB, 
     }
     k = KnownSight{g_orderNow, a, b, Call(thread, kHasPedClearLosToPed, handleA, handleB).Bool()};
     return k.clear;
+}
+// What ClearSight found for these two bodies at most `freshMs` ago, without asking the game: 1 clear, 0 blocked, -1
+// not known.
+int KnownClearSight(uint32_t slotA, uint32_t handleA, uint32_t slotB, uint32_t handleB, unsigned long freshMs) {
+    const bool low = slotA < slotB;
+    const KnownSight& k = SightRecord(slotA, slotB);
+    if (!k.at || k.a != (low ? handleA : handleB) || k.b != (low ? handleB : handleA) || g_orderNow - k.at > freshMs) return -1;
+    return k.clear ? 1 : 0;
 }
 
 uint32_t ChooseTarget(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
@@ -4484,10 +4493,13 @@ void SquadSummary() {
     if (g.match) Summary();
 }
 
-bool SquadMatchRunning(unsigned long now) { return g.match && !g.summed && !BridgeLeaving() && now - g.lastWork <= 1000; }
+// A match whose mode script still works, with nobody being taken out of it.
+bool MatchLive(unsigned long now) { return g.match && !BridgeLeaving() && now - g.lastWork <= 1000; }
+
+bool SquadMatchRunning(unsigned long now) { return MatchLive(now) && !g.summed; }
 
 void SquadFrame(void* thread, unsigned long now) {
-    if (!g.match || !g.count || BridgeLeaving() || now - g.lastWork > 1000) return;
+    if (!g.count || !MatchLive(now)) return;
     TraceFrame(thread, now);
     MindFrame(thread, now);
 }
@@ -4500,7 +4512,6 @@ void SquadWork(void* thread, unsigned long now) {
         Log("squad: the mode script was quiet for %lu s%s, so that match is over (%d bot(s) were in)", (now - g.lastWork) / 1000,
             LobbyVisits() != g.lobbyVisits ? " and the lobby was back" : "", g.count);
         Summary();
-        TraceClose("match over", now);
         BridgeMatchOver();
         WalkMapSave();
         RecordsSave();
@@ -4520,7 +4531,7 @@ void SquadWork(void* thread, unsigned long now) {
     LabFollow(thread, now);
     if (!g.match) {
         g.match = true;
-        TraceMatchStart(now);
+        TraceMatchStart();
         g.lobbyVisits = LobbyVisits();
         g.wanted = SquadWanted();
         g.dice = (uint32_t)now;

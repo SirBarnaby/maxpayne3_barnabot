@@ -22,6 +22,7 @@
 #include "settings.h"
 #include "squad.h"
 #include "unlock.h"
+#include "tour.h"
 
 namespace kex {
 
@@ -899,6 +900,7 @@ void Work(void* thread, DWORD now) {
     }
     if (!hostLobby) return;
     KeepValues(manager, list);
+    TourLobby(manager, list);
     if (Rows() || (g_listRows && (long)(g_rowsBusyUntil - GetTickCount()) > 0)) g_workEveryMs = kWorkEveryMsOnScreen;
     Heading();
 }

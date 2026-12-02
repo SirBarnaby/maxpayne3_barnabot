@@ -20,13 +20,21 @@ struct SurveyBox {
     float x0 = 0, y0 = 0, x1 = 0, y1 = 0;  // the corners on the flat
     float step = 0.5f;                     // metres between columns
     float ztop = 0, zbottom = 0;           // from where down, and how far
+    float msPerTurn = 0;                   // the time a turn may take (ms); 0: the usual
 };
 
-// Starts a survey of `box` on the present level (`level`, for the file's name). A running survey is stopped first.
-// False when the box makes no sense or the file cannot be made (the reason is logged).
-bool SurveyStart(const SurveyBox& box, int level, unsigned long now);
+// Starts a survey of `box` on the present level (`level`, for the file's name), from its row `firstRow` on (a
+// survey cut short by the end of its match goes on in the next). A running survey is stopped first. False when the
+// box makes no sense or the file cannot be made (the reason is logged).
+bool SurveyStart(const SurveyBox& box, int level, unsigned long now, long firstRow = 0);
 // Stops a running survey; its file keeps what was surveyed so far.
 void SurveyStop(const char* why, unsigned long now);
+// Whether a survey runs; of the present or last survey: its level, the rows of its box done (all before the next
+// column), and whether it got through all of them.
+bool SurveyRunning();
+int SurveyLevel();
+long SurveyRowsDone();
+bool SurveyComplete();
 // Call every script tick: does the next columns, within the time allowed for one frame.
 void SurveyStep(void* scriptThread, unsigned long now);
 // How long one probe took, on average, over `count` probes around a place, and how many found ground (lab "probes").

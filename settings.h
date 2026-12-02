@@ -66,6 +66,9 @@ struct Settings {
     bool operator==(const Settings&) const = default;
 };
 
+// The word the file uses for a skill ("deadonarrival", ...); "?" for none of them.
+const char* SkillWord(SkillChoice skill);
+
 // Call once, with the logic library's module handle.
 void SettingsInit(void* module);
 
