@@ -372,8 +372,8 @@ def build(lv: Level, walk_points, trace_points, report=print, evidence=(), stall
         links[key] = (K_SEEN, 0)
         seen_links += 1
     report(f"points {len(points)}, walk links {len(links) - seen_links}, vault links {len(vaults)}, links seen walked {seen_links}")
-    straighten(lv, walkable, walk_adj, room, points, links, vaults, point_of, report)
-    unblock(lv, points, links, vaults, stalls, report)
+    bent = straighten(lv, walkable, walk_adj, room, points, links, vaults, point_of, report)
+    unblock(lv, points, links, vaults, stalls, bent, report)
     return points, links, vaults, point_of
 
 
@@ -448,13 +448,14 @@ def straighten(lv: Level, walkable, walk_adj, room, points, links, vaults, point
     corner or through a gap off that line, and the bots' straight walk met the wall (on map 52 nearly half the stalls
     were on such links, which are 8% of them). Such a link goes through a new point at a place that both of its points
     see straight; one without such a place is left out when the points are joined another way not much longer, else
-    kept."""
+    kept. Returns the bent links' ends (places), which explain the stalls on them."""
     cells_of = {}
     for c, p in enumerate(point_of):
         if p >= 0:
             cells_of.setdefault(p, []).append(c)
     crooked = [key for key, (kind, _w) in links.items()
                if kind == K_WALK and not straight(lv, walkable, walk_adj, points[key[0]][0], points[key[1]][0])]
+    bent = [(WaysRound.place(lv, points, a), WaysRound.place(lv, points, b)) for a, b in crooked]
     via_point = {}  # cell -> its new point
     hard = []
     for pa, pb in crooked:
@@ -485,6 +486,7 @@ def straighten(lv: Level, walkable, walk_adj, room, points, links, vaults, point
     dropped = sum(rounds.leave_out(key) for key in hard)
     report(f"walk links round a corner: {len(crooked)}; {len(crooked) - len(hard)} through {len(via_point)} new point(s), "
            f"{dropped} left out (a way round), {len(hard) - dropped} kept")
+    return bent
 
 
 def sight_table(lv: Level, cells):
@@ -656,13 +658,27 @@ def trace_moves(paths):
     return moves
 
 
-def unblock(lv: Level, points, links, vaults, stalls, report=print):
+def passes(at, a, b, within):
+    """Whether the line from place a to place b (floors) passes within `within` m of a body's place `at` on its floor."""
+    (x, y, z), (ax, ay, az), (bx, by, bz) = at, a, b
+    dx, dy = bx - ax, by - ay
+    length2 = dx * dx + dy * dy
+    t = min(1.0, max(0.0, ((x - ax) * dx + (y - ay) * dy) / length2)) if length2 > 1e-9 else 0.0
+    return math.hypot(ax + t * dx - x, ay + t * dy - y) <= within and abs(az + t * (bz - az) + 1.0 - z) <= SAME_FLOOR
+
+
+def unblock(lv: Level, points, links, vaults, stalls, explained=(), report=print):
     """Something the survey cannot see (a prop: a table, a crate, a railing) or a link that a body set elsewhere made
     look walked: bots on their way stood stuck at the same place in the lab again and again. Links (walked or seen;
     vaults have their own way) whose line passes such a spot on its floor are left out wherever there is a way round,
-    however long (on map 52 bots stood 17 times at a link through a wall with a way round of 60 m)."""
+    however long (on map 52 bots stood 17 times at a link through a wall with a way round of 60 m). A stall on a link
+    that went round a corner (`explained`: straighten's) is left aside: the new point is its cure."""
     spots = []  # [x, y, z, count]
+    bent = 0
     for x, y, z in stalls:
+        if any(passes((x, y, z), a, b, STALL_NEAR) for a, b in explained):
+            bent += 1
+            continue
         for s in spots:
             if math.hypot(s[0] - x, s[1] - y) <= STALL_SAME and abs(s[2] - z) <= SAME_FLOOR:
                 s[3] += 1
@@ -670,23 +686,17 @@ def unblock(lv: Level, points, links, vaults, stalls, report=print):
         else:
             spots.append([x, y, z, 1])
     spots = [s for s in spots if s[3] >= STALL_LEAST]
-    if not spots:
-        return
-    rounds = WaysRound(lv, points, links, vaults)
     near, dropped = set(), 0
-    for key in list(links):
-        (ax, ay, az), (bx, by, bz) = rounds.place(lv, points, key[0]), rounds.place(lv, points, key[1])
-        dx, dy = bx - ax, by - ay
-        length2 = dx * dx + dy * dy
-        for x, y, z, _n in spots:
-            t = min(1.0, max(0.0, ((x - ax) * dx + (y - ay) * dy) / length2)) if length2 > 1e-9 else 0.0
-            if math.hypot(ax + t * dx - x, ay + t * dy - y) <= STALL_NEAR and abs(az + t * (bz - az) + 1.0 - z) <= SAME_FLOOR:
+    if spots:
+        rounds = WaysRound(lv, points, links, vaults)
+        for key in list(links):
+            a, b = rounds.place(lv, points, key[0]), rounds.place(lv, points, key[1])
+            if any(passes((x, y, z), a, b, STALL_NEAR) for x, y, z, _n in spots):
                 near.add(key)
-                break
-    for key in sorted(near):
-        dropped += rounds.leave_out(key, bounded=False)
-    report(f"stall spots (bots stuck {STALL_LEAST} times or more): {len(spots)}; links that pass them: {len(near)}, "
-           f"{dropped} left out, {len(near) - dropped} kept (no way round)")
+        for key in sorted(near):
+            dropped += rounds.leave_out(key, bounded=False)
+    report(f"stalls in the traces: {len(stalls)} ({bent} on a link that went round a corner); spots with {STALL_LEAST} or more: "
+           f"{len(spots)}; links that pass them: {len(near)}, {dropped} left out, {len(near) - dropped} kept (no way round)")
 
 
 def trace_stalls(paths):
