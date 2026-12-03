@@ -411,8 +411,16 @@ int GuardModules() {
         bool done = false;
         for (int i = 0; i < g_guardedCount && !done; ++i) done = g_guardedModules[i] == module;
         if (done) continue;
+        // The module is held while its entries are read: another thread may let go of it after the snapshot was taken
+        // (2026-12-03: a game start faulted on a library that was gone by the time its header was read).
+        HMODULE held = nullptr;
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)module, &held)) continue;
         int here = 0;
-        for (const Guarded& g : kGuarded) here += Redirect(module, g.dll, *g.real, g.ours);
+        if (held == module) {
+            for (const Guarded& g : kGuarded) here += Redirect(module, g.dll, *g.real, g.ours);
+        }
+        FreeLibrary(held);
+        if (held != module) continue;  // (something else is there now: the next snapshot shows it as it is)
         // (A module is only counted as done once the network library is known, so later loads are still looked at.)
         if (g_connect && g_guardedCount < (int)(sizeof g_guardedModules / sizeof g_guardedModules[0])) g_guardedModules[g_guardedCount++] = module;
         if (here) {
