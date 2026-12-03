@@ -64,21 +64,33 @@ static bool SaidOneOf(const char* name, const char* const* lines, int count) {
 }
 
 int main() {
-    // Lobby life: the first lobby of a game, then a match, then a lobby where one bot is gone and another came.
+    // Lobby life: the first lobby of a game, then a match, a lobby where one bot is gone, another match and a lobby where
+    // another came. (Lab word "chatall": the bots that never type would say their hello or bye only now and then. The chat
+    // keeps 25 s between fresh lines and drops a line that waited 9 s, so a bye and a hello at once would be one of them.)
+    g_words.insert("chatall");
     const char* first[] = {"Rook", "Vega", "Marlowe", "Quinn"};
     BanterLobby(true, first, 4, g_now);
     for (int i = 0; i < 400; ++i) BanterLobby(true, first, 4, g_now), BanterWork(g_now += 100);
     int lobbyLines = (int)g_said.size();
     CHECK(lobbyLines >= 1);
     for (const Said& said : g_said) CHECK(said.name == "Rook" || said.name == "Vega" || said.name == "Marlowe" || said.name == "Quinn");
+    static const char* const kBye[] = {"gtg", "cya", "bye all", "that's me for tonight", "gn", "o/", "later", "brb food", "dinner, bye", "gotta run",
+                                       "last one for me", "peace"};
+    static const char* const kHello[] = {"hi", "hey all", "o/", "evening", "yo", "hello", "sup", "back", "hey hey", "hiya", "heyo", "sup all",
+                                         "hey guys", "yo yo", "evening all", "made it"};
     BanterLobby(false, nullptr, 0, g_now);  // the match
+    Run(30000);
     g_said.clear();
-    const char* second[] = {"Rook", "Vega", "Marlowe", "Sable"};
-    for (int i = 0; i < 400; ++i) BanterLobby(true, second, 4, g_now), BanterWork(g_now += 100);
-    static const char* const kBye[] = {"gtg", "cya", "bye all", "that's me for tonight", "gn", "o/", "later", "brb food"};
-    static const char* const kHello[] = {"hi", "hey all", "o/", "evening", "yo", "hello", "sup", "back"};
-    CHECK(SaidOneOf("Quinn", kBye, 8));
-    CHECK(SaidOneOf("Sable", kHello, 8));
+    const char* second[] = {"Rook", "Vega", "Marlowe"};
+    for (int i = 0; i < 400; ++i) BanterLobby(true, second, 3, g_now), BanterWork(g_now += 100);
+    CHECK(SaidOneOf("Quinn", kBye, 12));
+    BanterLobby(false, nullptr, 0, g_now);
+    Run(30000);
+    g_said.clear();
+    const char* third[] = {"Rook", "Vega", "Marlowe", "Sable"};
+    for (int i = 0; i < 400; ++i) BanterLobby(true, third, 4, g_now), BanterWork(g_now += 100);
+    CHECK(SaidOneOf("Sable", kHello, 16));
+    g_words.erase("chatall");
     // Lobby life off, or chat off: nothing.
     BanterLobby(false, nullptr, 0, g_now);
     g_said.clear();
@@ -127,8 +139,9 @@ int main() {
     BanterMatchOver(g_now);
     Run(30000);
 
-    // Moods off: no grudge, no hunt, no huff, no Vendetta mood; the bot still talks.
+    // Moods off: no grudge, no hunt, no huff, no Vendetta mood; the bot still talks (one that talks: "chatall").
     g_settings.mood = false;
+    g_words.insert("chatall");
     BanterQuitAllowed(true);
     BanterJoined(4, "Juno", g_now);
     int moodless = 0;
@@ -146,6 +159,7 @@ int main() {
     static const char* const kSore[] = {"lucky", "really", "sure, why not", "that gun is broken", "lag", "from behind, of course", "i was reloading",
                                         "you again", "stop it", "ok i see how it is", "again?!", "this is getting personal", "leave me alone", "every time"};
     CHECK(!SaidOneOf("Juno", kSore, 14));
+    g_words.erase("chatall");
     g_settings.mood = true;
     BanterMatchOver(g_now);
     Run(30000);
