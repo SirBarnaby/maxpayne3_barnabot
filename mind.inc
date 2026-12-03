@@ -22,9 +22,9 @@
 // Lab words: nomind (the earlier fighting: standing bursts and a step between them), mindlog, way0/way1/way2/way3 (one
 // way of firing on the move: run and gun, walk-while-aiming, walk-while-shooting, steps and bursts), runbullets (run
 // and gun with real bullets from the first shot), nolook, nosprint, sprintall, notap, noflick, nochange, noidleroll,
-// standspray (a spray at an unseen shooter stands), aimfire (the aiming task of run and gun and of a moving spray
-// fires too, as in 1.2.0; also with brain = classic), quietturns (run and gun's aiming task with and without fire of its
-// own in turn).
+// tapunderfire (head shots under fire too, as before), standspray (a spray at an unseen shooter stands), aimfire (the
+// aiming task of run and gun and of a moving spray fires too, as in 1.2.0; also with brain = classic), quietturns (run
+// and gun's aiming task with and without fire of its own in turn).
 
 const uint32_t kTaskLookAtCoord = 0x7B784DD8;           // (body, x, y, z, ms, flags)
 const uint32_t kHasPedBeenDamagedByPed = 0xEA58F6FB;    // (body, other, 0)
@@ -339,8 +339,13 @@ void MindStartLeg(void* thread, Member& member, uint32_t handle, const Spot& her
     MindSure(thread, member, handle, target, now);
     const MindWay way = MindWayNow();
     const bool evading = now < mi.evadeUntil;
-    // A few aimed shots at the head (the strong ones, at range, when the game's task fires).
-    if (!evading && ms.tapPct && !g.mi.tapOff && !LabOption("notap") && member.lastDistance >= kTapFrom && Dice(100) < (uint32_t)ms.tapPct) {
+    // A few aimed shots at the head (the strong ones, at range, when the game's task fires), only while the opponent is
+    // not on to the bot: standing to aim at the head while hit or aimed at, bots stood still under fire 8 s a match on
+    // level 59 (2026-12-03 lab). Then it fights on the move. Lab word tapunderfire: they stand for them anyway.
+    const bool tap = !evading && ms.tapPct && !g.mi.tapOff && !LabOption("notap") && member.lastDistance >= kTapFrom && Dice(100) < (uint32_t)ms.tapPct;
+    if (tap && Alerted(member, target, now) && !LabOption("tapunderfire")) {
+        ++g.mi.tapsUnderFire;
+    } else if (tap) {
         const Spot aim = AimPoint(thread, targetHandle, Where(thread, targetHandle), true);
         ToolkitStand(thread, member, handle);
         Call(thread, kSetPedPerfectAccuracyOverride, handle, 1);
@@ -959,9 +964,10 @@ void MindSummary() {
             m.legs[w], (float)m.legMs[w] / 1000.0f / (float)m.legs[w], m.legsFired[w], m.rounds[w], m.legLooks[w], m.metres[w] / (float)m.legs[w],
             m.legsNowhere[w], m.hitsBy[w]);
     }
-    if (m.stands) {
-        Log("squad: mind: standing bursts %d: seen firing in %d, in %d of %d frames; %d hit(s) landed; head shots %d, seen firing in %d%s", m.stands,
-            m.standsFired, m.standRounds, m.standLooks, m.hitsStand, m.taps, m.tapsFired, m.tapOff ? ", switched off" : "");
+    if (m.stands || m.taps || m.tapsUnderFire) {
+        Log("squad: mind: standing bursts %d: seen firing in %d, in %d of %d frames; %d hit(s) landed; head shots %d, seen firing in %d%s; %d not "
+            "taken under fire", m.stands, m.standsFired, m.standRounds, m.standLooks, m.hitsStand, m.taps, m.tapsFired, m.tapOff ? ", switched off" : "",
+            m.tapsUnderFire);
     }
     if (m.shotsDriven) {
         Log("squad: mind: run and gun: %d shot(s) pulled, %d as real bullets; the game's fire command seen firing %d of %d times%s; %d reload(s); %d leg(s) "

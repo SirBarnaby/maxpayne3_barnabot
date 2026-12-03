@@ -96,7 +96,7 @@ struct MindMatch {
     float metres[kWayCount] = {};
     int stands = 0, standsFired = 0, standRounds = 0, standLooks = 0;
     unsigned long standMs = 0;
-    int taps = 0, tapsFired = 0, tapRounds = 0;
+    int taps = 0, tapsFired = 0, tapRounds = 0, tapsUnderFire = 0;  // (the last: head shots not taken, the bot under fire)
     bool tapOff = false;
     MindWay way = kWayRunGun;           // the way in use
     bool wayJudged[kWayCount] = {};
