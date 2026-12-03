@@ -878,8 +878,7 @@ void FallBackPartner(Member& member, const Spot& to, uint32_t threat, unsigned l
 // game's targetting; free aim locks on nobody), in every mode, and in a team game whether it carries a bag. Before
 // 2026-12-03 this was asked in team games only, so in deathmatch a bot shooting at the human from a crouch kept on
 // until it was hit, however long the human aimed back (situation 2 ends when the opponent aims at the bot).
-const uint32_t kIsPlayerTargettingAnything = 0x456DB50D, kIsPlayerTargettingPed = 0xDBE470DD;  // (player) (player, body)
-const unsigned long kHumanAimsMs = 3000;  // a bot aimed at stays alerted this long (as long as a hit: kHitAlertsMs)
+const unsigned long kHumanAimsMs = kHitAlertsMs;  // a bot aimed at stays alerted this long (as long as after a hit)
 void HumanLook(void* thread, unsigned long now) {
     BrainMatch& b = g.br;
     if (now - b.humanLook < 500 || !g.player || !Living(thread, g.player)) return;
@@ -896,19 +895,37 @@ void HumanLook(void* thread, unsigned long now) {
     if (!shooting && !locks) return;
     const Spot human = Where(thread, g.player);
     const float facing = Call(thread, kGetPedHeading, g.player).Float();
-    float best = 12.0f;
-    uint32_t chosen = kSlots, locked = kSlots;
+    uint32_t locked = kSlots, ahead[kSlots];
+    float aheadOff[kSlots];
+    int aheadCount = 0;
     for (uint32_t slot = 1; slot < kSlots; ++slot) {
         SlotInfo info;
         if (!BridgeSlot(slot, &info) || !info.active || !info.alive || info.joinState != 0 || (teams && info.team == team)) continue;
         const uint32_t other = BridgeSlotHandle(slot);
         if (!Living(thread, other)) continue;
         if (locks && locked == kSlots && Call(thread, kIsPlayerTargettingPed, playerId, other).Bool()) locked = slot;
-        if (!shooting) continue;
+        if (!shooting) {
+            if (locked != kSlots) break;  // (the lock was all there was to find)
+            continue;
+        }
         const Spot theirs = Where(thread, other);
         if (Between(human, theirs) > 50.0f) continue;
         const float off = AngleOff(facing, HeadingTo(human, theirs));
-        if (off < best && Call(thread, kHasPedClearLosToPed, g.player, other).Bool()) best = off, chosen = slot;
+        if (off >= 12.0f) continue;
+        ahead[aheadCount] = slot;
+        aheadOff[aheadCount++] = off;
+    }
+    // Whom it shoots at: of the opponents near the way it faces, the nearest to that way in its sight. Sight is asked
+    // nearest first and no further than needed (a sight test is one of the costliest commands).
+    uint32_t chosen = kSlots;
+    while (aheadCount > 0 && chosen == kSlots) {
+        int nearest = 0;
+        for (int i = 1; i < aheadCount; ++i) {
+            if (aheadOff[i] < aheadOff[nearest]) nearest = i;
+        }
+        if (Call(thread, kHasPedClearLosToPed, g.player, BridgeSlotHandle(ahead[nearest])).Bool()) chosen = ahead[nearest];
+        --aheadCount;
+        ahead[nearest] = ahead[aheadCount], aheadOff[nearest] = aheadOff[aheadCount];
     }
     if (chosen != kSlots && teams) b.humanTarget = chosen, b.humanTargetUntil = now + 4000;
     const uint32_t aimsAt = locked != kSlots ? locked : chosen;

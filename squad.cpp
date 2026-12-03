@@ -42,6 +42,7 @@ const uint32_t kSpawnGrenade = 0x34E8E337, kGrenade = 0xE973717C;  // (body, wea
 const uint32_t kTaskGoToCoordWhileAimingAtPed = 0x19E32C2E, kSetPedShootRate = 0xFB301746;
 const uint32_t kTaskCombatMoveToCoverCoords = 0xC219CD65, kIsPedInCover = 0x972C5A8B;  // (body, x, y, z, the opponent)
 const uint32_t kIsPedShooting = 0xE7C3405E;
+const uint32_t kIsPlayerTargettingAnything = 0x456DB50D, kIsPlayerTargettingPed = 0xDBE470DD;  // (player) (player, body)
 const uint32_t kTaskGoToCoordWhileShooting = 0x424FED42;  // (body, x, y, z, number, float, float, opponent, yes/no)
 // How a fighter fires: its own pattern (on/off), shots in a burst (from, to), seconds between two shots and between
 // two bursts (from, to), and "every shot goes where it aims" (on/off). All plain setters of the fighter's AI record.
@@ -963,6 +964,16 @@ Spot Where(void* thread, uint32_t handle) {
 bool Living(void* thread, uint32_t handle) {
     return Call(thread, kDoesPedExist, handle).Bool() && !Call(thread, kIsPedDead, handle).Bool();
 }
+
+// Sets a body down elsewhere. Its walk map trail (`walker`: its slot, the human's 0) ends there: the way from where it
+// was is no walk (hops taken for walks made links into walls).
+void SetBodyAt(void* thread, uint32_t handle, const Spot& to, int walker) {
+    Call(thread, kSetPedCoordsNoOffset, handle, to.x, to.y, to.z);
+    WalkMapLost(walker);
+}
+
+// A point taken out of the walk map (its file keeps the place at (0, 0)).
+bool TakenOut(const Spot& at) { return std::fabs(at.x) < 0.01f && std::fabs(at.y) < 0.01f; }
 
 uint32_t Dice(uint32_t sides);
 uint32_t Called(const Member& member, int team, const Spot& here);
@@ -2292,9 +2303,9 @@ bool FollowTrail(void* thread, Member& member, uint32_t handle, const Spot& here
     return true;
 }
 
-// The bot got nowhere on its route. True when the link it was on was taken out of the walk map (on the nav data: out
-// of routes for a while); either way the route is planned again.
-bool DropLink(Member& member, const Spot& here, unsigned long now) {
+// The bot got nowhere on its route: the link it was on is taken out of the walk map (on the nav data: out of routes for
+// a while), and the route is planned again.
+void DropLink(Member& member, const Spot& here, unsigned long now) {
     bool onLink = member.routeNext > 0 && member.routeNext < member.routeCount;
     int next = member.routeNext;
     // A bot that stood by a point on a raised part beside it has "reached" it from below (the circling rule) and is
@@ -2307,7 +2318,8 @@ bool DropLink(Member& member, const Spot& here, unsigned long now) {
     const int a = onLink ? member.route[next - 1] : -1, b = onLink ? member.route[next] : -1;
     const Spot at = onLink ? member.routeAt[next - 1] : Spot{}, to = onLink ? member.routeAt[next] : Spot{};
     // Only a link the bot stands on is to blame (the game may have put the bot elsewhere: a round start does).
-    onLink = onLink && OffLine(here, at, to) <= kOnLink && std::fabs(here.z - at.z) <= kOnLink;
+    const float off = onLink ? OffLine(here, at, to) : 0.0f;
+    onLink = onLink && off <= kOnLink && std::fabs(here.z - at.z) <= kOnLink;
     if (member.routeNav) {
         // The nav data's links were all measured: what stops a bot on one is something the survey cannot see (a prop,
         // a barrier of the present round, a body lying there). That link and every other one that passes the place
@@ -2315,12 +2327,9 @@ bool DropLink(Member& member, const Spot& here, unsigned long now) {
         // links beside this one too, and the next route led into it again. Off the link's line the bot may only have
         // cut a corner of a straight stretch: the first time it then only goes point by point.
         member.routeCount = 0;
-        if (!member.careful && !(onLink && OffLine(here, at, to) <= kOnLine)) {
-            member.careful = true;
-            return false;
-        }
+        const bool cutCorner = !member.careful && off > kOnLine;
         member.careful = true;
-        if (!onLink) return false;
+        if (!onLink || cutCorner) return;
         float dx = to.x - here.x, dy = to.y - here.y;
         if (dx * dx + dy * dy < kBlockedAhead * kBlockedAhead) dx = to.x - at.x, dy = to.y - at.y;  // (at the link's end: its way)
         const float length = std::sqrt(dx * dx + dy * dy);
@@ -2333,7 +2342,7 @@ bool DropLink(Member& member, const Spot& here, unsigned long now) {
             Log("squad: %s could not get along the nav data from (%.1f, %.1f, %.1f) to (%.1f, %.1f, %.1f); that link and %d beside it are left out of routes for %lu s",
                 member.name, at.x, at.y, at.z, to.x, to.y, to.z, beside, out / 1000);
         }
-        return true;
+        return;
     }
     // On a link that somebody walked the bot may only have cut a corner of a straight stretch: the first time it
     // tries again point by point. A link that was only seen, or a guess of the route's, goes at once.
@@ -2342,9 +2351,9 @@ bool DropLink(Member& member, const Spot& here, unsigned long now) {
     member.routeCount = 0;
     if (!seen && !member.careful) {
         member.careful = true;
-        return false;
+        return;
     }
-    if (!onLink) return false;
+    if (!onLink) return;
     const bool shut = !guessed && WalkMapShut(a, b, kLinkShutMs);
     if (g.linksLogged < 40) {
         ++g.linksLogged;
@@ -2353,7 +2362,6 @@ bool DropLink(Member& member, const Spot& here, unsigned long now) {
             shut ? "left out of routes for a while" : "taken out of the walk map");
     }
     if (!shut) WalkMapUnlink(a, b);
-    return true;
 }
 
 // A ledge that a player gets onto with the climb key (a raised part beside the ground, a low wall): no walking order
@@ -2477,7 +2485,7 @@ bool Unstick(void* thread, Member& member, uint32_t handle, unsigned long now) {
             watched ? "walks to" : "is set on", Between(here, to), farther ? " (the last one, nearer by, did not help)" : watched ? " (the human can see it)" : "");
         Call(thread, kClearPedTasksImmediately, handle);
         if (watched) Call(thread, kTaskGoStraightToCoord, handle, to.x, to.y, to.z, kSlowPace, 5000);
-        else Call(thread, kSetPedCoordsNoOffset, handle, to.x, to.y, to.z), WalkMapLost((int)member.slot);  // (no walk: its trail ends here)
+        else SetBodyAt(thread, handle, to, (int)member.slot);
         if (watched) member.holdUntil = now + kStepAsideMs;
         member.orderedCount = 0;
         member.hopSpot = watched ? here : to;  // (a walk that did not get it away counts as a hop that did not help)
@@ -2514,8 +2522,7 @@ bool Unstick(void* thread, Member& member, uint32_t handle, unsigned long now) {
     const Spot* to = member.spawnKnown ? &member.spawnSpot : g.placeCount ? &g.places[Dice(g.placeCount)] : nullptr;
     Log("squad: %s was stuck at (%.1f, %.1f, %.1f) and is %s", member.name, here.x, here.y, here.z,
         to ? "put back where a body appeared" : "freed from what it was doing");
-    if (to) Call(thread, kSetPedCoordsNoOffset, handle, to->x, to->y, to->z);
-    WalkMapLost((int)member.slot);
+    if (to) SetBodyAt(thread, handle, *to, (int)member.slot);
     member.stalls = 0;
     member.routeCount = 0;
     member.doing = Doing::Nothing;
@@ -2822,7 +2829,7 @@ bool PlayBombs(void* thread, Member& member, uint32_t handle, const Spot& here, 
     if (test && work && ordinal == 0 && Between(here, spots[bomb]) > kBombReach && now - member.labSetAt >= kLabSetEveryMs) {
         member.labSetAt = now;
         Log("squad: lab: %s is set on bomb site %d", member.name, bomb);
-        Call(thread, kSetPedCoordsNoOffset, handle, spots[bomb].x, spots[bomb].y, spots[bomb].z + 1.0f);
+        SetBodyAt(thread, handle, {spots[bomb].x, spots[bomb].y, spots[bomb].z + 1.0f}, (int)member.slot);
         return true;
     }
     const float fightWithin = Between(here, spots[bomb]) > kBombGuard ? kWorkFightWithin : kGoalFightWithin;
@@ -3022,13 +3029,12 @@ void LearnTour(void* thread, unsigned long now) {
     const int points = WalkMapPoints(), step = points > 400 ? points / 400 : 1;
     for (int i = 0; i < points; i += step) {
         const Spot at = WalkMapSpot(i);
-        const float far = farness(at);
+        const float far = TakenOut(at) ? 0.0f : farness(at);
         if (far > bestFar) bestFar = far, best = at;
     }
     if (bestFar < 15.0f) return;  // (all known ground is near places been at already)
     Call(thread, kClearPedTasksImmediately, g.player);
-    Call(thread, kSetPedCoordsNoOffset, g.player, best.x, best.y, best.z + 0.5f);
-    WalkMapLost(0);
+    SetBodyAt(thread, g.player, {best.x, best.y, best.z + 0.5f}, 0);
     g.tourBeen[g.tourBeenCount < kTourMemory ? g.tourBeenCount++ : g.tourStops % kTourMemory] = best;
     ++g.tourStops;
     Log("squad: lab: learning tour stop %d: the lab player is moved to (%.1f, %.1f, %.1f), %.0f m from every place it has been (%d point(s) known)",
@@ -3063,8 +3069,7 @@ bool Floored(void* thread, Member& member, uint32_t handle, unsigned long now) {
     Log("squad: %s %s at (%.1f, %.1f, %.1f) and is set on (%.1f, %.1f, %.1f), where bodies appear and the map has floor", member.name, why, at.x,
         at.y, at.z, to->x, to->y, to->z);
     Call(thread, kClearPedTasksImmediately, handle);
-    Call(thread, kSetPedCoordsNoOffset, handle, to->x, to->y, to->z);
-    WalkMapLost((int)member.slot);
+    SetBodyAt(thread, handle, *to, (int)member.slot);
     member.routeCount = 0;
     member.doing = Doing::Nothing;
     member.target = kSlots;
@@ -3591,9 +3596,8 @@ bool GoesNowhere(void* thread, Member& member, uint32_t handle, const Spot& here
         member.name, member.nowhereSpot.x, member.nowhereSpot.y, member.nowhereSpot.z, (now - member.nowhereSince) / 1000, DoingText(member),
         to->x, to->y, to->z);
     Call(thread, kClearPedTasksImmediately, handle);
-    Call(thread, kSetPedCoordsNoOffset, handle, to->x, to->y, to->z);
+    SetBodyAt(thread, handle, *to, (int)member.slot);
     if (member.target < kSlots) member.leaveAloneUntil[member.target] = now + kNowhereLeavesMs;
-    WalkMapLost((int)member.slot);
     member.stalls = 0;
     member.routeCount = 0;
     member.doing = Doing::Nothing;
@@ -4909,18 +4913,15 @@ bool SquadLabPlayerNear(void* thread, float x, float y, float within) {
     const Spot here = Where(thread, g.player), aim{x, y, here.z};
     Spot best{};
     float bestFar = within;
-    bool found = false;
     auto consider = [&](const Spot& at) {
-        if (std::fabs(at.x) < 0.01f && std::fabs(at.y) < 0.01f) return;  // (a point taken out of the walk map)
         const float far = BetweenFlat(at, aim);
-        if (far < bestFar) bestFar = far, best = at, found = true;
+        if (far < bestFar && !TakenOut(at)) bestFar = far, best = at;
     };
     for (int i = 0; i < g.placeCount; ++i) consider(g.places[i]);
     for (int i = 0, points = WalkMapPoints(); i < points; ++i) consider(WalkMapSpot(i));
-    if (!found || BetweenFlat(best, here) < kSamePlace) return false;
+    if (bestFar >= within || BetweenFlat(best, here) < kSamePlace) return false;
     Call(thread, kClearPedTasksImmediately, g.player);
-    Call(thread, kSetPedCoordsNoOffset, g.player, best.x, best.y, best.z + 0.5f);
-    WalkMapLost(0);
+    SetBodyAt(thread, g.player, {best.x, best.y, best.z + 0.5f}, 0);
     return true;
 }
 

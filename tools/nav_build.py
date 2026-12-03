@@ -40,6 +40,7 @@ import numpy as np
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import survey_map  # (same folder)
+import trace_score  # (same folder: the trace's words for what a bot does)
 
 CROUCH_ROOM = 1.0
 STAND_ROOM = 1.8
@@ -56,7 +57,7 @@ WALKED_STRIDE = 2.0       # m: the longest move between two of a fighter's place
 WALKED_LEAST = 12         # cells a piece of such floor needs on its own (a crate a fighter stood on is no walkway)
 STALL_STILL_MS = 2500      # a bot on its way that stood this long within STALL_ROOM m before it tried a climb was stuck
 STALL_ROOM = 0.15
-STALL_DOINGS = {1, 4, 8}   # on its way: exploring, on a learned route, after a goal of its mode (trace_score.py DOING)
+STALL_DOINGS = {trace_score.DOING.index(d) for d in ("exploring", "following a learned route", "after a goal of its mode")}  # on its way
 STALL_AHEAD = 0.5          # m: what stopped it is this far ahead of its place (along its heading)
 STALL_SAME = 1.0           # m: stalls this near each other are at one spot; a spot needs STALL_LEAST of them
 STALL_LEAST = 2
@@ -123,11 +124,8 @@ class Level:
         cell, open toward its neighbours on that floor. Returns how many surfaces it added."""
         new = {}  # (ix, iy) -> [floor z]
         for a, b in stretches:
-            steps = max(1, math.ceil(math.dist(a[:2], b[:2]) / (self.step / 2)))
-            for k in range(steps + 1):
-                f = k / steps
-                x, y, z = (a[i] + (b[i] - a[i]) * f for i in range(3))
-                ix, iy, z = round((x - self.x0) / self.step), round((y - self.y0) / self.step), z - 1.0
+            for f, ix, iy in self.along(a, b):
+                z = a[2] + (b[2] - a[2]) * f - 1.0
                 if self.same_floor(ix, iy, z) >= 0:
                     continue
                 floors = new.setdefault((ix, iy), [])
@@ -161,6 +159,18 @@ class Level:
     def xy(self, c):
         ix, iy = self.cells[c][0], self.cells[c][1]
         return self.x0 + ix * self.step, self.y0 + iy * self.step
+
+    def cell_at(self, x, y):
+        """The column (ix, iy) a place is in."""
+        return round((x - self.x0) / self.step), round((y - self.y0) / self.step)
+
+    def along(self, a, b):
+        """Every half cell along the line from place a to place b, both ends included: (f, ix, iy), f being how far
+        along it (0 at a, 1 at b)."""
+        steps = max(1, math.ceil(math.dist(a[:2], b[:2]) / (self.step / 2)))
+        for k in range(steps + 1):
+            f = k / steps
+            yield (f, *self.cell_at(a[0] + (b[0] - a[0]) * f, a[1] + (b[1] - a[1]) * f))
 
     def same_floor(self, ix, iy, z):
         best, bd = -1, SAME_FLOOR + 1e-6
@@ -233,7 +243,7 @@ def pieces(n, links):
 
 def nearest_point(lv: Level, kept, point_of, x, y, z_body, within=2):
     """The point whose floor holds a body standing at (x, y, z_body), or -1."""
-    ix, iy = round((x - lv.x0) / lv.step), round((y - lv.y0) / lv.step)
+    ix, iy = lv.cell_at(x, y)
     best, bd = -1, 9e9
     for dx in range(-within, within + 1):
         for dy in range(-within, within + 1):
@@ -245,20 +255,39 @@ def nearest_point(lv: Level, kept, point_of, x, y, z_body, within=2):
     return best
 
 
-def build(lv: Level, walk_points, trace_points, report=print, evidence=(), stalls=()):
+def walk_graph(lv: Level):
+    """The cells a body fits on (walkable), the walks between neighbouring ones (walk_adj: no wall between) and the
+    vaults (a waist-high wall or a low obstacle between: (a, b, x, y, z) over it)."""
     n = len(lv.cells)
     walkable = [lv.cells[c][3] >= CROUCH_ROOM for c in range(n)]
     walk_adj = [[] for _ in range(n)]
-    vault_edges = []   # (a, b, x, y, z)
+    vault_edges = []
     for a, b, bits in lv.neighbours():
         if not (walkable[a] and walkable[b]):
             continue
         if bits == 0:
             walk_adj[a].append(b)
             walk_adj[b].append(a)
-        elif not bits & HIGH:  # a waist-high wall or a low obstacle: vaulted over
+        elif not bits & HIGH:
             (ax, ay), (bx, by) = lv.xy(a), lv.xy(b)
             vault_edges.append((a, b, (ax + bx) / 2, (ay + by) / 2, max(lv.cells[a][2], lv.cells[b][2])))
+    return walkable, walk_adj, vault_edges
+
+
+def point_flags(lv: Level, room, c):
+    """A point's flags from its cell: room to stand, little room around."""
+    return (F_STAND if lv.cells[c][3] >= STAND_ROOM else 0) | (F_EDGE if room[c] <= 1 else 0)
+
+
+def place_of(lv: Level, points, p):
+    """Point p's place (on its floor)."""
+    c = points[p][0]
+    return (*lv.xy(c), lv.cells[c][2])
+
+
+def build(lv: Level, walk_points, trace_points, report=print, evidence=(), stalls=()):
+    n = len(lv.cells)
+    walkable, walk_adj, vault_edges = walk_graph(lv)
     tops = wall_tops(lv, walkable)
     vault_edges += tops
     # The pieces fighters reach: pieces of floor joined by walks and vaults that hold a walk map point or a trace place.
@@ -268,7 +297,7 @@ def build(lv: Level, walk_points, trace_points, report=print, evidence=(), stall
     held = {}
     places = walk_points + trace_points
     for (x, y, z) in places:
-        ix, iy = round((x - lv.x0) / lv.step), round((y - lv.y0) / lv.step)
+        ix, iy = lv.cell_at(x, y)
         c = -1
         for dx, dy in ((0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)):
             c = lv.same_floor(ix + dx, iy + dy, z - 1.0)
@@ -329,8 +358,7 @@ def build(lv: Level, walk_points, trace_points, report=print, evidence=(), stall
             gy = sum(lv.xy(a)[1] for a in group) / len(group)
             best = max(group, key=lambda a: (room[a], -math.hypot(lv.xy(a)[0] - gx, lv.xy(a)[1] - gy)))
             p = len(points)
-            flags = (F_STAND if lv.cells[best][3] >= STAND_ROOM else 0) | (F_EDGE if room[best] <= 1 else 0)
-            points.append([best, flags])
+            points.append([best, point_flags(lv, room, best)])
             for a in group:
                 point_of[a] = p
     # Links between the points of neighbouring squares (and of pieces of one square joined round a corner).
@@ -360,10 +388,17 @@ def build(lv: Level, walk_points, trace_points, report=print, evidence=(), stall
             vaults[key] = (w, x, y, z)
     # Ways fighters were seen to go that the survey cannot tell (stairs, ramps, drops, ladders, doors): the walk map's
     # walked links and a fighter's moves between neighbouring places of a trace, joining points that are not joined yet.
+    # (Each place is the end of one move and the start of the next, and many moves are a fighter standing still: the
+    # point of a place is looked up once.)
     seen_links = 0
+    point_at = {}
     for (a, b) in evidence:
-        pa = nearest_point(lv, kept, point_of, *a)
-        pb = nearest_point(lv, kept, point_of, *b)
+        if a == b:
+            continue
+        for place in (a, b):
+            if place not in point_at:
+                point_at[place] = nearest_point(lv, kept, point_of, *place)
+        pa, pb = point_at[a], point_at[b]
         if pa < 0 or pb < 0 or pa == pb:
             continue
         key = (min(pa, pb), max(pa, pb))
@@ -385,15 +420,10 @@ class WaysRound:
         self.links = links
         self.near = {}
         for a, b in list(links) + list(vaults):
-            pa, pb = self.place(lv, points, a), self.place(lv, points, b)
+            pa, pb = place_of(lv, points, a), place_of(lv, points, b)
             length = math.dist(pa, pb)
             self.near.setdefault(a, {})[b] = length
             self.near.setdefault(b, {})[a] = length
-
-    @staticmethod
-    def place(lv: Level, points, p):
-        c = points[p][0]
-        return (*lv.xy(c), lv.cells[c][2])
 
     def leave_out(self, key, bounded=True) -> bool:
         """Takes the link (a key of `links`) out when there is a way round, not much longer when `bounded`; whether it
@@ -424,13 +454,9 @@ def straight(lv: Level, walkable, walk_adj, a, b):
     """Whether a body walks from cell a to cell b in a straight line: every half cell along it (at the height between
     the two) lies on a walkable cell joined to the one before with no wall between (diagonally: through a cell beside
     both)."""
-    (ax, ay), (bx, by) = lv.xy(a), lv.xy(b)
     za, zb = lv.cells[a][2], lv.cells[b][2]
-    steps = max(1, math.ceil(math.hypot(bx - ax, by - ay) / (lv.step / 2)))
     prev = a
-    for k in range(1, steps + 1):
-        f = k / steps
-        ix, iy = round((ax + (bx - ax) * f - lv.x0) / lv.step), round((ay + (by - ay) * f - lv.y0) / lv.step)
+    for f, ix, iy in itertools.islice(lv.along(lv.xy(a), lv.xy(b)), 1, None):
         c = lv.same_floor(ix, iy, za + (zb - za) * f)
         if c < 0 or not walkable[c]:
             return False
@@ -455,7 +481,7 @@ def straighten(lv: Level, walkable, walk_adj, room, points, links, vaults, point
             cells_of.setdefault(p, []).append(c)
     crooked = [key for key, (kind, _w) in links.items()
                if kind == K_WALK and not straight(lv, walkable, walk_adj, points[key[0]][0], points[key[1]][0])]
-    bent = [(WaysRound.place(lv, points, a), WaysRound.place(lv, points, b)) for a, b in crooked]
+    bent = [(place_of(lv, points, a), place_of(lv, points, b)) for a, b in crooked]
     via_point = {}  # cell -> its new point
     hard = []
     for pa, pb in crooked:
@@ -476,7 +502,7 @@ def straighten(lv: Level, walkable, walk_adj, room, points, links, vaults, point
         w = links.pop((pa, pb))[1]
         if v not in via_point:
             via_point[v] = len(points)
-            points.append([v, (F_STAND if lv.cells[v][3] >= STAND_ROOM else 0) | (F_EDGE if room[v] <= 1 else 0)])
+            points.append([v, point_flags(lv, room, v)])
         pv = via_point[v]
         for p in (pa, pb):
             key = (min(p, pv), max(p, pv))
@@ -624,31 +650,27 @@ def read_walk(path):
     return points, [(a, b) for a, b in links if b < count]
 
 
-def read_trace_tracks(path, every=5):
-    """Each fighter's places, every `every` samples (a sample is about 0.14 s), while on its feet: lists of (t, x, y, z)."""
+def read_trace_tracks(path):
+    """Each fighter's places, one a sample (about 0.14 s apart): lists of (t, x, y, z), None while it was off its feet."""
     tracks = {}
-    count = {}
     with open(path) as f:
         for line in f:
             if not line.startswith("S "):
                 continue
             p = line.split()
-            slot = int(p[2])
-            count[slot] = count.get(slot, 0) + 1
-            if count[slot] % every:
-                continue
+            track = tracks.setdefault(int(p[2]), [])
             flags = int(p[8], 16)
             if flags & (0x4 | 0x8 | 0x1000 | 0x40 | 0x8000 | 0x4000):  # in the air, ragdoll, down, diving, vaulting, rolling
-                tracks.setdefault(slot, []).append(None)
+                track.append(None)
                 continue
-            tracks.setdefault(slot, []).append((int(p[1]), float(p[3]), float(p[4]), float(p[5])))
+            track.append((int(p[1]), float(p[3]), float(p[4]), float(p[5])))
     return list(tracks.values())
 
 
-def trace_moves(paths):
-    """Fighters' moves in the traces: pairs of neighbouring places (every sample) that a fighter walked between."""
+def trace_moves(tracks):
+    """Fighters' moves in the traces: pairs of neighbouring places that a fighter walked between."""
     moves = []
-    for tr in (tr for t in paths for tr in read_trace_tracks(t, every=1)):
+    for tr in tracks:
         for q0, q1 in itertools.pairwise(tr):
             if not (q0 and q1) or q1[0] - q0[0] > MOVE_GAP_MS:
                 continue
@@ -690,7 +712,7 @@ def unblock(lv: Level, points, links, vaults, stalls, explained=(), report=print
     if spots:
         rounds = WaysRound(lv, points, links, vaults)
         for key in list(links):
-            a, b = rounds.place(lv, points, key[0]), rounds.place(lv, points, key[1])
+            a, b = place_of(lv, points, key[0]), place_of(lv, points, key[1])
             if any(passes((x, y, z), a, b, STALL_NEAR) for x, y, z, _n in spots):
                 near.add(key)
         for key in sorted(near):
@@ -752,8 +774,8 @@ def main(argv) -> int:
     walk_all, walk_links = read_walk(a.walk) if a.walk else ([], [])
     walk = [p for p in walk_all if p]
     tracks = [tr for t in a.trace for tr in read_trace_tracks(t)]
-    trace = [(x, y, z) for tr in tracks for q in tr if q for (_t, x, y, z) in [q]]
-    evidence = [(walk_all[i], walk_all[j]) for i, j in walk_links if walk_all[i] and walk_all[j]] + trace_moves(a.trace)
+    trace = [(x, y, z) for tr in tracks for q in tr[4::5] if q for (_t, x, y, z) in [q]]  # (every fifth place: 0.7 s apart)
+    evidence = [(walk_all[i], walk_all[j]) for i, j in walk_links if walk_all[i] and walk_all[j]] + trace_moves(tracks)
     added = lv.add_walked([(p, q) for p, q in evidence if math.dist(p[:2], q[:2]) <= WALKED_STRIDE and abs(p[2] - q[2]) <= SAME_FLOOR] +
                           [(p, p) for p in walk])
     print(f"walked floor: {added} surface(s) under fighters' places where the survey met none")
@@ -821,11 +843,7 @@ def selftest() -> int:
     walked = [(0.5 + 0.3 * i, 1.5, 1.0) for i in range(MIN_PLACES + 1)]
     seen_report = []
     pts, links, vaults, point_of = build(lv, walked, [], report=seen_report.append, evidence=())
-    walkable = [c[3] >= CROUCH_ROOM for c in lv.cells]
-    walk_adj = [set() for _ in lv.cells]
-    for a, b, bits in lv.neighbours():
-        if bits == 0:
-            walk_adj[a].add(b), walk_adj[b].add(a)
+    walkable, walk_adj, _vaults = walk_graph(lv)
     assert len(pts) == 3, (pts, seen_report)
     assert all(straight(lv, walkable, walk_adj, pts[a][0], pts[b][0]) for (a, b), (kind, _w) in links.items() if kind == K_WALK), links
     assert len(set(pieces(len(pts), list(links) + list(vaults)))) == 1, "the new point joins the two squares"

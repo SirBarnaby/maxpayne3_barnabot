@@ -76,6 +76,18 @@ struct Mind {
     unsigned long speedAt = 0;          // the last look at its speed (MindMatch)
 };
 
+// A lab comparison of two ways of giving the aiming task on run and gun legs, tried in turn (a lab word): per way
+// (0 or 1), legs, metres and time on them.
+struct LegTrial {
+    int legs[2] = {};
+    float metres[2] = {};
+    unsigned long ms[2] = {};
+    uint32_t turn = 0;
+    bool Next() { return (turn++ & 1) != 0; }  // (the way of the next leg: each in turn)
+    void Add(int i, float moved, unsigned long took) { ++legs[i], metres[i] += moved, ms[i] += took; }
+    float Speed(int i) const { return ms[i] ? metres[i] / ((float)ms[i] / 1000.0f) : 0.0f; }
+};
+
 struct MindMatch {
     // The ways of fighting, as measured: legs, legs that fired at least a round, rounds, time, metres; standing too.
     // (Firing is judged by looking whether the body shoots at each tick: a bot's rounds are not counted down by the game.)
@@ -104,19 +116,15 @@ struct MindMatch {
     int runPace = 0, paceSamples[2] = {};
     float paceSum[2] = {};
     int hitsBy[kWayCount] = {}, hitsStand = 0, hitsOther = 0;
-    // The aiming task's two ways of going (by the game's routes, straight), tried in turn (bot rework M1): legs, metres,
-    // time, legs that went nowhere, legs cut short because the body stopped; leg places taken from the nav data.
-    int aimLegs[2] = {}, aimNowhere[2] = {}, aimStalls[2] = {};
-    float aimMetres[2] = {};
-    unsigned long aimMs[2] = {};
-    uint32_t aimTurn = 0;
+    // The aiming task's two ways of going (by the game's routes, straight), tried in turn (bot rework M1), with the legs
+    // that went nowhere and those cut short because the body stopped; leg places taken from the nav data.
+    LegTrial aim;
+    int aimNowhere[2] = {}, aimStalls[2] = {};
     int navLegs = 0;
-    // The aiming task with its own fire and without (AimQuiet), tried in turn with lab word quietturns: legs, metres,
-    // time, and looks at the body's speed half a second apart and how many of them found it still.
-    int quietLegs[2] = {}, quietLooks[2] = {}, quietStill[2] = {};
-    float quietMetres[2] = {};
-    unsigned long quietMs[2] = {};
-    uint32_t quietTurn = 0;
+    // The aiming task with its own fire and without (AimQuiet), tried in turn with lab word quietturns, with looks at the
+    // body's speed half a second apart and how many of them found it still.
+    LegTrial quiet;
+    int quietLooks[2] = {}, quietStill[2] = {};
     // The rework's situations: aimed shots from a crouch at an opponent that had not noticed the bot (2; cut short when
     // it did), ways out of the line of someone unseen who hit it (3), and turns to a more urgent opponent among several
     // in sight (5).

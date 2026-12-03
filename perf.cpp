@@ -2,8 +2,10 @@
 
 #include <windows.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstdio>
+#include <iterator>
 
 #include "gamecode.h"
 #include "log.h"
@@ -13,9 +15,23 @@ namespace kex {
 namespace {
 
 const unsigned long kReportEveryMs = 10000;
-const char* const kNames[] = {"squad", "think", "target", "menu", "lobby rows", "chat", "board", "bridge", "walk save", "unlock keys", "bridge waits", "session watch", "lobby step", "session read", "session ui", "session tail", "frame", "trace",
-                              "squad frame", "routes", "hiding", "fight legs", "sight lines", "own bullets", "outfits"};
-static_assert(sizeof kNames / sizeof kNames[0] == (int)PerfPart::Count, "a name per part");
+// Each part: its name in the report, and what it is. Outermost: measured inside no other part (together these are all
+// of the plugin's work: board runs after the squad's work, chat inside the menu's, the session and lobby steps inside
+// the bridge's or the squad's, the squad frame inside the frame, every other part inside the squad's work or the squad
+// frame). Bots: the bots' own work (the report's first line). BotsAll: inside no other part of the bots' (together these
+// are all of the bots' work).
+enum : uint8_t { kOutermost = 1, kBots = 2, kBotsAll = 4 };
+const struct {
+    const char* name;
+    uint8_t is;
+} kParts[] = {
+    {"squad", kOutermost | kBots | kBotsAll}, {"think", kBots}, {"target", kBots}, {"menu", kOutermost}, {"lobby rows", 0}, {"chat", 0},
+    {"board", kOutermost}, {"bridge", kOutermost}, {"walk save", 0}, {"unlock keys", 0}, {"bridge waits", 0}, {"session watch", 0},
+    {"lobby step", 0}, {"session read", 0}, {"session ui", 0}, {"session tail", 0}, {"frame", kOutermost}, {"trace", kBots},
+    {"squad frame", kBots | kBotsAll}, {"routes", kBots}, {"hiding", kBots}, {"fight legs", kBots}, {"sight lines", kBots},
+    {"own bullets", kBots}, {"outfits", kBots},
+};
+static_assert(sizeof kParts / sizeof kParts[0] == (int)PerfPart::Count, "a row per part");
 
 struct Part {
     std::atomic<uint64_t> total{0}, longest{0};
@@ -43,46 +59,26 @@ struct CommandTime {
     uint32_t calls;
     uint64_t ticks;
 };
+bool Costlier(const CommandTime& a, const CommandTime& b) { return a.ticks > b.ticks; }
 const int kCommandTimes = 256;  // (a power of two: open addressing)
 CommandTime g_commandTimes[kCommandTimes];
 std::atomic<long> g_reporting{0};
-// The piece of work watched for slowness (PerfSlowStart): the parts' totals when it began, and its own commands.
+// The piece of work watched for slowness (PerfSlowStart): the parts' totals when it began, its own commands, and its
+// marks (PerfSlowMark), its start and its end counting as marks.
 struct SlowPiece {
     bool open = false;
-    uint64_t start = 0;
     uint64_t parts[(int)PerfPart::Count] = {};
     CommandTime commands[16] = {};
     uint32_t calls = 0;
     uint64_t ticks = 0;
-    const char* markLabel[24] = {};
-    uint64_t markAt[24] = {};
-    int marks = 0;
+    struct Mark {
+        const char* label;
+        uint64_t at;
+    } marks[26] = {};
+    int markCount = 0;
 };
 SlowPiece g_slow;
 DWORD g_slowSaidAt = 0;
-
-// The parts measured inside no other one: together they are all of the plugin's work. (Board runs after the squad's
-// work, chat inside the menu's, the session and lobby steps inside the bridge's or the squad's, the squad frame inside
-// the frame, and every other part inside the squad's work or the squad frame.)
-bool Outermost(PerfPart part) {
-    switch (part) {
-        case PerfPart::Squad: case PerfPart::Menu: case PerfPart::Board: case PerfPart::Frame: case PerfPart::Bridge:
-            return true;
-        default:
-            return false;
-    }
-}
-
-// The parts of the bots' own work (the first of the report's two lines).
-bool BotPart(PerfPart part) {
-    switch (part) {
-        case PerfPart::Squad: case PerfPart::Think: case PerfPart::Choose: case PerfPart::Trace: case PerfPart::SquadFrame: case PerfPart::Route:
-        case PerfPart::Hide: case PerfPart::Leg: case PerfPart::Sight: case PerfPart::Bullet: case PerfPart::Outfit:
-            return true;
-        default:
-            return false;
-    }
-}
 
 double TicksPerMs() {
     static const double perMs = [] {
@@ -135,52 +131,48 @@ void PerfCommandTook(uint32_t hash, uint64_t ticks) {
 
 void PerfSlowStart() {
     g_slow.open = true;
-    g_slow.calls = 0, g_slow.ticks = 0, g_slow.marks = 0;
+    g_slow.calls = 0, g_slow.ticks = 0;
     for (CommandTime& c : g_slow.commands) c = CommandTime{};
     for (int i = 0; i < (int)PerfPart::Count; ++i) g_slow.parts[i] = g_parts[i].total.load(std::memory_order_relaxed);
-    g_slow.start = PerfNow();
+    g_slow.marks[0] = {"the start", PerfNow()};
+    g_slow.markCount = 1;
 }
 
 void PerfSlowMark(const char* label) {
-    if (!g_slow.open || g_slow.marks >= (int)(sizeof g_slow.markAt / sizeof g_slow.markAt[0])) return;
-    g_slow.markLabel[g_slow.marks] = label;
-    g_slow.markAt[g_slow.marks++] = PerfNow();
+    const int room = (int)(sizeof g_slow.marks / sizeof g_slow.marks[0]) - 1;  // (the end's mark is kept free)
+    if (g_slow.open && g_slow.markCount < room) g_slow.marks[g_slow.markCount++] = {label, PerfNow()};
 }
 
 void PerfSlowEnd(double slowMs, const char* what, const char* who) {
     if (!g_slow.open) return;
     g_slow.open = false;
-    const uint64_t end = PerfNow();
-    const double perMs = TicksPerMs(), took = (double)(end - g_slow.start) / perMs;
+    const SlowPiece::Mark* marks = g_slow.marks;
+    const int last = g_slow.markCount;
+    g_slow.marks[last] = {"the end", PerfNow()};
+    const double perMs = TicksPerMs(), took = (double)(marks[last].at - marks[0].at) / perMs;
     const DWORD now = GetTickCount();
     if (took < slowMs || now - g_slowSaidAt < 1000) return;
     g_slowSaidAt = now;
     char line[900];
     int used = snprintf(line, sizeof line, "perf: slow %s of %s: %.1f ms;", what, who, took);
-    // (The longest stretch between two marks, the start and the end counting as marks.)
-    const char *from = "the start", *to = "the end";
-    uint64_t longest = 0, at = g_slow.start;
-    for (int i = 0; i <= g_slow.marks; ++i) {
-        const uint64_t next = i < g_slow.marks ? g_slow.markAt[i] : end;
-        if (next - at > longest) longest = next - at, from = i ? g_slow.markLabel[i - 1] : "the start", to = i < g_slow.marks ? g_slow.markLabel[i] : "the end";
-        at = next;
+    int longest = 1;  // (the longest stretch between two marks: from marks[longest - 1] to marks[longest])
+    for (int i = 2; i <= last; ++i) {
+        if (marks[i].at - marks[i - 1].at > marks[longest].at - marks[longest - 1].at) longest = i;
     }
-    used += snprintf(line + used, sizeof line - used, " most of it from %s to %s (%.1f ms);", from, to, (double)longest / perMs);
+    used += snprintf(line + used, sizeof line - used, " most of it from %s to %s (%.1f ms);", marks[longest - 1].label, marks[longest].label,
+                     (double)(marks[longest].at - marks[longest - 1].at) / perMs);
     for (int i = 0; i < (int)PerfPart::Count; ++i) {
         const uint64_t total = g_parts[i].total.load(std::memory_order_relaxed);
         if (total < g_slow.parts[i]) continue;  // (a report has emptied the totals since)
         const double ms = (double)(total - g_slow.parts[i]) / perMs;
-        if (ms >= 0.1 && used < (int)sizeof line - 60) used += snprintf(line + used, sizeof line - used, " %s %.1f ms;", kNames[i], ms);
+        if (ms >= 0.1 && used < (int)sizeof line - 60) used += snprintf(line + used, sizeof line - used, " %s %.1f ms;", kParts[i].name, ms);
     }
     if (used < (int)sizeof line - 60) used += snprintf(line + used, sizeof line - used, " %u commands %.1f ms:", (unsigned)g_slow.calls, (double)g_slow.ticks / perMs);
-    for (int shown = 0; shown < 5; ++shown) {
-        CommandTime* most = nullptr;
-        for (CommandTime& c : g_slow.commands) {
-            if (c.calls && (!most || c.ticks > most->ticks)) most = &c;
-        }
-        if (!most || used >= (int)sizeof line - 60) break;
-        used += snprintf(line + used, sizeof line - used, " %08X %.1f ms (%u);", most->hash, (double)most->ticks / perMs, (unsigned)most->calls);
-        most->calls = 0;
+    CommandTime top[5];
+    std::partial_sort_copy(std::begin(g_slow.commands), std::end(g_slow.commands), std::begin(top), std::end(top), Costlier);
+    for (const CommandTime& c : top) {
+        if (!c.calls || used >= (int)sizeof line - 60) break;
+        used += snprintf(line + used, sizeof line - used, " %08X %.1f ms (%u);", c.hash, (double)c.ticks / perMs, (unsigned)c.calls);
     }
     Log("%s", line);
 }
@@ -227,12 +219,12 @@ void PerfReport(unsigned long nowMs) {
         const uint32_t count = p.count.exchange(0);
         if (!count) continue;
         const double ms = (double)total / perMs / seconds;
-        if (Outermost((PerfPart)i)) all += ms;
-        if (i == (int)PerfPart::Squad || i == (int)PerfPart::SquadFrame) bots += ms;
-        const bool bot = BotPart((PerfPart)i);
+        if (kParts[i].is & kOutermost) all += ms;
+        if (kParts[i].is & kBotsAll) bots += ms;
+        const bool bot = (kParts[i].is & kBots) != 0;
         char* to = bot ? line : rest;
         int& at = bot ? used : restUsed;
-        if (at < (int)sizeof line - 80) at += snprintf(to + at, sizeof line - at, " %s %.2f ms (%.0f a second, longest %.2f ms);", kNames[i], ms, count / seconds, (double)longest / perMs);
+        if (at < (int)sizeof line - 80) at += snprintf(to + at, sizeof line - at, " %s %.2f ms (%.0f a second, longest %.2f ms);", kParts[i].name, ms, count / seconds, (double)longest / perMs);
     }
     unsigned long asked = 0, known = 0;
     MemoryQueryCounts(&asked, &known);
@@ -244,17 +236,9 @@ void PerfReport(unsigned long nowMs) {
     if (restUsed > restEmpty) Log("%s", rest);
     // The costliest commands.
     {
-        CommandTime top[6] = {};
-        for (CommandTime& c : g_commandTimes) {
-            if (!c.calls) continue;
-            for (int i = 0; i < 6; ++i) {
-                if (c.ticks <= top[i].ticks) continue;
-                for (int j = 5; j > i; --j) top[j] = top[j - 1];
-                top[i] = c;
-                break;
-            }
-            c = CommandTime{};
-        }
+        CommandTime top[6];
+        std::partial_sort_copy(std::begin(g_commandTimes), std::end(g_commandTimes), std::begin(top), std::end(top), Costlier);
+        std::fill(std::begin(g_commandTimes), std::end(g_commandTimes), CommandTime{});
         if (top[0].calls) {
             int n = snprintf(line, sizeof line, "perf: costliest commands per second of play:");
             for (const CommandTime& c : top) {

@@ -30,7 +30,8 @@ enum : uint32_t {
     kTraceDiving = 0x40, kTraceBulletTime = 0x80, kTraceProne = 0x100, kTraceReloading = 0x200, kTraceSprinting = 0x400,
     kTraceAiming = 0x800, kTraceDown = 0x1000, kTraceShooting = 0x2000, kTraceRolling = 0x4000, kTraceVaulting = 0x8000,
     kTraceAimedAt = 0x10000,  // the human's aim is locked on this fighter
-    kTraceHiding = 0x20000    // a bot on its way out of its opponent's sight, or waiting there (squad.cpp Hides)
+    kTraceHiding = 0x20000,   // a bot on its way out of its opponent's sight, or waiting there (squad.cpp Hides)
+    kTraceNoticed = 0x40000   // a bot that counts itself aimed at by the human just now (mind.inc AimsAtMe; trace version 2 on)
 };
 const int kTraceSteadyLeg = 5;  // (the leg field's number for situation 2's standing leg)
 // Commands looked up once per match; their answers go into the trace only when the game has them (the usual script
@@ -46,8 +47,8 @@ const struct {
     {0x961E1745, "reloading"},  // IS_PED_RELOADING (body)
     {0x4F3E0633, "sprinting"},  // IS_PED_SPRINTING (body)
     {0xC3169BDA, "vaulting"},   // IS_PED_VAULTING (body)
-    {0x456DB50D, "aiming"},     // IS_PLAYER_TARGETTING_ANYTHING (player)
-    {0xDBE470DD, "aiming at"},  // IS_PLAYER_TARGETTING_PED (player, body)
+    {kIsPlayerTargettingAnything, "aiming"},  // IS_PLAYER_TARGETTING_ANYTHING (player)
+    {kIsPlayerTargettingPed, "aiming at"},    // IS_PLAYER_TARGETTING_PED (player, body)
 };
 
 struct TraceState {
@@ -110,7 +111,7 @@ void TraceOpen(unsigned long now) {
         inHead += (size_t)snprintf(head + inHead, sizeof head - inHead, " %s %d", kTraceCmd[i].word, g_trace.has[i]);
         inLog += (size_t)snprintf(log + inLog, sizeof log - inLog, "%s%s %d", i ? ", " : "", kTraceCmd[i].word, g_trace.has[i]);
     }
-    g_traceFile.Print("# mp3kex-trace 1\n# logic build %s %s\n# local time %s\n", __DATE__, __TIME__, stamp);
+    g_traceFile.Print("# mp3kex-trace 2\n# logic build %s %s\n# local time %s\n", __DATE__, __TIME__, stamp);
     g_traceFile.Print("# level %d game mode %d deathmatch %d payne killer %d bots wanted %d skill %s\n", g.level, g.gameMode, g.deathmatch ? 1 : 0,
                       g.payneKiller ? 1 : 0, g.wanted, SkillWord(SettingsNow().skill));
     g_traceFile.Print("# commands:%s\n", head);
@@ -211,8 +212,9 @@ void TraceSample(void* thread, unsigned long now) {
             target = member->target < kSlots ? (int)member->target : -1;
             doing = member->hurt ? 10 : (int)member->doing;
             const Mind& mi = member->mi;
-            leg = mi.foughtAt != member->lastThink ? (int)kLegNone : mi.leg == kLegStand && mi.legSteady ? kTraceSteadyLeg : (int)mi.leg;
+            leg = !LegKept(*member) ? (int)kLegNone : mi.leg == kLegStand && mi.legSteady ? kTraceSteadyLeg : (int)mi.leg;
             if (member->hideUntil) flags |= kTraceHiding;
+            if (AimsAtMe(*member, 0, now)) flags |= kTraceNoticed;
             way = (int)mi.legWay;
             lof = member->lastClear ? 1 : 0;
             if (humanAlive && !(flags & kTraceDown)) sees = TraceSees(thread, slot, handle, at, heading, humanAt, now);

@@ -47,9 +47,12 @@ struct Data {
     float minX = 0, minY = 0;
     int nx = 0, ny = 0;
     std::vector<int> cellFirst, cellPoints;
-    // Per link: how often it was left out of routes this match (0: never), and until when the last time.
-    std::vector<uint8_t> shutTimes;
-    std::vector<unsigned long> shutUntil;
+    // Per link: until when it was left out of routes the last time, and how often this match (0: never).
+    struct Shut {
+        unsigned long until = 0;
+        uint8_t times = 0;
+    };
+    std::vector<Shut> shut;
     // The joined part of the level each point lies in: no route leads from one part to another, and a search that
     // tried would look at every point of the part it starts in (5 ms on a big level).
     std::vector<int> part;
@@ -188,22 +191,21 @@ int LinkOf(int a, int b) {
 }
 
 bool LinkShut(uint32_t k, unsigned long now) {
-    const Data& d = g_nav;
-    return d.shutTimes[k] && (long)(now - d.shutUntil[k]) < 0;
+    const Data::Shut& s = g_nav.shut[k];
+    return s.times && (long)(now - s.until) < 0;
 }
 
 // One way of a link out of routes from `now`: for `forMs`, four times that when it was left out once before this
 // match, and so on (what the survey cannot see, a prop or a barrier, is still there when the time is up). A link out
 // already keeps its time. How long it is out from now.
 unsigned long ShutLink(int k, unsigned long now, unsigned long forMs) {
-    Data& d = g_nav;
     if (k < 0) return 0;
+    Data::Shut& s = g_nav.shut[(size_t)k];
     if (!LinkShut((uint32_t)k, now)) {
-        const int times = std::min<int>(d.shutTimes[(size_t)k], kShutLonger);
-        d.shutUntil[(size_t)k] = now + (forMs << (2 * times));
-        if (d.shutTimes[(size_t)k] < 255) ++d.shutTimes[(size_t)k];
+        s.until = now + (forMs << (2 * std::min<int>(s.times, kShutLonger)));
+        if (s.times < 255) ++s.times;
     }
-    return d.shutUntil[(size_t)k] - now;
+    return s.until - now;
 }
 
 }  // namespace
@@ -276,8 +278,7 @@ bool NavOpen(const wchar_t* folder, int level, char* why) {
         }
     }
     BuildGrid();
-    d.shutTimes.assign(d.links.size(), 0);
-    d.shutUntil.assign(d.links.size(), 0);
+    d.shut.assign(d.links.size(), Data::Shut{});
     d.part.assign(count, -1);
     std::vector<int> todo;
     int parts = 0;
@@ -304,8 +305,7 @@ void NavClose() {
     d.links.clear();
     d.cellFirst.clear();
     d.cellPoints.clear();
-    d.shutTimes.clear();
-    d.shutUntil.clear();
+    d.shut.clear();
     d.part.clear();
     d.cost.clear();
 }

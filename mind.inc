@@ -175,10 +175,10 @@ void MindEndLeg(void* thread, Member& member, uint32_t handle, const Spot& here,
             if (rounds || shots) ++g.mi.legsFired[mi.legWay];
             if (moved < kMovedAtLeast) ++g.mi.legsNowhere[mi.legWay];
             if (mi.legWay == kWayRunGun) {
-                const int v = mi.legStraight ? 1 : 0, q = mi.legQuiet ? 1 : 0;
-                ++g.mi.aimLegs[v], g.mi.aimMetres[v] += moved, g.mi.aimMs[v] += took;
+                const int v = mi.legStraight ? 1 : 0;
+                g.mi.aim.Add(v, moved, took);
                 if (moved < kMovedAtLeast) ++g.mi.aimNowhere[v];
-                ++g.mi.quietLegs[q], g.mi.quietMetres[q] += moved, g.mi.quietMs[q] += took;
+                g.mi.quiet.Add(mi.legQuiet ? 1 : 0, moved, took);
             }
             if (mi.legWay == g.mi.way) MindJudge();
             break;
@@ -251,12 +251,34 @@ bool NavLegPlace(const Spot& here, const Spot& foe, float towardX, float towardY
     return true;
 }
 
+// A place for a leg `step` m across the line to the opponent at `there` (toward: the unit way to them) and `along` it
+// (minus: away): from the nav data on side `*side` of that line, then on the other (out of the opponent's sight when
+// `hide`), else where the ground allows (MovePlace) the same way round, `tries` times (from the third on half as far).
+// Side 0 is along the line itself. *side becomes the side of the place found.
+bool AcrossPlace(void* thread, uint32_t handle, const Spot& here, const Spot& there, float towardX, float towardY, int* side, float along,
+                 float step, bool hide, int tries, unsigned long now, Spot* to) {
+    for (int i = 0; i < (*side ? 2 : 1); ++i) {
+        const int tried = i ? -*side : *side;
+        if (!NavLegPlace(here, there, towardX, towardY, tried, along, step, hide, now, to)) continue;
+        *side = tried;
+        ++g.mi.navLegs;
+        return true;
+    }
+    for (int i = 0; i < tries; ++i) {
+        const int tried = i & 1 ? -*side : *side;
+        if (!MovePlace(thread, handle, here, towardX, towardY, tried, along, i < 2 ? step : step * 0.5f, to)) continue;
+        *side = tried;
+        return true;
+    }
+    return false;
+}
+
 // The aiming task's way of going on this leg: straight, not by the game's own routes (as the story gives it). The lab
 // tried both in turn over three matches (2026-12-03): straight 1.29, 1.03 and 1.82 m/s, by the routes 0.90, 0.64 and
 // 0.92, with no more legs going nowhere. Lab words: aimroute (by the routes, as 1.2.0), aimturns (both in turn again).
 bool AimStraight() {
     if (Classic("aimroute")) return false;
-    if (LabOption("aimturns")) return (g.mi.aimTurn++ & 1) != 0;
+    if (LabOption("aimturns")) return g.mi.aim.Next();
     return true;
 }
 
@@ -266,7 +288,7 @@ bool AimStraight() {
 // and without in turn, to compare: MindSummary).
 const float kStandsStill = 0.3f;  // m/s; slower is standing still (as the trace's scorecard has it)
 bool AimQuiet() {
-    if (LabOption("quietturns")) return (g.mi.quietTurn++ & 1) != 0;
+    if (LabOption("quietturns")) return g.mi.quiet.Next();
     return LabOption("aimquiet");
 }
 
@@ -362,16 +384,7 @@ void MindStartLeg(void* thread, Member& member, uint32_t handle, const Spot& her
             if (way == kWayRunGun) step *= kRunGunStepTimes;  // (it runs, as players do, rather than stepping)
             if (evading) along = -0.6f, step *= 1.4f;
             Spot to{};
-            bool found = false;
-            for (int i = 0; i < (side ? 2 : 1) && !found; ++i) {
-                const int tried = i ? -side : side;
-                if (NavLegPlace(here, there, towardX, towardY, tried, along, step, evading, now, &to)) side = tried, found = true, ++g.mi.navLegs;
-            }
-            for (int i = 0; i < 4 && !found; ++i) {
-                const int tried = i & 1 ? -side : side;
-                if (!MovePlace(thread, handle, here, towardX, towardY, tried, along, i < 2 ? step : step * 0.5f, &to)) continue;
-                side = tried, found = true;
-            }
+            bool found = AcrossPlace(thread, handle, here, there, towardX, towardY, &side, along, step, evading, 4, now, &to);
             for (int i = 0; i < 2 && !found; ++i) {
                 const float toward = (along < 0) == (i == 0) ? -1.0f : 1.0f;
                 found = MovePlace(thread, handle, here, towardX, towardY, 0, toward, step * 0.6f, &to);
@@ -599,6 +612,10 @@ void RunPaceLook(void* thread, Member& member, uint32_t handle, unsigned long no
     Log("squad: mind: run and gun at pace 3 went %.1f m/s, at pace 4 %.1f m/s; pace %d from now on", walk, run, g.mi.runPace);
 }
 
+// Whether the bot's latest thought kept its fight leg (a later one that gave another order, a dive, a roll, a run to
+// hide, ends the leg).
+bool LegKept(const Member& member) { return member.mi.leg != kLegNone && member.mi.foughtAt == member.lastThink; }
+
 // Every frame in a match (from the scripts' WAIT, once a frame): what each fighting bot's body does, frame by frame
 // (is it firing: the measure of the ways), and the trigger of each running gun.
 void MindFrame(void* thread, unsigned long now) {
@@ -619,8 +636,7 @@ void MindFrame(void* thread, unsigned long now) {
         if (shooting) ++mi.legFiring;
         if (mi.forcedFrame && g.mi.frame - mi.forcedFrame <= kForceSeenFrames && shooting) ++g.mi.forceSeen, mi.forcedFrame = 0;
         if (mi.forcedFrame && g.mi.frame - mi.forcedFrame > kForceSeenFrames) mi.forcedFrame = 0;
-        // (A later thought that gave another order, a dive, a roll, a run to hide, ends the leg's fire.)
-        if (mi.foughtAt != member.lastThink) continue;
+        if (!LegKept(member)) continue;  // (the leg's fire ends with the leg)
         if (mi.leg == kLegMove && mi.legWay == kWayRunGun) {
             MindRunFire(thread, member, handle, now);
             RunPaceLook(thread, member, handle, now);
@@ -726,15 +742,8 @@ bool SprayPlace(void* thread, const Member& member, uint32_t handle, const Spot&
     const float length = std::sqrt(towardX * towardX + towardY * towardY);
     if (length < 0.5f) return false;
     towardX /= length, towardY /= length;
-    const float step = member.skill->step * MindOf(member).stepTimes;
-    const int side = Dice(2) ? 1 : -1;
-    for (int i = 0; i < 2; ++i) {
-        if (NavLegPlace(here, there, towardX, towardY, i ? -side : side, kSprayAlong, step, true, now, to)) return true;
-    }
-    for (int i = 0; i < 2; ++i) {
-        if (MovePlace(thread, handle, here, towardX, towardY, i ? -side : side, kSprayAlong, step, to)) return true;
-    }
-    return false;
+    int side = Dice(2) ? 1 : -1;
+    return AcrossPlace(thread, handle, here, there, towardX, towardY, &side, kSprayAlong, member.skill->step * MindOf(member).stepTimes, true, 2, now, to);
 }
 
 // Hit from where it was not looking: once its reaction time has passed it turns on them and empties its gun their way,
@@ -757,7 +766,6 @@ bool MindFlick(void* thread, Member& member, uint32_t handle, const Spot& here, 
         // (The aiming task keeps the gun on them as it goes; the plugin fires the spray as it does run and gun's.)
         Call(thread, kTaskGoToCoordWhileAimingAtPed, handle, to.x, to.y, to.z, targetHandle, 3, 1, 0.5f, 0, Classic("aimroute") ? 1 : 0, 0);
         mi.fireUntil = now + ms.sprayMs;
-        mi.legTo = to;
         ++g.mi.sprayMoves;
     } else {
         StandFire(thread, mi, handle, targetHandle, ms.sprayMs, now);
@@ -944,14 +952,12 @@ void MindSummary() {
             m.runBullets ? " (given up)" : "", m.reloads, m.nowhereCut, m.idleRolls, m.hitsOther);
         Log("squad: mind: run and gun speed: pace 3 %.1f m/s (%d looks), pace 4 %.1f m/s (%d looks)%s", m.paceSamples[0] ? m.paceSum[0] / (float)m.paceSamples[0] : 0.0f,
             m.paceSamples[0], m.paceSamples[1] ? m.paceSum[1] / (float)m.paceSamples[1] : 0.0f, m.paceSamples[1], m.runPace ? (m.runPace == 4 ? ", pace 4 kept" : ", pace 3 kept") : "");
-        auto speed = [&](int v) { return m.aimMs[v] ? m.aimMetres[v] / ((float)m.aimMs[v] / 1000.0f) : 0.0f; };
         Log("squad: mind: the aiming task by the game's routes: %d leg(s), %.2f m/s, %d went nowhere, %d stopped short; straight: %d leg(s), %.2f m/s, "
-            "%d went nowhere, %d stopped short; %d leg place(s) from the nav data", m.aimLegs[0], speed(0), m.aimNowhere[0], m.aimStalls[0], m.aimLegs[1], speed(1),
-            m.aimNowhere[1], m.aimStalls[1], m.navLegs);
-        if (m.quietLegs[1]) {
-            auto quiet = [&](int q) { return m.quietMs[q] ? m.quietMetres[q] / ((float)m.quietMs[q] / 1000.0f) : 0.0f; };
+            "%d went nowhere, %d stopped short; %d leg place(s) from the nav data", m.aim.legs[0], m.aim.Speed(0), m.aimNowhere[0], m.aimStalls[0],
+            m.aim.legs[1], m.aim.Speed(1), m.aimNowhere[1], m.aimStalls[1], m.navLegs);
+        if (m.quiet.legs[1]) {
             Log("squad: mind: the aiming task with its own fire: %d leg(s), %.2f m/s, still at %d of %d looks; without: %d leg(s), %.2f m/s, still at %d of %d looks",
-                m.quietLegs[0], quiet(0), m.quietStill[0], m.quietLooks[0], m.quietLegs[1], quiet(1), m.quietStill[1], m.quietLooks[1]);
+                m.quiet.legs[0], m.quiet.Speed(0), m.quietStill[0], m.quietLooks[0], m.quiet.legs[1], m.quiet.Speed(1), m.quietStill[1], m.quietLooks[1]);
         }
     }
     if (m.aimShots) {
