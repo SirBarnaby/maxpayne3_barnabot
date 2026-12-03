@@ -13,6 +13,9 @@
 //   O t slot order x y z                                                     an order given to a bot's body, on change
 //   N t slot name                                                            a bot's name, when it first shows (and on change)
 // t is milliseconds since the trace began. For the human, target/doing/leg/way/lof/sees are -1.
+// leg: the fight leg under way (mind.inc MindLeg: 1 on the move, 2 standing, 3 head shots, 4 a spray; 5 standing for
+// aimed shots at an opponent that has not noticed the bot, situation 2), or 0 when the bot's latest thought did not
+// keep one (it hides, dives, throws or travels). Traces before 2026-12-03 afternoon kept the last leg's number then.
 // flags (hex): see kTrace* below. sees: whether the bot could see the human: 1 when the human is ahead of it (within
 // kTraceViewDeg of where it faces), within kTraceSightWithin and the line between them is clear; 0 when not; -1 when
 // not known (the human or the bot down). The line comes from the bot's own last sight test of the human when that is
@@ -26,8 +29,10 @@ enum : uint32_t {
     kTraceDucking = 0x1, kTraceCover = 0x2, kTraceAir = 0x4, kTraceRagdoll = 0x8, kTraceGettingUp = 0x10, kTraceMelee = 0x20,
     kTraceDiving = 0x40, kTraceBulletTime = 0x80, kTraceProne = 0x100, kTraceReloading = 0x200, kTraceSprinting = 0x400,
     kTraceAiming = 0x800, kTraceDown = 0x1000, kTraceShooting = 0x2000, kTraceRolling = 0x4000, kTraceVaulting = 0x8000,
-    kTraceAimedAt = 0x10000  // the human's aim is locked on this fighter
+    kTraceAimedAt = 0x10000,  // the human's aim is locked on this fighter
+    kTraceHiding = 0x20000    // a bot on its way out of its opponent's sight, or waiting there (squad.cpp Hides)
 };
+const int kTraceSteadyLeg = 5;  // (the leg field's number for situation 2's standing leg)
 // Commands looked up once per match; their answers go into the trace only when the game has them (the usual script
 // names, hashed as the game hashes them). r278 (2026-12-02): the game has the camera, reloading, vaulting and both
 // targetting commands; it has no IS_PED_PRONE, IS_PED_SPRINTING or IS_PLAYER_FREE_AIMING (sprint is told from speed).
@@ -205,8 +210,10 @@ void TraceSample(void* thread, unsigned long now) {
             }
             target = member->target < kSlots ? (int)member->target : -1;
             doing = member->hurt ? 10 : (int)member->doing;
-            leg = (int)member->mi.leg;
-            way = (int)member->mi.legWay;
+            const Mind& mi = member->mi;
+            leg = mi.foughtAt != member->lastThink ? (int)kLegNone : mi.leg == kLegStand && mi.legSteady ? kTraceSteadyLeg : (int)mi.leg;
+            if (member->hideUntil) flags |= kTraceHiding;
+            way = (int)mi.legWay;
             lof = member->lastClear ? 1 : 0;
             if (humanAlive && !(flags & kTraceDown)) sees = TraceSees(thread, slot, handle, at, heading, humanAt, now);
             const char* word = DoingText(*member);

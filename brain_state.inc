@@ -91,9 +91,10 @@ struct BrainMatch {
         unsigned long crossUntil = 0, noRallyUntil = 0;
         Spot crossAt;
     } team[2];
-    // The human: whom it shoots at (as far as can be told from where it faces), and whether it carries a bag.
-    uint32_t humanTarget = 16;
-    unsigned long humanTargetUntil = 0, humanLook = 0;
+    // The human: whom it shoots at in a team game (as far as can be told from where it faces), and whether it carries a
+    // bag; in every mode, whom it aims at (the same, or the one its aim is locked on) for a bot's sense of being noticed.
+    uint32_t humanTarget = 16, humanAimsAt = 16;
+    unsigned long humanTargetUntil = 0, humanAimsAtUntil = 0, humanLook = 0;
     bool humanCarries = false;
     // Match Me: the human against the bots in this match.
     int humanKills = 0, humanDeaths = 0;

@@ -21,7 +21,9 @@
 // (MindJudge); the game's fire command is judged against real bullets the same way (MindRunFire).
 // Lab words: nomind (the earlier fighting: standing bursts and a step between them), mindlog, way0/way1/way2/way3 (one
 // way of firing on the move: run and gun, walk-while-aiming, walk-while-shooting, steps and bursts), runbullets (run
-// and gun with real bullets from the first shot), nolook, nosprint, sprintall, notap, noflick, nochange, noidleroll.
+// and gun with real bullets from the first shot), nolook, nosprint, sprintall, notap, noflick, nochange, noidleroll,
+// standspray (a spray at an unseen shooter stands), aimquiet and quietturns (run and gun's aiming task without fire of
+// its own; both in turn).
 
 const uint32_t kTaskLookAtCoord = 0x7B784DD8;           // (body, x, y, z, ms, flags)
 const uint32_t kHasPedBeenDamagedByPed = 0xEA58F6FB;    // (body, other, 0)
@@ -173,9 +175,10 @@ void MindEndLeg(void* thread, Member& member, uint32_t handle, const Spot& here,
             if (rounds || shots) ++g.mi.legsFired[mi.legWay];
             if (moved < kMovedAtLeast) ++g.mi.legsNowhere[mi.legWay];
             if (mi.legWay == kWayRunGun) {
-                const int v = mi.legStraight ? 1 : 0;
+                const int v = mi.legStraight ? 1 : 0, q = mi.legQuiet ? 1 : 0;
                 ++g.mi.aimLegs[v], g.mi.aimMetres[v] += moved, g.mi.aimMs[v] += took;
                 if (moved < kMovedAtLeast) ++g.mi.aimNowhere[v];
+                ++g.mi.quietLegs[q], g.mi.quietMetres[q] += moved, g.mi.quietMs[q] += took;
             }
             if (mi.legWay == g.mi.way) MindJudge();
             break;
@@ -257,10 +260,20 @@ bool AimStraight() {
     return true;
 }
 
+// Whether a run and gun leg's aiming task is given no fire of its own (the plugin fires the leg's bullets either way).
+// In this morning's lab matches (2026-12-03) the body stood still for a quarter of its run and gun time, mostly while
+// it had a clear line, as if the task stopped it to shoot. Lab words: aimquiet (no fire of its own), quietturns (with
+// and without in turn, to compare: MindSummary).
+const float kStandsStill = 0.3f;  // m/s; slower is standing still (as the trace's scorecard has it)
+bool AimQuiet() {
+    if (LabOption("quietturns")) return (g.mi.quietTurn++ & 1) != 0;
+    return LabOption("aimquiet");
+}
+
 // Whether the opponent in `slot` aims at this bot just now, as far as a player could tell: a bot that fights it with a
-// clear line, or the human facing it (brain.inc's look at whom the human shoots at).
+// clear line, or the human shooting its way or with its aim locked on it (brain.inc HumanLook).
 bool AimsAtMe(const Member& member, uint32_t slot, unsigned long now) {
-    if (slot == 0) return g.br.humanTarget == member.slot && now < g.br.humanTargetUntil;
+    if (slot == 0) return g.br.humanAimsAt == member.slot && now < g.br.humanAimsAtUntil;
     const Member* other = MemberIn(slot);
     return other && other->target == member.slot && other->lastClear && other->doing == Doing::Shooting;
 }
@@ -370,8 +383,9 @@ void MindStartLeg(void* thread, Member& member, uint32_t handle, const Spot& her
                 if (!g.mi.runPace && g_runPaceLearned) g.mi.runPace = g_runPaceLearned;
                 mi.legPace = way == kWayRunGun ? (g.mi.runPace ? g.mi.runPace : 3 + (int)(g.mi.legs[kWayRunGun] & 1)) : 3;
                 mi.legStraight = way == kWayRunGun && AimStraight();
+                mi.legQuiet = way == kWayRunGun && AimQuiet();
                 if (way == kWayShootMove) Call(thread, kTaskGoToCoordWhileShooting, handle, to.x, to.y, to.z, 3, 0.5f, 40.0f, targetHandle, 1);
-                else Call(thread, kTaskGoToCoordWhileAimingAtPed, handle, to.x, to.y, to.z, targetHandle, mi.legPace, 1, 0.5f, 0, mi.legStraight ? 0 : 1, 0);
+                else Call(thread, kTaskGoToCoordWhileAimingAtPed, handle, to.x, to.y, to.z, targetHandle, mi.legPace, mi.legQuiet ? 0 : 1, 0.5f, 0, mi.legStraight ? 0 : 1, 0);
                 mi.legCheckAt = now, mi.legCheckSpot = here;
                 mi.leg = kLegMove;
                 mi.legWay = way;
@@ -575,8 +589,10 @@ void RunPaceLook(void* thread, Member& member, uint32_t handle, unsigned long no
     mi.legSpeedAt = now;
     const float speed = Call(thread, kGetPedSpeed, handle).Float();
     if (!(speed >= 0.0f && speed < 20.0f)) return;
-    const int i = mi.legPace == 4 ? 1 : 0;
+    const int i = mi.legPace == 4 ? 1 : 0, q = mi.legQuiet ? 1 : 0;
     ++g.mi.paceSamples[i], g.mi.paceSum[i] += speed;
+    ++g.mi.quietLooks[q];
+    if (speed < kStandsStill) ++g.mi.quietStill[q];
     if (g.mi.runPace || g.mi.paceSamples[0] < kPaceLooks || g.mi.paceSamples[1] < kPaceLooks) return;
     const float walk = g.mi.paceSum[0] / (float)g.mi.paceSamples[0], run = g.mi.paceSum[1] / (float)g.mi.paceSamples[1];
     g.mi.runPace = g_runPaceLearned = run >= walk * kPaceSlower ? 4 : 3;
@@ -698,8 +714,31 @@ void MindHit(void* thread, Member& member, uint32_t handle, unsigned long now) {
     }
 }
 
+// Where a spray at an unseen shooter goes on the move (situation 3: fire back at once and get out of their line): a
+// step across their line of fire and a little away, out of their sight when the nav data knows such a place. A body
+// that stood to spray was the easiest of targets: three quarters of its spraying time still in this morning's lab
+// matches (2026-12-03). Classic or lab word standspray: it stands, as 1.2.0 did (and with standtask, whose shoot task
+// is for a standing body).
+const float kSprayAlong = -0.3f;
+bool SprayPlace(void* thread, const Member& member, uint32_t handle, const Spot& here, const Spot& there, unsigned long now, Spot* to) {
+    if (Classic("standspray") || Classic("standtask")) return false;
+    float towardX = there.x - here.x, towardY = there.y - here.y;
+    const float length = std::sqrt(towardX * towardX + towardY * towardY);
+    if (length < 0.5f) return false;
+    towardX /= length, towardY /= length;
+    const float step = member.skill->step * MindOf(member).stepTimes;
+    const int side = Dice(2) ? 1 : -1;
+    for (int i = 0; i < 2; ++i) {
+        if (NavLegPlace(here, there, towardX, towardY, i ? -side : side, kSprayAlong, step, true, now, to)) return true;
+    }
+    for (int i = 0; i < 2; ++i) {
+        if (MovePlace(thread, handle, here, towardX, towardY, i ? -side : side, kSprayAlong, step, to)) return true;
+    }
+    return false;
+}
+
 // Hit from where it was not looking: once its reaction time has passed it turns on them and empties its gun their way,
-// seen or not (a player's mad minute: the spread may find them).
+// seen or not (a player's mad minute: the spread may find them), on the move when it has room (SprayPlace).
 bool MindFlick(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t target, unsigned long now) {
     Mind& mi = member.mi;
     if (!mi.flickAt || now < mi.flickAt) return false;
@@ -709,10 +748,20 @@ bool MindFlick(void* thread, Member& member, uint32_t handle, const Spot& here, 
     if (!Living(thread, targetHandle)) return false;
     MindEndLeg(thread, member, handle, here, now);
     ToolkitStand(thread, member, handle);
-    Call(thread, kSetPedHeading, handle, HeadingTo(here, Where(thread, targetHandle)));
+    const Spot there = Where(thread, targetHandle);
+    Call(thread, kSetPedHeading, handle, HeadingTo(here, there));
     Call(thread, kSetPedPerfectAccuracyOverride, handle, 0);
     const MindSkill& ms = MindOf(member);
-    StandFire(thread, mi, handle, targetHandle, ms.sprayMs, now);
+    Spot to{};
+    if (SprayPlace(thread, member, handle, here, there, now, &to)) {
+        // (The aiming task keeps the gun on them as it goes; the plugin fires the spray as it does run and gun's.)
+        Call(thread, kTaskGoToCoordWhileAimingAtPed, handle, to.x, to.y, to.z, targetHandle, 3, 1, 0.5f, 0, Classic("aimroute") ? 1 : 0, 0);
+        mi.fireUntil = now + ms.sprayMs;
+        mi.legTo = to;
+        ++g.mi.sprayMoves;
+    } else {
+        StandFire(thread, mi, handle, targetHandle, ms.sprayMs, now);
+    }
     mi.leg = kLegSpray;
     mi.legAt = now;
     mi.legUntil = now + ms.sprayMs;
@@ -899,6 +948,11 @@ void MindSummary() {
         Log("squad: mind: the aiming task by the game's routes: %d leg(s), %.2f m/s, %d went nowhere, %d stopped short; straight: %d leg(s), %.2f m/s, "
             "%d went nowhere, %d stopped short; %d leg place(s) from the nav data", m.aimLegs[0], speed(0), m.aimNowhere[0], m.aimStalls[0], m.aimLegs[1], speed(1),
             m.aimNowhere[1], m.aimStalls[1], m.navLegs);
+        if (m.quietLegs[1]) {
+            auto quiet = [&](int q) { return m.quietMs[q] ? m.quietMetres[q] / ((float)m.quietMs[q] / 1000.0f) : 0.0f; };
+            Log("squad: mind: the aiming task with its own fire: %d leg(s), %.2f m/s, still at %d of %d looks; without: %d leg(s), %.2f m/s, still at %d of %d looks",
+                m.quietLegs[0], quiet(0), m.quietStill[0], m.quietLooks[0], m.quietLegs[1], quiet(1), m.quietStill[1], m.quietLooks[1]);
+        }
     }
     if (m.aimShots) {
         Log("squad: mind: aim model: %d bullet(s), off by %.2f times a steady shot at a still opponent on average; opponents crossed the line of fire at "
@@ -915,9 +969,9 @@ void MindSummary() {
             "an unseen shooter's line to cover; %d turn(s) to a more urgent opponent among several; %d leg(s) pushing in, firing, on an opponent it had "
             "not hurt", m.unnoticedLegs, m.steadyCut, m.evadesOwed, m.urgentSwitches, m.pushLegs);
     }
-    Log("squad: mind: hit from unseen %d time(s), flicked %d; changed how they fight %d time(s) (%d dives, %d breaks away), %d entry dive(s), %d switch(es) to a "
+    Log("squad: mind: hit from unseen %d time(s), flicked %d (%d spraying on the move); changed how they fight %d time(s) (%d dives, %d breaks away), %d entry dive(s), %d switch(es) to a "
         "nearer threat; %d look(s) aside (%d along open lines of the nav data, %d of them round a bend ahead); ways sprinted %d, run %d; speed %.1f m/s sprinting (%d looks), %.1f running (%d); sight lines %d asked, %d from the cache",
-        m.hitsUnseen, m.flicks, m.changes, m.changeDives, m.changeEvades, m.entryDives, m.switches, m.looks, m.dangerLooks, m.bendLooks, m.sprintOrders, m.runOrders,
+        m.hitsUnseen, m.flicks, m.sprayMoves, m.changes, m.changeDives, m.changeEvades, m.entryDives, m.switches, m.looks, m.dangerLooks, m.bendLooks, m.sprintOrders, m.runOrders,
         m.speedSamples[1] ? m.speedSum[1] / (float)m.speedSamples[1] : 0.0f, m.speedSamples[1], m.speedSamples[0] ? m.speedSum[0] / (float)m.speedSamples[0] : 0.0f,
         m.speedSamples[0], m.losAsked, m.losCached);
 }

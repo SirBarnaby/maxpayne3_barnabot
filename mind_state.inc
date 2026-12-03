@@ -27,6 +27,7 @@ struct Mind {
     int legPace = 3;                    // run and gun: the pace the aiming task was given on this leg
     unsigned long legSpeedAt = 0;       // ... and its last look at the body's speed
     bool legStraight = false;           // ... whether the aiming task was told to go straight (not by the game's routes)
+    bool legQuiet = false;              // ... whether the aiming task was given no fire of its own (AimQuiet)
     bool legFromCrouch = false;         // ... whether it began crouched (the body stands up first)
     bool legSteady = false;             // a standing leg aimed from a crouch at an opponent that has not noticed it
     unsigned long fireUntil = 0;        // standing and spraying legs: the plugin fires its bullets until then ...
@@ -87,7 +88,7 @@ struct MindMatch {
     bool tapOff = false;
     MindWay way = kWayRunGun;           // the way in use
     bool wayJudged[kWayCount] = {};
-    int flicks = 0, hitsUnseen = 0, changes = 0, changeDives = 0, changeEvades = 0, entryDives = 0, switches = 0;
+    int flicks = 0, sprayMoves = 0, hitsUnseen = 0, changes = 0, changeDives = 0, changeEvades = 0, entryDives = 0, switches = 0;
     int looks = 0, sprintOrders = 0, runOrders = 0;
     int dangerLooks = 0, bendLooks = 0;  // looks along open lines of the nav data, and of them at a bend of the route ahead
     // Speed on the way, by pace (3 run, 4 sprint): samples and their sum.
@@ -110,6 +111,12 @@ struct MindMatch {
     unsigned long aimMs[2] = {};
     uint32_t aimTurn = 0;
     int navLegs = 0;
+    // The aiming task with its own fire and without (AimQuiet), tried in turn with lab word quietturns: legs, metres,
+    // time, and looks at the body's speed half a second apart and how many of them found it still.
+    int quietLegs[2] = {}, quietLooks[2] = {}, quietStill[2] = {};
+    float quietMetres[2] = {};
+    unsigned long quietMs[2] = {};
+    uint32_t quietTurn = 0;
     // The rework's situations: aimed shots from a crouch at an opponent that had not noticed the bot (2; cut short when
     // it did), ways out of the line of someone unseen who hit it (3), and turns to a more urgent opponent among several
     // in sight (5).

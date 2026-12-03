@@ -6,8 +6,8 @@ Reads a trace that the logic library writes with the lab word "trace" or the fil
 the human, the numbers the rework plan's scorecard asks for:
 
   - the owner's three complaints as numbers: seconds a bot moved toward the human it could see without firing,
-    how fast a bot fired at the human after the human came into its view, who fired first, standing still in fights,
-    deaths while reloading. "Could see" is the trace's `sees`: the human ahead of the bot (within 60 degrees of where
+    how fast a bot fired at the human after the human came into its view, who fired first, standing still in fights
+    (all of it, the part while in danger, and the part that is meant), deaths while reloading. "Could see" is the trace's `sees`: the human ahead of the bot (within 60 degrees of where
     it faces), within 90 m, and the line between them clear;
   - how each fighter moves: sprint, crouch, cover, prone, dives and rolls a minute, moving while shooting;
   - fight distances, kills and deaths, and for bots what they said they were doing.
@@ -28,9 +28,12 @@ from dataclasses import dataclass, field
 DUCKING, COVER, AIR, RAGDOLL, GETTING_UP, MELEE = 0x1, 0x2, 0x4, 0x8, 0x10, 0x20
 DIVING, BULLET_TIME, PRONE, RELOADING, SPRINTING = 0x40, 0x80, 0x100, 0x200, 0x400
 AIMING, DOWN, SHOOTING, ROLLING, VAULTING, AIMED_AT = 0x800, 0x1000, 0x2000, 0x4000, 0x8000, 0x10000
+HIDING = 0x20000         # a bot on its way out of its opponent's sight, or waiting there (traces from 2026-12-03 afternoon)
+STEADY_LEG = 5           # the leg field's number for aimed shots at an opponent that has not noticed the bot (situation 2)
 
 DOING = ["idle", "exploring", "closing in", "walking up", "following a learned route", "walking straight at them",
          "shooting", "striking", "after a goal of its mode", "running from a stunner", "going down"]
+SHOOTING_DOING = DOING.index("shooting")
 
 MAX_STEP_S = 0.35        # samples further apart than this are not joined (a pause, a respawn)
 MAX_SPEED = 15.0         # m/s; faster is a respawn or a teleport, not a move
@@ -41,6 +44,9 @@ CLOSING_SPEED = 0.5      # m/s toward the human: "running at me"
 FIRE_WINDOW_S = 0.5      # a shot this close in time counts as firing
 FIGHT_AFTER_SHOT_S = 1.5  # a fight lasts this long after the last shot or sight
 REACTION_LIMIT_S = 5.0   # a first shot later than this after sight is not a reaction
+HIT_ALERTS_S = 3.0       # a bot hit this long ago is still in danger (the plugin's kHitAlertsMs)
+HUMAN_AIM_DEG = 12.0     # the human shooting within this angle of a bot aims at it (as the plugin's HumanLook) ...
+HUMAN_AIMS_S = 3.0       # ... and the bot counts as aimed at for this long after (kHumanAimsMs)
 HEADER = re.compile(r"level (?P<level>-?\d+) game mode (?P<mode>-?\d+) deathmatch (?P<deathmatch>\d) payne killer (?P<payne_killer>\d) "
                     r"bots wanted (?P<wanted>-?\d+) skill (?P<skill>\S+)")
 HUMAN_VIEW_DEG = 35.0    # the bot is "in the human's view" within this angle of the camera's (or body's) facing
@@ -60,6 +66,7 @@ class Sample:
     sees: int
     shots: int
     lof: int = -1          # bots: whether the line to the opponent it fights was clear, as its brain had it
+    leg: int = -1          # bots: the fight leg under way (0 none; STEADY_LEG: situation 2's standing leg)
     speed: float = 0.0     # m/s since the previous joined sample (0 for the first)
     joined: bool = False   # the previous sample is close enough in time to measure a move
 
@@ -102,7 +109,7 @@ def parse(lines) -> Trace:
                 trace.samples.setdefault(slot, []).append(Sample(
                     t=int(parts[1]) / 1000.0, x=float(parts[3]), y=float(parts[4]), z=float(parts[5]),
                     heading=float(parts[6]), health=int(parts[7]), flags=int(parts[8], 16), target=int(parts[9]),
-                    doing=int(parts[10]), sees=int(parts[14]), shots=int(parts[15]), lof=int(parts[13])))
+                    doing=int(parts[10]), sees=int(parts[14]), shots=int(parts[15]), lof=int(parts[13]), leg=int(parts[11])))
             elif kind == "C" and len(parts) >= 5:
                 trace.camera.append((int(parts[1]) / 1000.0, float(parts[2]), float(parts[3]), float(parts[4])))
             elif kind == "K" and len(parts) >= 4:
@@ -255,23 +262,36 @@ def fighter_numbers(trace, slot) -> dict:
 
 class Fight:
     """One bot's complaint numbers against an opponent it can see, sample by sample: time in a fight (from a sight or a
-    shot until FIGHT_AFTER_SHOT_S after it) and the part of it standing still; time closing in on a seen opponent
-    without firing (reloading excepted); how long after a sight onset its first shot came."""
+    shot until FIGHT_AFTER_SHOT_S after it) and the part of it standing still; of the fight, the time in danger (the
+    opponent aims its way, or it was hit lately: the rework's situations 3 to 5) and the part of that standing still;
+    standing still that is meant (aimed shots from a crouch at an opponent that has not noticed it, or waiting out of
+    sight to heal); time closing in on a seen opponent without firing (reloading excepted); how long after a sight
+    onset its first shot came."""
 
     def __init__(self, bot):
         self.bot = bot
         self.fight_s = self.still_s = self.closing_blind_s = 0.0
+        self.danger_s = self.still_danger_s = self.still_meant_s = 0.0
         self.reactions = []
-        self.last_engaged = -1e9
+        self.last_engaged = self.hit_t = -1e9
 
-    def add(self, i, dt, sees, foe_samples, foe):
+    def add(self, i, dt, sees, foe_samples, foe, aimed_at=False):
         s = self.bot[i]
+        if s.joined and s.health < self.bot[i - 1].health:
+            self.hit_t = s.t
         if sees or s.flags & SHOOTING:
             self.last_engaged = s.t
         if s.t - self.last_engaged <= FIGHT_AFTER_SHOT_S:
             self.fight_s += dt
+            danger = aimed_at or s.t - self.hit_t <= HIT_ALERTS_S
+            if danger:
+                self.danger_s += dt
             if s.joined and s.speed < STILL_SPEED:
                 self.still_s += dt
+                if danger:
+                    self.still_danger_s += dt
+                if s.leg == STEADY_LEG or s.flags & HIDING:
+                    self.still_meant_s += dt
         if sees and s.joined and i > 0 and not fired_near(self.bot, i) and not (s.flags & RELOADING):
             p = self.bot[i - 1]
             fp = at_time(foe_samples, p.t) or foe
@@ -294,6 +314,9 @@ class Fight:
             "closing_without_firing_s": round(self.closing_blind_s, 1),
             "fight_s": round(self.fight_s, 1),
             "still_in_fight_share": round(self.still_s / self.fight_s, 3) if self.fight_s else None,
+            "danger_s": round(self.danger_s, 1),
+            "still_in_danger_share": round(self.still_danger_s / self.danger_s, 3) if self.danger_s else None,
+            "still_meant_s": round(self.still_meant_s, 1),
             "reaction_median_s": median_or_none(self.reactions),
             "reactions": len(self.reactions),
         }
@@ -306,6 +329,7 @@ def bot_against_human(trace, slot) -> dict:
     fight_distances = []
     first_shots = {"bot": 0, "human": 0, "none": 0}
     seen_before = False
+    aimed_until = -1e9  # (the human shot its way: it counts as aimed at a while after, as the plugin has it)
     for i, s in enumerate(bot):
         if s.flags & DOWN:
             seen_before = False
@@ -315,7 +339,11 @@ def bot_against_human(trace, slot) -> dict:
             seen_before = False
             continue
         sees = s.sees == 1
-        fight.add(i, step_of(bot, i), sees, human, h)
+        if h.flags & SHOOTING:
+            facing = human_facing(trace, human, s.t)
+            if facing is not None and angle_diff(facing, bearing(h.x, h.y, s.x, s.y)) <= HUMAN_AIM_DEG:
+                aimed_until = s.t + HUMAN_AIMS_S
+        fight.add(i, step_of(bot, i), sees, human, h, aimed_at=bool(s.flags & AIMED_AT) or s.t <= aimed_until)
         if s.flags & SHOOTING and s.target == 0:
             fight_distances.append(math.dist((s.x, s.y, s.z), (h.x, h.y, h.z)))
         # a sight onset: the bot did not see the human, now it does
@@ -351,7 +379,8 @@ def bot_against_bots(trace, slot) -> dict:
         if foe is not None and foe.flags & DOWN:
             foe = None
         sees = foe is not None and s.lof == 1
-        fight.add(i, step_of(bot, i), sees, trace.samples[target] if sees else None, foe)
+        aimed_at = foe is not None and foe.target == slot and foe.lof == 1 and foe.doing == SHOOTING_DOING  # (the plugin's AimsAtMe)
+        fight.add(i, step_of(bot, i), sees, trace.samples[target] if sees else None, foe, aimed_at)
         if sees and onset_of != target:
             fight.onset(i, s.t, lambda b: b.flags & SHOOTING)
         onset_of = target if sees else None
@@ -395,10 +424,13 @@ def score(trace) -> dict:
     if bots:
         reactions = [f["against_human"]["reaction_median_s"] for f in bots if f["against_human"]["reaction_median_s"] is not None]
         still = [f["against_human"]["still_in_fight_share"] for f in bots if f["against_human"]["still_in_fight_share"] is not None]
+        still_danger = [f["against_human"]["still_in_danger_share"] for f in bots if f["against_human"]["still_in_danger_share"] is not None]
         result["complaints"] = {
             "closing_without_firing_s_total": round(sum(f["against_human"]["closing_without_firing_s"] for f in bots), 1),
             "reaction_median_s": median_or_none(reactions),
             "still_in_fight_share_median": median_or_none(still),
+            "still_in_danger_share_median": median_or_none(still_danger),
+            "still_meant_s_total": round(sum(f["against_human"]["still_meant_s"] for f in bots), 1),
             "bot_fired_first": sum(f["against_human"]["first_shot_when_both_see"]["bot"] for f in bots),
             "human_fired_first": sum(f["against_human"]["first_shot_when_both_see"]["human"] for f in bots),
             "deaths_while_reloading": sum(f["deaths_while_reloading"] for f in bots),
@@ -407,6 +439,7 @@ def score(trace) -> dict:
     if fighting:
         alive_s = sum(f["alive_s"] for f in fighting)
         a = [f["against_all"] for f in fighting]
+        fight_s = sum(x["fight_s"] for x in a)
 
         def per_alive(total, digits):  # (a total over the bots' time alive: a rate, or a share of that time)
             return round(total / alive_s, digits) if alive_s else None
@@ -415,7 +448,9 @@ def score(trace) -> dict:
             "closing_without_firing_s_per_bot_min": per_alive(60.0 * sum(x["closing_without_firing_s"] for x in a), 2),
             "reaction_median_s": median_or_none([x["reaction_median_s"] for x in a if x["reaction_median_s"] is not None]),
             "still_in_fight_share_median": median_or_none([x["still_in_fight_share"] for x in a if x["still_in_fight_share"] is not None]),
-            "fight_share": per_alive(sum(x["fight_s"] for x in a), 3),
+            "still_in_danger_share_median": median_or_none([x["still_in_danger_share"] for x in a if x["still_in_danger_share"] is not None]),
+            "still_meant_share": round(sum(x["still_meant_s"] for x in a) / fight_s, 3) if fight_s else None,
+            "fight_share": per_alive(fight_s, 3),
             "rolls_per_min": per_alive(sum(f["rolls_per_min"] * f["alive_s"] for f in fighting), 2),
             "dives_per_min": per_alive(sum(f["dives_per_min"] * f["alive_s"] for f in fighting), 2),
             "vaults_per_min": per_alive(sum(f["vaults_per_min"] * f["alive_s"] for f in fighting), 2),
@@ -439,7 +474,8 @@ def report(result) -> str:
         out.append(f"  moved toward you while seeing you, not firing: {c['closing_without_firing_s_total']} s (target 0)")
         out.append(f"  first shot after you came into view, median: {c['reaction_median_s']} s")
         out.append(f"  who fired first when both could see: bots {c['bot_fired_first']}, you {c['human_fired_first']}")
-        out.append(f"  standing still in fights, median share: {c['still_in_fight_share_median']} (target under 0.10)")
+        out.append(f"  standing still in fights, median share: {c['still_in_fight_share_median']} (target under 0.10); "
+                   f"while in danger {c['still_in_danger_share_median']}; meant (aimed shots unnoticed, hiding) {c['still_meant_s_total']} s")
         out.append(f"  bot deaths while reloading: {c['deaths_while_reloading']}")
     c = result.get("complaints_all")
     if c:
@@ -448,6 +484,8 @@ def report(result) -> str:
         out.append(f"  moved toward its opponent while having a clear line, not firing: {c['closing_without_firing_s_per_bot_min']} s a bot-minute (target 0)")
         out.append(f"  first shot after a clear line opened, median: {c['reaction_median_s']} s")
         out.append(f"  standing still in fights, median share: {c['still_in_fight_share_median']} (target under 0.10); in fights {c['fight_share']} of the time")
+        out.append(f"  standing still while in danger, median share of that time: {c['still_in_danger_share_median']}; meant (aimed shots unnoticed, "
+                   f"hiding): {c['still_meant_share']} of fight time")
         out.append(f"  rolls {c['rolls_per_min']}, dives {c['dives_per_min']}, vaults {c['vaults_per_min']} a minute; crouched {c['crouched_share']} of the time; "
                    f"deaths while reloading {c['deaths_while_reloading']}")
     out.append("")
@@ -461,7 +499,8 @@ def report(result) -> str:
         if not a:
             continue
         doing = ", ".join(f"{k} {v}" for k, v in list(f.get("doing", {}).items())[:4])
-        out.append(f"bot {f['slot']}: closing blind {a['closing_without_firing_s']} s, fight {a['fight_s']} s, still {a['still_in_fight_share']}, "
+        out.append(f"bot {f['slot']}: closing blind {a['closing_without_firing_s']} s, fight {a['fight_s']} s, still {a['still_in_fight_share']} "
+                   f"(in danger {a['still_in_danger_share']} of {a['danger_s']} s, meant {a['still_meant_s']} s), "
                    f"reaction {a['reaction_median_s']} s over {a['reactions']}, first shots {a['first_shot_when_both_see']}, "
                    f"fight distance {a['fight_distance_median_m']} m; doing: {doing}")
     if "human" in result:
@@ -480,7 +519,8 @@ def selftest() -> None:
         human_shoot = k >= 40 and k % 4 == 0
         lines.append(f"S {t} 0 0.00 0.00 1.00 0 200 {SHOOTING if human_shoot else 0:x} -1 -1 -1 -1 -1 -1 {1 if human_shoot else 0}")
         lines.append(f"C {t} 0.0 0.0 0.0")
-        lines.append(f"S {t} 1 0.00 {bot_y:.2f} 1.00 180 200 {SHOOTING if bot_shoot else 0:x} 0 2 0 0 1 1 {1 if bot_shoot else 0}")
+        leg = STEADY_LEG if 30 <= k < 40 else 0  # (aimed shots at a human that has not noticed it, until it shoots back)
+        lines.append(f"S {t} 1 0.00 {bot_y:.2f} 1.00 180 200 {SHOOTING if bot_shoot else 0:x} 0 2 {leg} 0 1 1 {1 if bot_shoot else 0}")
     lines.append("K 7900 1 0")
     lines.append("# end (match over) after 8000 ms, 160 sample(s)")
     result = score(parse(lines))
@@ -490,6 +530,7 @@ def selftest() -> None:
     assert a["first_shot_when_both_see"]["bot"] == 1, a
     assert result["fighters"][1]["kills"] == 1 and result["fighters"][0]["deaths"] == 1
     assert 13.5 <= a["fight_distance_median_m"] <= 14.5, a
+    assert 3.6 <= a["danger_s"] <= 4.1 and a["still_in_danger_share"] == 1.0 and 0.8 <= a["still_meant_s"] <= 1.1, a
     b = result["fighters"][1]["against_all"]  # (its opponent is the human here, and its line to them is clear)
     assert abs(b["closing_without_firing_s"] - a["closing_without_firing_s"]) <= 0.2 and abs(b["reaction_median_s"] - 3.2) < 0.15, b
     print("selftest passed")

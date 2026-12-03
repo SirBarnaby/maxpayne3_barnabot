@@ -874,31 +874,45 @@ void FallBackPartner(Member& member, const Spot& to, uint32_t threat, unsigned l
     BrainSay(*partner, "Covering you, go!", true, now);
 }
 
-// The human: whom it shoots at (the opponent nearest the way it faces, in its sight) and whether it carries a bag.
+// The human: whom it shoots at (the opponent nearest the way it faces, in its sight) or has its aim locked on (the
+// game's targetting; free aim locks on nobody), in every mode, and in a team game whether it carries a bag. Before
+// 2026-12-03 this was asked in team games only, so in deathmatch a bot shooting at the human from a crouch kept on
+// until it was hit, however long the human aimed back (situation 2 ends when the opponent aims at the bot).
+const uint32_t kIsPlayerTargettingAnything = 0x456DB50D, kIsPlayerTargettingPed = 0xDBE470DD;  // (player) (player, body)
+const unsigned long kHumanAimsMs = 3000;  // a bot aimed at stays alerted this long (as long as a hit: kHitAlertsMs)
 void HumanLook(void* thread, unsigned long now) {
     BrainMatch& b = g.br;
     if (now - b.humanLook < 500 || !g.player || !Living(thread, g.player)) return;
     b.humanLook = now;
     const int team = TeamOf(0);
-    if (!TeamGame(team)) return;
-    const int mission = GlobalInt(kMissionGlobal + kMissionKind / 4, -1);
-    b.humanCarries = mission >= kMissionGrab && mission <= kMissionGrabLast && Call(thread, kGetWeaponFromHolster, g.player, kBagHolster).Int() != 0;
-    if (!Call(thread, kIsPedShooting, g.player).Bool()) return;
+    const bool teams = TeamGame(team);
+    if (teams) {
+        const int mission = GlobalInt(kMissionGlobal + kMissionKind / 4, -1);
+        b.humanCarries = mission >= kMissionGrab && mission <= kMissionGrabLast && Call(thread, kGetWeaponFromHolster, g.player, kBagHolster).Int() != 0;
+    }
+    const bool shooting = Call(thread, kIsPedShooting, g.player).Bool();
+    const int playerId = Call(thread, kGetPlayerId).Int();
+    const bool locks = Call(thread, kIsPlayerTargettingAnything, playerId).Bool();
+    if (!shooting && !locks) return;
     const Spot human = Where(thread, g.player);
     const float facing = Call(thread, kGetPedHeading, g.player).Float();
     float best = 12.0f;
-    uint32_t chosen = kSlots;
+    uint32_t chosen = kSlots, locked = kSlots;
     for (uint32_t slot = 1; slot < kSlots; ++slot) {
         SlotInfo info;
-        if (!BridgeSlot(slot, &info) || !info.active || !info.alive || info.joinState != 0 || info.team == team) continue;
+        if (!BridgeSlot(slot, &info) || !info.active || !info.alive || info.joinState != 0 || (teams && info.team == team)) continue;
         const uint32_t other = BridgeSlotHandle(slot);
         if (!Living(thread, other)) continue;
+        if (locks && locked == kSlots && Call(thread, kIsPlayerTargettingPed, playerId, other).Bool()) locked = slot;
+        if (!shooting) continue;
         const Spot theirs = Where(thread, other);
         if (Between(human, theirs) > 50.0f) continue;
         const float off = AngleOff(facing, HeadingTo(human, theirs));
         if (off < best && Call(thread, kHasPedClearLosToPed, g.player, other).Bool()) best = off, chosen = slot;
     }
-    if (chosen != kSlots) b.humanTarget = chosen, b.humanTargetUntil = now + 4000;
+    if (chosen != kSlots && teams) b.humanTarget = chosen, b.humanTargetUntil = now + 4000;
+    const uint32_t aimsAt = locked != kSlots ? locked : chosen;
+    if (aimsAt != kSlots) b.humanAimsAt = aimsAt, b.humanAimsAtUntil = now + kHumanAimsMs;
 }
 
 // Whom a bot comes for because of a play or the human (kSlots: nobody). Called by Called (squad.cpp).

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Builds and runs the tests that need no game on the build machine (Linux g++): settings file, bot chat simulator, network guard rules,
-# walk map, nav data, aim model. The others (solo, body, pattern, gamecode, ghost, profileguard) are built by hand as their first lines say.
+# walk map, nav data, aim model; then the self tests of the cloud tools (nav data builder, survey reader, trace scorecard). The others
+# (solo, body, pattern, gamecode, ghost, profileguard) are built by hand as their first lines say.
 set -euo pipefail
 cd "$(dirname "$0")"
 OUT="$(mktemp -d)"
@@ -16,6 +17,9 @@ mkdir -p /tmp/kexwalktest /tmp/kexnavtest
 failed=0
 for test in settings_test banter_test netpolicy_test walkmap_test nav_test aim_test; do
   (cd "$OUT" && "./$test" | tail -1) || failed=1
+done
+for tool in nav_build survey_map trace_score; do
+  if out="$(python3 ../tools/$tool.py --selftest 2>&1)"; then echo "$tool: ${out%%$'\n'*}"; else echo "$tool: FAILED"; echo "$out" | tail -5; failed=1; fi
 done
 rm -rf "$OUT"
 exit $failed
