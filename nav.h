@@ -60,13 +60,22 @@ struct NavCosts {
 int NavRoute(const Spot& from, const Spot& to, const NavCosts& costs, int* out, int most);
 // The link from one point to the next: its kind, -1 when there is none; for a vault the place it crosses (`via`).
 int NavLinkKind(int a, int b, Spot* via);
-// A bot could not get along the link: it is left out of routes, both ways, for this long.
-void NavShut(int a, int b, unsigned long now, unsigned long forMs);
+// A bot could not get along the link: it is left out of routes, both ways, for this long (four times as long when it was
+// left out once before this match, sixteen times after that). Returns how long it is out from now; a link out already
+// keeps its time.
+unsigned long NavShut(int a, int b, unsigned long now, unsigned long forMs);
 bool NavShutNow(int a, int b, unsigned long now);
+// Leaves out as NavShut every link whose line passes within `within` m of `at` (on the flat, on the floor of a body
+// there): what stopped a bot at a place stops a route along any of them. Returns how many links it left out (both ways
+// count once).
+int NavShutNear(const Spot& at, float within, unsigned long now, unsigned long forMs);
 
 // How far along the links the points are from `from` (at most `within` m of way): up to `most` points into `out`,
 // nearest first, and their way lengths into `way` (may be null). For a place to go to in a fight or to hold. `walking`:
 // on foot only, no vault links and none shut at `now` (the game's own moves cannot vault).
 int NavReach(int from, float within, int* out, float* way, int most, bool walking = false, unsigned long now = 0);
+// The way the last NavReach went to `point`, one of the points it gave: point numbers from where it started, the first
+// `most` of them when longer, into `out`. 0 when another search has run since or that one did not reach the point.
+int NavReachWay(int point, int* out, int most);
 
 }  // namespace kex

@@ -2,7 +2,8 @@
 """Max Payne 3 KEX: the bots' nav data for one level (bot rework, milestone M1), built from level surveys.
 
 Reads one or more surveys of a level (plugins\\traces\\survey-<date>-<time>-L<level>.txt, format in survey.h; a survey that a
-match cut short goes on in the next, so a level can have several) and writes plugins\\nav\\level<N>.nav for the logic library
+match cut short goes on in the next, and a level surveyed again fills in what the game had not loaded the first time, so a
+level can have several) and writes plugins\\nav\\level<N>.nav for the logic library
 (nav.h reads it):
 
   - cells: every surveyed surface with room for a crouching body (1.0 m); neighbours on the same floor (survey.cpp
@@ -13,7 +14,11 @@ match cut short goes on in the next, so a level can have several) and writes plu
     or a recorded fighter's place, and what joins them;
   - points: on a grid of 2 m, one point for each piece of floor of a square (where it has the most room around it), plus
     cover spots by waist-high walls; links between the points of neighbouring squares (walk or vault, with the place a
-    vault crosses), costed by length;
+    vault crosses), costed by length, and links fighters were seen to walk (the walk map's, and moves in the traces no
+    faster than a sprint) that the survey cannot tell; a walk link whose straight line meets a wall goes through an
+    extra point that both its points see;
+  - links through places where bots on their way stood stuck twice or more in the traces (a prop the survey cannot see)
+    are left out where there is a way round;
   - for each point and 16 directions, how far a standing (eyes 1.6 m) and a crouching (1.0 m) body there sees and is seen:
     the Killzone sight table, read in a fight instead of the game's costly sight tests.
 
@@ -23,6 +28,7 @@ Usage:  nav_build.py <survey>... --walk <walk map> [--trace <trace>]... --out <l
 from __future__ import annotations
 
 import argparse
+import heapq
 import itertools
 import math
 import os
@@ -45,6 +51,22 @@ SIGHT_MOST = 63.75        # m (a byte of quarter metres)
 EYE_STAND, EYE_CROUCH = 1.6, 1.0
 WALL_TOP_LOW, WALL_TOP_HIGH = 0.4, 1.3
 MIN_PLACES, MIN_SHARE = 8, 0.01    # a piece of floor fighters reach holds this many of their places at least
+WALKED_ROOM = 2.0         # headroom of a floor fighters walked on that the survey did not meet (they stood there)
+WALKED_STRIDE = 2.0       # m: the longest move between two of a fighter's places that a floor is filled in along
+WALKED_LEAST = 12         # cells a piece of such floor needs on its own (a crate a fighter stood on is no walkway)
+STALL_STILL_MS = 2500      # a bot on its way that stood this long within STALL_ROOM m before it tried a climb was stuck
+STALL_ROOM = 0.15
+STALL_DOINGS = {1, 4, 8}   # on its way: exploring, on a learned route, after a goal of its mode (trace_score.py DOING)
+STALL_AHEAD = 0.5          # m: what stopped it is this far ahead of its place (along its heading)
+STALL_SAME = 1.0           # m: stalls this near each other are at one spot; a spot needs STALL_LEAST of them
+STALL_LEAST = 2
+STALL_NEAR = 0.4           # m: links whose line passes this near a spot are left out (when there is a way round)
+ROUND_LONGER, ROUND_MORE = 3.0, 8.0  # a way round a crooked link no longer than this many times it, or this many metres more
+MOVE_GAP_MS = 600         # two of a fighter's places this close in time are one move (a doorway the survey sees shut, a
+MOVE_FARTHEST = 4.0       # sliding door, is crossed within one), no longer than this (m)...
+MOVE_SPEED = 5.0          # ... and no faster (m/s, with MOVE_SLACK m for the samples' timing): a sprint is 3.6 m/s. A
+MOVE_SLACK = 0.5          # faster one is a body set elsewhere (a wedged bot hopped to a walk map point, the lab player
+                          # moved along), no way at all; taken for one it made links into walls that bots stalled at.
 
 # Point flags (nav.h)
 F_STAND = 0x1        # room to stand
@@ -73,8 +95,13 @@ class Level:
         for s in surveys:
             if abs(s.step - base.step) > 1e-6 or abs(s.x0 - base.x0) > 1e-3 or abs(s.y0 - base.y0) > 1e-3:
                 raise SystemExit("surveys of one level must share their box")
-            cols.update(s.columns)
-            extra.update(s.extra)
+            # A column two surveys measured is taken from the one that met more surfaces there (the game had more of
+            # the level loaded around it then: a room it had not loaded is missing, never one too many), the later on
+            # a tie.
+            for key, heights in s.columns.items():
+                if len(heights) >= len(cols.get(key, ())):
+                    cols[key] = heights
+                    extra[key] = s.extra.get(key, [])
         self.cols = cols
         self.cells = []        # (ix, iy, z, headroom, left bits, back bits)
         self.at = {}           # (ix, iy) -> [cell ids], top down
@@ -86,6 +113,50 @@ class Level:
                 ids.append(len(self.cells))
                 self.cells.append((ix, iy, z, room, left, back))
             self.at[(ix, iy)] = ids
+
+        self.walked = set()    # cells added by add_walked
+
+    def add_walked(self, stretches):
+        """Floors fighters walked on that the survey's ground probe did not meet (a walkway or a bridge the game keeps
+        as a prop, a floor it had not loaded): a surface under the places along each stretch (a fighter's move between
+        two of its places, a body's place being 1.0 m over its floor) where the survey has none on that floor within a
+        cell, open toward its neighbours on that floor. Returns how many surfaces it added."""
+        new = {}  # (ix, iy) -> [floor z]
+        for a, b in stretches:
+            steps = max(1, math.ceil(math.dist(a[:2], b[:2]) / (self.step / 2)))
+            for k in range(steps + 1):
+                f = k / steps
+                x, y, z = (a[i] + (b[i] - a[i]) * f for i in range(3))
+                ix, iy, z = round((x - self.x0) / self.step), round((y - self.y0) / self.step), z - 1.0
+                if self.same_floor(ix, iy, z) >= 0:
+                    continue
+                floors = new.setdefault((ix, iy), [])
+                if all(abs(z - other) > SAME_FLOOR for other in floors):
+                    floors.append(z)
+        for (ix, iy), floors in new.items():
+            for z in floors:
+                c = len(self.cells)
+                self.cells.append((ix, iy, z, WALKED_ROOM, -1, -1))
+                self.walked.add(c)
+                ids = self.at.setdefault((ix, iy), [])
+                ids.append(c)
+                ids.sort(key=lambda i: -self.cells[i][2])
+                self.cols[(ix, iy)] = [self.cells[i][2] for i in ids]
+        # Open toward the neighbours on its floor (and they toward it, where the survey met nothing on that floor).
+        for c in sorted(self.walked):
+            ix, iy, z = self.cells[c][:3]
+            for left_side, other in ((True, (ix - 1, iy)), (False, (ix, iy - 1)), (True, (ix + 1, iy)), (False, (ix, iy + 1))):
+                d = self.same_floor(other[0], other[1], z)
+                if d < 0:
+                    continue
+                # (The bits sit at the cell further along +x or +y.)
+                further = c if other[0] < ix or other[1] < iy else d
+                cell = list(self.cells[further])
+                k = 4 if left_side else 5
+                if cell[k] < 0:
+                    cell[k] = 0
+                    self.cells[further] = tuple(cell)
+        return sum(len(f) for f in new.values())
 
     def xy(self, c):
         ix, iy = self.cells[c][0], self.cells[c][1]
@@ -174,7 +245,7 @@ def nearest_point(lv: Level, kept, point_of, x, y, z_body, within=2):
     return best
 
 
-def build(lv: Level, walk_points, trace_points, report=print, evidence=()):
+def build(lv: Level, walk_points, trace_points, report=print, evidence=(), stalls=()):
     n = len(lv.cells)
     walkable = [lv.cells[c][3] >= CROUCH_ROOM for c in range(n)]
     walk_adj = [[] for _ in range(n)]
@@ -208,6 +279,10 @@ def build(lv: Level, walk_points, trace_points, report=print, evidence=()):
             held[piece[c]] = held.get(piece[c], 0) + 1
     least = max(MIN_PLACES, int(len(places) * MIN_SHARE))
     wanted = {k for k, v in held.items() if v >= least}
+    if lv.walked:
+        size = Counter(piece)
+        surveyed = {piece[c] for c in range(n) if c not in lv.walked}
+        wanted = {k for k in wanted if k in surveyed or size[k] >= WALKED_LEAST}
     hits = sum(v for k, v in held.items() if k in wanted)
     kept = [walkable[c] and piece[c] in wanted for c in range(n)]
     report(f"cells {n}, walkable {sum(walkable)}, kept {sum(kept)} in {len(wanted)} piece(s) "
@@ -283,8 +358,8 @@ def build(lv: Level, walk_points, trace_points, report=print, evidence=()):
         w = min(room[a], room[b])
         if key not in vaults or vaults[key][0] < w:
             vaults[key] = (w, x, y, z)
-    # Ways fighters were seen to go that the survey cannot tell (stairs, ramps, drops, ladders): the walk map's walked
-    # links and a fighter's moves between half-second places of a trace, joining points that are not joined yet.
+    # Ways fighters were seen to go that the survey cannot tell (stairs, ramps, drops, ladders, doors): the walk map's
+    # walked links and a fighter's moves between neighbouring places of a trace, joining points that are not joined yet.
     seen_links = 0
     for (a, b) in evidence:
         pa = nearest_point(lv, kept, point_of, *a)
@@ -297,7 +372,119 @@ def build(lv: Level, walk_points, trace_points, report=print, evidence=()):
         links[key] = (K_SEEN, 0)
         seen_links += 1
     report(f"points {len(points)}, walk links {len(links) - seen_links}, vault links {len(vaults)}, links seen walked {seen_links}")
+    straighten(lv, walkable, walk_adj, room, points, links, vaults, point_of, report)
+    unblock(lv, points, links, vaults, stalls, report)
     return points, links, vaults, point_of
+
+
+class WaysRound:
+    """The points' links as a graph, to leave a link out only where its points stay joined another way that is not
+    much longer."""
+
+    def __init__(self, lv: Level, points, links, vaults):
+        self.links = links
+        self.near = {}
+        for a, b in list(links) + list(vaults):
+            pa, pb = self.place(lv, points, a), self.place(lv, points, b)
+            length = math.dist(pa, pb)
+            self.near.setdefault(a, {})[b] = length
+            self.near.setdefault(b, {})[a] = length
+
+    @staticmethod
+    def place(lv: Level, points, p):
+        c = points[p][0]
+        return (*lv.xy(c), lv.cells[c][2])
+
+    def leave_out(self, key, bounded=True) -> bool:
+        """Takes the link (a key of `links`) out when there is a way round, not much longer when `bounded`; whether it
+        did."""
+        pa, pb = key
+        direct = self.near[pa].pop(pb)
+        self.near[pb].pop(pa)
+        most = max(ROUND_LONGER * direct, direct + ROUND_MORE) if bounded else math.inf
+        best, todo = {pa: 0.0}, [(0.0, pa)]
+        while todo:
+            d, a = heapq.heappop(todo)
+            if a == pb:
+                break
+            if d > best[a]:
+                continue
+            for b, length in self.near[a].items():
+                if d + length <= most and d + length < best.get(b, math.inf):
+                    best[b] = d + length
+                    heapq.heappush(todo, (d + length, b))
+        if pb in best:
+            del self.links[key]
+            return True
+        self.near[pa][pb] = self.near[pb][pa] = direct
+        return False
+
+
+def straight(lv: Level, walkable, walk_adj, a, b):
+    """Whether a body walks from cell a to cell b in a straight line: every half cell along it (at the height between
+    the two) lies on a walkable cell joined to the one before with no wall between (diagonally: through a cell beside
+    both)."""
+    (ax, ay), (bx, by) = lv.xy(a), lv.xy(b)
+    za, zb = lv.cells[a][2], lv.cells[b][2]
+    steps = max(1, math.ceil(math.hypot(bx - ax, by - ay) / (lv.step / 2)))
+    prev = a
+    for k in range(1, steps + 1):
+        f = k / steps
+        ix, iy = round((ax + (bx - ax) * f - lv.x0) / lv.step), round((ay + (by - ay) * f - lv.y0) / lv.step)
+        c = lv.same_floor(ix, iy, za + (zb - za) * f)
+        if c < 0 or not walkable[c]:
+            return False
+        if c != prev and c not in walk_adj[prev]:
+            px, py, pz = lv.cells[prev][:3]
+            beside = (lv.same_floor(ix, py, pz), lv.same_floor(px, iy, pz))
+            if not any(m >= 0 and m in walk_adj[prev] and c in walk_adj[m] for m in beside):
+                return False
+        prev = c
+    return True
+
+
+def straighten(lv: Level, walkable, walk_adj, room, points, links, vaults, point_of, report=print):
+    """Walk links that a body cannot walk in a straight line from point to point: the two pieces of floor join round a
+    corner or through a gap off that line, and the bots' straight walk met the wall (on map 52 nearly half the stalls
+    were on such links, which are 8% of them). Such a link goes through a new point at a place that both of its points
+    see straight; one without such a place is left out when the points are joined another way not much longer, else
+    kept."""
+    cells_of = {}
+    for c, p in enumerate(point_of):
+        if p >= 0:
+            cells_of.setdefault(p, []).append(c)
+    crooked = [key for key, (kind, _w) in links.items()
+               if kind == K_WALK and not straight(lv, walkable, walk_adj, points[key[0]][0], points[key[1]][0])]
+    via_point = {}  # cell -> its new point
+    hard = []
+    for pa, pb in crooked:
+        ca, cb = points[pa][0], points[pb][0]
+        (ax, ay), (bx, by) = lv.xy(ca), lv.xy(cb)
+        best = None
+        for v in cells_of[pa] + cells_of[pb]:
+            if v in (ca, cb) or not (straight(lv, walkable, walk_adj, ca, v) and straight(lv, walkable, walk_adj, v, cb)):
+                continue
+            vx, vy = lv.xy(v)
+            score = (room[v], -math.hypot(vx - (ax + bx) / 2, vy - (ay + by) / 2))
+            if best is None or score > best[0]:
+                best = (score, v)
+        if best is None:
+            hard.append((pa, pb))
+            continue
+        v = best[1]
+        w = links.pop((pa, pb))[1]
+        if v not in via_point:
+            via_point[v] = len(points)
+            points.append([v, (F_STAND if lv.cells[v][3] >= STAND_ROOM else 0) | (F_EDGE if room[v] <= 1 else 0)])
+        pv = via_point[v]
+        for p in (pa, pb):
+            key = (min(p, pv), max(p, pv))
+            links[key] = (K_WALK, max(links.get(key, (K_WALK, 0))[1], min(w, room[v])))
+    # The rest: left out where a way round is not much longer.
+    rounds = WaysRound(lv, points, links, vaults)
+    dropped = sum(rounds.leave_out(key) for key in hard)
+    report(f"walk links round a corner: {len(crooked)}; {len(crooked) - len(hard)} through {len(via_point)} new point(s), "
+           f"{dropped} left out (a way round), {len(hard) - dropped} kept")
 
 
 def sight_table(lv: Level, cells):
@@ -436,7 +623,7 @@ def read_walk(path):
 
 
 def read_trace_tracks(path, every=5):
-    """Each fighter's places, every `every` samples (half a second), while on its feet: lists of (t, x, y, z)."""
+    """Each fighter's places, every `every` samples (a sample is about 0.14 s), while on its feet: lists of (t, x, y, z)."""
     tracks = {}
     count = {}
     with open(path) as f:
@@ -454,6 +641,81 @@ def read_trace_tracks(path, every=5):
                 continue
             tracks.setdefault(slot, []).append((int(p[1]), float(p[3]), float(p[4]), float(p[5])))
     return list(tracks.values())
+
+
+def trace_moves(paths):
+    """Fighters' moves in the traces: pairs of neighbouring places (every sample) that a fighter walked between."""
+    moves = []
+    for tr in (tr for t in paths for tr in read_trace_tracks(t, every=1)):
+        for q0, q1 in itertools.pairwise(tr):
+            if not (q0 and q1) or q1[0] - q0[0] > MOVE_GAP_MS:
+                continue
+            far = math.dist(q0[1:], q1[1:])
+            if far <= MOVE_FARTHEST and far <= MOVE_SLACK + MOVE_SPEED * max(0, q1[0] - q0[0]) / 1000.0:
+                moves.append((q0[1:], q1[1:]))
+    return moves
+
+
+def unblock(lv: Level, points, links, vaults, stalls, report=print):
+    """Something the survey cannot see (a prop: a table, a crate, a railing) or a link that a body set elsewhere made
+    look walked: bots on their way stood stuck at the same place in the lab again and again. Links (walked or seen;
+    vaults have their own way) whose line passes such a spot on its floor are left out wherever there is a way round,
+    however long (on map 52 bots stood 17 times at a link through a wall with a way round of 60 m)."""
+    spots = []  # [x, y, z, count]
+    for x, y, z in stalls:
+        for s in spots:
+            if math.hypot(s[0] - x, s[1] - y) <= STALL_SAME and abs(s[2] - z) <= SAME_FLOOR:
+                s[3] += 1
+                break
+        else:
+            spots.append([x, y, z, 1])
+    spots = [s for s in spots if s[3] >= STALL_LEAST]
+    if not spots:
+        return
+    rounds = WaysRound(lv, points, links, vaults)
+    near, dropped = set(), 0
+    for key in list(links):
+        (ax, ay, az), (bx, by, bz) = rounds.place(lv, points, key[0]), rounds.place(lv, points, key[1])
+        dx, dy = bx - ax, by - ay
+        length2 = dx * dx + dy * dy
+        for x, y, z, _n in spots:
+            t = min(1.0, max(0.0, ((x - ax) * dx + (y - ay) * dy) / length2)) if length2 > 1e-9 else 0.0
+            if math.hypot(ax + t * dx - x, ay + t * dy - y) <= STALL_NEAR and abs(az + t * (bz - az) + 1.0 - z) <= SAME_FLOOR:
+                near.add(key)
+                break
+    for key in sorted(near):
+        dropped += rounds.leave_out(key, bounded=False)
+    report(f"stall spots (bots stuck {STALL_LEAST} times or more): {len(spots)}; links that pass them: {len(near)}, "
+           f"{dropped} left out, {len(near) - dropped} kept (no way round)")
+
+
+def trace_stalls(paths):
+    """Where bots on their way stood stuck in the traces: the place just ahead of each body that stood still before it
+    tried a climb (the bots' first try to get free), at the height of a body's place."""
+    out = []
+    for path in paths:
+        recent = {}  # slot -> the last samples (t, x, y, z, heading, doing)
+        with open(path, errors="replace") as f:
+            for line in f:
+                p = line.split()
+                if len(p) < 4 or p[0] not in ("S", "O") or p[2] == "0":
+                    continue
+                if p[0] == "S" and len(p) >= 11:
+                    recent.setdefault(p[2], deque(maxlen=40)).append((int(p[1]), float(p[3]), float(p[4]), float(p[5]), float(p[6]), int(p[10])))
+                elif p[0] == "O" and p[3] == "climb" and recent.get(p[2]):
+                    samples = recent[p[2]]
+                    _t, x, y, z, heading, doing = samples[-1]
+                    if doing not in STALL_DOINGS:
+                        continue
+                    still = samples[-1][0]
+                    for q in reversed(samples):
+                        if math.hypot(q[1] - x, q[2] - y) > STALL_ROOM:
+                            break
+                        still = q[0]
+                    if int(p[1]) - still >= STALL_STILL_MS:
+                        a = math.radians(heading)  # (the game's heading: 0 is +y, 90 is -x)
+                        out.append((x - STALL_AHEAD * math.sin(a), y + STALL_AHEAD * math.cos(a), z))
+    return out
 
 
 def report_reach(points, links, vaults):
@@ -481,12 +743,11 @@ def main(argv) -> int:
     walk = [p for p in walk_all if p]
     tracks = [tr for t in a.trace for tr in read_trace_tracks(t)]
     trace = [(x, y, z) for tr in tracks for q in tr if q for (_t, x, y, z) in [q]]
-    evidence = [(walk_all[i], walk_all[j]) for i, j in walk_links if walk_all[i] and walk_all[j]]
-    for tr in tracks:
-        for q0, q1 in itertools.pairwise(tr):
-            if q0 and q1 and q1[0] - q0[0] <= 600 and math.dist(q0[1:], q1[1:]) <= 4.0:
-                evidence.append((q0[1:], q1[1:]))
-    points, links, vaults, _point_of = build(lv, walk, trace, evidence=evidence)
+    evidence = [(walk_all[i], walk_all[j]) for i, j in walk_links if walk_all[i] and walk_all[j]] + trace_moves(a.trace)
+    added = lv.add_walked([(p, q) for p, q in evidence if math.dist(p[:2], q[:2]) <= WALKED_STRIDE and abs(p[2] - q[2]) <= SAME_FLOOR] +
+                          [(p, p) for p in walk])
+    print(f"walked floor: {added} surface(s) under fighters' places where the survey met none")
+    points, links, vaults, _point_of = build(lv, walk, trace, evidence=evidence, stalls=trace_stalls(a.trace))
     report_reach(points, links, vaults)
     stand, crouch = sight_table(lv, [p[0] for p in points])
     for i, p in enumerate(points):
@@ -523,6 +784,60 @@ def selftest() -> int:
     # From the point of the square at the origin, looking along +x (heading 270): the crouching eyes meet the full wall at x 1.5.
     p0 = point_of[lv.at[(0, 0)][0]]
     assert crouch[p0][12] * 0.25 <= 2.0, crouch[p0]
+    # The same floor without a wall but with a gap the survey met no surface in (x 4.0 and 4.5): fighters walked across
+    # it along y 1, so there is floor there after all, and it joins the two halves.
+    lines = ["# mp3kex-survey 2", "# level 99", "# box 0 0 5.5 2.5 step 0.50 top 5 bottom -1 columns 12 x 6"]
+    for iy in range(6):
+        for ix in range(12):
+            if ix in (8, 9):
+                continue
+            x, y = ix * 0.5, iy * 0.5
+            lines += [f"{x:.2f} {y:.2f} 0.00", f"E {x:.2f} {y:.2f} 3.0 {-1 if ix in (0, 10) else 0} {-1 if iy == 0 else 0}"]
+    lv = Level([survey_map.parse(lines)])
+    assert lv.add_walked([((3.0, 1.0, 1.0), (3.8, 1.0, 1.0)), ((3.8, 1.0, 1.0), (4.6, 1.0, 1.0)), ((4.6, 1.0, 1.0), (5.4, 1.0, 1.0))]) == 2
+    walked = [(0.5 + 0.6 * i, 1.0, 1.0) for i in range(MIN_PLACES + 1)]
+    pts, links, vaults, point_of = build(lv, walked, [], report=lambda *_: None)
+    assert point_of[lv.at[(0, 0)][0]] >= 0 and point_of[lv.at[(11, 5)][0]] >= 0, "both halves are kept"
+    assert len(set(pieces(len(pts), list(links) + list(vaults)))) == 1, "... and the walked floor joins them"
+    # Two squares side by side (8 x 4 cells) with a full wall between them but for a gap at the top row: the straight
+    # line between their points meets the wall, so the link goes through a new point both see straight.
+    lines = ["# mp3kex-survey 2", "# level 99", "# box 0 0 3.5 1.5 step 0.50 top 5 bottom -1 columns 8 x 4"]
+    for iy in range(4):
+        for ix in range(8):
+            x, y = ix * 0.5, iy * 0.5
+            left = -1 if ix == 0 else (7 if ix == 4 and iy < 3 else 0)
+            lines += [f"{x:.2f} {y:.2f} 0.00", f"E {x:.2f} {y:.2f} 3.0 {left} {-1 if iy == 0 else 0}"]
+    lv = Level([survey_map.parse(lines)])
+    walked = [(0.5 + 0.3 * i, 1.5, 1.0) for i in range(MIN_PLACES + 1)]
+    seen_report = []
+    pts, links, vaults, point_of = build(lv, walked, [], report=seen_report.append, evidence=())
+    walkable = [c[3] >= CROUCH_ROOM for c in lv.cells]
+    walk_adj = [set() for _ in lv.cells]
+    for a, b, bits in lv.neighbours():
+        if bits == 0:
+            walk_adj[a].add(b), walk_adj[b].add(a)
+    assert len(pts) == 3, (pts, seen_report)
+    assert all(straight(lv, walkable, walk_adj, pts[a][0], pts[b][0]) for (a, b), (kind, _w) in links.items() if kind == K_WALK), links
+    assert len(set(pieces(len(pts), list(links) + list(vaults)))) == 1, "the new point joins the two squares"
+    # An open floor of 3 x 2 squares where bots stood stuck twice in the middle of the link between the first two
+    # squares (a prop the survey cannot see): that link goes, the squares stay joined round it. One stall is not enough.
+    lines = ["# mp3kex-survey 2", "# level 99", "# box 0 0 5.5 3.5 step 0.50 top 5 bottom -1 columns 12 x 8"]
+    for iy in range(8):
+        for ix in range(12):
+            x, y = ix * 0.5, iy * 0.5
+            lines += [f"{x:.2f} {y:.2f} 0.00", f"E {x:.2f} {y:.2f} 3.0 {-1 if ix == 0 else 0} {-1 if iy == 0 else 0}"]
+    walked = [(0.5 + 0.4 * i, 1.0, 1.0) for i in range(MIN_PLACES + 1)]
+    pts, links, vaults, point_of = build(Level([survey_map.parse(lines)]), walked, [], report=lambda *_: None)
+    lv = Level([survey_map.parse(lines)])
+    a, b = point_of[lv.at[(0, 0)][0]], point_of[lv.at[(4, 0)][0]]
+    assert (min(a, b), max(a, b)) in links
+    (ax, ay), (bx, by) = lv.xy(pts[a][0]), lv.xy(pts[b][0])
+    mid = ((ax + bx) / 2, (ay + by) / 2, 1.0)
+    pts, links, vaults, point_of = build(lv, walked, [], report=lambda *_: None, stalls=[mid])
+    assert (min(a, b), max(a, b)) in links, "one stall is not enough"
+    pts, links, vaults, point_of = build(Level([survey_map.parse(lines)]), walked, [], report=lambda *_: None, stalls=[mid, mid])
+    assert (min(a, b), max(a, b)) not in links, "the link through the stall spot is left out"
+    assert len(set(pieces(len(pts), list(links) + list(vaults)))) == 1, "... and the squares stay joined"
     print("selftest passed")
     return 0
 

@@ -578,7 +578,7 @@ bool Search(int start, int goal, bool guess) {
 }
 }  // namespace
 
-int WalkMapRoute(int walker, const Spot& from, int toWalker, const Spot& to, int* out, int max) {
+int WalkMapRoute(int walker, const Spot& from, int toWalker, const Spot& to, int* out, int max, bool guess) {
     if (!g_points || max <= 0) return 0;
     const int start = StartPoint(walker, from);
     int goal = JoinPoint(toWalker, to);
@@ -586,7 +586,7 @@ int WalkMapRoute(int walker, const Spot& from, int toWalker, const Spot& to, int
     // straight walk.)
     if (goal == kNone) goal = Nearest(to, kGoalJoinWithin, kGoalJoinHeight);
     if (start == kNone || goal == kNone) return 0;
-    if (!Search(start, goal, false) && !Search(start, goal, true)) {
+    if (!Search(start, goal, false) && !(guess && Search(start, goal, true))) {
         // No way at all: as near as the bot can get, when that is nearer than it stands. From there it goes straight
         // on, and what it walks is learned.
         const Spot& end = g_points[goal].at;

@@ -1,5 +1,5 @@
 // Native test of the nav data reader and its searches (nav.cpp): writes a small level file, reads it back and checks
-// routes round open ground, links left out, the way search, the sight table and broken files.
+// routes round open ground, links left out (and those that pass a place), the way search, the sight table and broken files.
 // Built and run by test/run.sh (g++ -include wshim.h).
 #include <cmath>
 #include <cstdio>
@@ -36,7 +36,8 @@ struct TestPoint {
 
 // A 5 x 3 grid 2 m apart (x 0 to 8, y 0 to 4) on one floor; the middle row (y 2) is open ground, the others are
 // closed in. Point 15 lies past a waist-high wall east of (8, 0), reached by a vault; point 16 is a landing 3 m up
-// reached by a link fighters were seen to walk (a stair the survey cannot tell).
+// reached by a link fighters were seen to walk (a stair the survey cannot tell). Point 17, far off, is joined to
+// nothing.
 std::vector<TestPoint> Layout() {
     std::vector<TestPoint> p;
     for (int iy = 0; iy < 3; ++iy) {
@@ -57,6 +58,7 @@ std::vector<TestPoint> Layout() {
     link(4, 15, kNavVaultLink);
     p.push_back(TestPoint{0.0f, -2.0f, 3.0f, 8, {}, {}});
     link(0, 16, kNavSeen);
+    p.push_back(TestPoint{20.0f, 20.0f, 0.0f, 8, {}, {}});
     return p;
 }
 
@@ -115,7 +117,7 @@ int main() {
     Write("/tmp/kexnavtest/level99.nav", Encode(Layout(), 99));
     char why[120];
     Check(NavOpen(folder, 99, why), "the test level reads");
-    Check(NavReady() && NavPoints() == 17, "17 points");
+    Check(NavReady() && NavPoints() == 18, "18 points");
     Check(std::fabs(NavSpot(7).x - 4.0f) < 1e-4f && std::fabs(NavSpot(7).z - kNavBody) < 1e-4f, "a point's body place is over its floor");
     Check(std::fabs(NavOpenness(7) - 1.0f) < 1e-4f && NavOpenness(0) < 1e-4f, "the middle row is open, the others not");
 
@@ -157,6 +159,18 @@ int main() {
     costs.now = 9000;
     count = NavRoute(Spot{0.0f, 2.0f, 1.0f}, Spot{8.0f, 2.0f, 1.0f}, costs, route, 64);
     Check(count == 5, "after its time the link is walked again");
+    Check(NavShut(6, 7, 10000, 5000) == 20000 && NavShut(7, 6, 12000, 5000) == 18000, "a link left out again is out four times as long, and keeps its time");
+    Check(NavShutNow(6, 7, 29000) && !NavShutNow(6, 7, 31000), "... both ways");
+    Check(NavShut(6, 7, 40000, 5000) == 80000 && NavShut(6, 7, 200000, 5000) == 80000, "... then sixteen times, and no longer");
+
+    // What stopped a bot: every link that passes just ahead of it goes. Something at (5.1, 2) stops a bot walking east
+    // along the middle row: its link from 7 to 8 passes there, the links north and south at x 4 and 6 do not.
+    Check(NavShutNear(Spot{5.1f, 2.0f, 4.5f}, 0.3f, 300000, 5000) == 0, "nothing goes on another floor");
+    Check(NavShutNear(Spot{5.1f, 2.0f, 1.0f}, 0.3f, 300000, 5000) == 1 && NavShutNow(8, 7, 301000) && !NavShutNow(7, 2, 301000) &&
+              !NavShutNow(8, 13, 301000) && !NavShutNow(6, 7, 301000),
+          "the links that pass a place go");
+    Check(NavShutNear(Spot{5.1f, 2.0f, 1.0f}, 0.3f, 302000, 5000) == 0, "... once");
+    Check(NavOpen(folder, 99, why) && !NavShutNow(8, 7, 301000), "a new match starts with every link in");
 
     // Vaults and stairs.
     Spot via{};
@@ -166,6 +180,7 @@ int main() {
     Check(count > 0 && route[count - 1] == 15 && route[count - 2] == 4, "a route over the wall ends with the vault");
     count = NavRoute(Spot{8.0f, 4.0f, 1.0f}, Spot{0.0f, -2.0f, 4.0f}, NavCosts{}, route, 64);
     Check(count > 0 && route[count - 1] == 16 && route[count - 2] == 0, "a route up the stair");
+    Check(NavRoute(Spot{0.0f, 0.0f, 1.0f}, Spot{20.0f, 20.0f, 1.0f}, NavCosts{}, route, 64) == 0, "no route to a part of the level joined to nothing");
     // The first points only, when the route is longer than asked.
     count = NavRoute(Spot{8.0f, 4.0f, 1.0f}, Spot{0.0f, -2.0f, 4.0f}, NavCosts{}, route, 3);
     Check(count == 3 && route[0] == 14, "a long route gives its first points");
@@ -176,6 +191,12 @@ int main() {
     const int reached = NavReach(0, 4.1f, reach, way, 32);
     Check(reached == 6 && reach[0] == 0 && way[0] == 0.0f, "six points within 4 m of way (the stair counts 5 m)");
     Check(way[reached - 1] <= 4.1f && way[1] <= way[reached - 1], "... nearest first");
+    int back[8];
+    Check(NavReachWay(2, back, 8) == 3 && back[0] == 0 && back[1] == 1 && back[2] == 2, "the way the search went to a point it reached");
+    Check(NavReachWay(2, back, 2) == 2 && back[0] == 0 && back[1] == 1, "... its first points when longer");
+    Check(NavReachWay(16, back, 8) == 0, "no way to a point the search did not reach");
+    NavRoute(Spot{0.0f, 0.0f, 1.0f}, Spot{8.0f, 0.0f, 1.0f}, NavCosts{}, route, 64);
+    Check(NavReachWay(2, back, 8) == 0, "no way once another search has run");
 
     // A broken file is refused and leaves no data behind.
     std::vector<uint8_t> broken = Encode(Layout(), 98);

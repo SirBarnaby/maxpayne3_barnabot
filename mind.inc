@@ -281,6 +281,7 @@ void StandFire(void* thread, Mind& mi, uint32_t handle, uint32_t targetHandle, u
 
 // A new leg of the fight.
 void MindStartLeg(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t target, uint32_t targetHandle, unsigned long now) {
+    PerfScope perfScope(PerfPart::Leg);
     Mind& mi = member.mi;
     const MindSkill& ms = MindOf(member);
     int ammo = MindAmmo(thread, member, handle);
@@ -476,6 +477,7 @@ void AimLook(Mind& mi, uint32_t targetHandle, const Spot& from, const Spot& at, 
 // A real bullet from where its gun is, at the opponent, as close as the aim model puts it (the game's fire command
 // fires nothing for a running body). The bot owns it, so the kill is its own.
 void RunBullet(void* thread, Member& member, uint32_t handle, uint32_t targetHandle, unsigned long now) {
+    PerfScope perfScope(PerfPart::Bullet);
     const Spot from = Where(thread, handle), at = Where(thread, targetHandle);
     float x = at.x - from.x, y = at.y - from.y;
     const float length = std::sqrt(x * x + y * y);

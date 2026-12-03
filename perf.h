@@ -10,7 +10,11 @@
 
 namespace kex {
 
-enum class PerfPart : int { Squad, Think, Choose, Menu, Rows, Chat, Board, Bridge, WalkSave, Unlock, Waits, Session, LobbyStep, SessionRead, SessionUi, SessionTail, Frame, Trace, Count };
+// (Route, Hide, Leg, Sight: parts of Think; Bullet: of SquadFrame.)
+enum class PerfPart : int {
+    Squad, Think, Choose, Menu, Rows, Chat, Board, Bridge, WalkSave, Unlock, Waits, Session, LobbyStep, SessionRead, SessionUi, SessionTail, Frame, Trace,
+    SquadFrame, Route, Hide, Leg, Sight, Bullet, Outfit, Count
+};
 
 uint64_t PerfNow();
 // PerfNow units in milliseconds.
@@ -27,6 +31,15 @@ bool PerfFrameThread(const void* scriptThread);
 // Writes the "perf:" line when its time has come (call often; any thread that does the plugin's work).
 void PerfReport(unsigned long nowMs);
 
+// A slow piece of work: PerfSlowStart at its start, PerfSlowEnd at its end. When it took `slowMs` or more, the log gets
+// a line (one a second at most): what it was and whose, how long it took, the parts measured inside it and the
+// costliest commands it called. (One piece at a time: the game runs its scripts on one thread.)
+void PerfSlowStart();
+void PerfSlowEnd(double slowMs, const char* what, const char* who);
+// A point along the slow piece (a fixed text): when the piece turns out slow, its line also names the stretch between
+// two such points that took longest.
+void PerfSlowMark(const char* label);
+
 struct PerfScope {
     PerfPart part;
     uint64_t start;
@@ -34,6 +47,16 @@ struct PerfScope {
     ~PerfScope() { PerfAdd(part, PerfNow() - start); }
     PerfScope(const PerfScope&) = delete;
     PerfScope& operator=(const PerfScope&) = delete;
+};
+
+struct PerfSlowScope {
+    double slowMs;
+    const char* what;
+    const char* who;
+    PerfSlowScope(double ms, const char* piece, const char* whose) : slowMs(ms), what(piece), who(whose) { PerfSlowStart(); }
+    ~PerfSlowScope() { PerfSlowEnd(slowMs, what, who); }
+    PerfSlowScope(const PerfSlowScope&) = delete;
+    PerfSlowScope& operator=(const PerfSlowScope&) = delete;
 };
 
 }  // namespace kex

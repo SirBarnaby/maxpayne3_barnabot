@@ -10,6 +10,7 @@
 #include "gamecode.h"
 #include "gamedata.h"
 #include "log.h"
+#include "perf.h"
 
 namespace kex {
 
@@ -306,7 +307,11 @@ void LooksOnNewBody(void* thread, uint32_t botSlot, uint32_t handle) {
             (unsigned)botSlot, (unsigned)model, dress != nullptr, ped != nullptr, (int)infoGood, (int)fixed, (int)saved);
         return;
     }
-    ((DressPedFn)dress)(manager, ped, look.slotIndex, 0, 0);
+    {
+        // (The game's own outfit work for a new body: 25 to 45 ms in the lab, a cost each respawn of a bot in a look.)
+        PerfScope scope(PerfPart::Outfit);
+        ((DressPedFn)dress)(manager, ped, look.slotIndex, 0, 0);
+    }
     Log("looks: bot slot %u wears avatar slot %d (%s outfit)", (unsigned)botSlot, look.slotIndex, fixed ? "its fixed" : "the saved");
 }
 

@@ -41,10 +41,11 @@ void WalkMapWalked(int walker, const Spot& here, unsigned long now);
 void WalkMapLost(int walker);
 
 // The shortest known way from near `from` to near `to`, as point numbers in `out` (at most `max`, the first ones
-// when the way is longer). When the links give none, guesses fill the gaps, and failing that the way leads as near
-// as can be got. 0: no way known. When a spot is where a walker stands, give the walker too (else -1): its
-// own trail is then the start or the end of the way.
-int WalkMapRoute(int walker, const Spot& from, int toWalker, const Spot& to, int* out, int max);
+// when the way is longer). When the links give none, guesses fill the gaps (`guess`: that search looks at every point
+// round every point it reaches, 80 ms on a big map), and failing that the way leads as near as can be got. 0: no way
+// known. When a spot is where a walker stands, give the walker too (else -1): its own trail is then the start or the
+// end of the way.
+int WalkMapRoute(int walker, const Spot& from, int toWalker, const Spot& to, int* out, int max, bool guess = true);
 
 Spot WalkMapSpot(int point);
 // The nearest point with links that lies at least `atLeast` and at most `within` from `at` on the flat and no more

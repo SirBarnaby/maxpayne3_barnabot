@@ -21,7 +21,8 @@ const float kOpenFrom = 20.0f;      // a direction in which a standing body sees
 const float kSameFloor = 1.5f;      // a body this much higher or lower than a point's body place stands on its floor
 const float kSeenFloors = 3.0f;     // the sight table holds for threats no more than this much higher or lower
 const float kSeenSlack = 1.0f;      // ... and a little farther than it says (the table counts in steps)
-const int kMostShut = 64;
+const int kShutLonger = 2;          // a link left out again is left out four times as long as the last time, this many times over
+const float kShutScan = 6.0f;       // links that pass a place are looked for from points this near it (the longest walk links are shorter)
 
 struct Point {
     float x = 0, y = 0, z = 0;  // z: the floor
@@ -39,11 +40,6 @@ struct Link {
     Spot via{};        // a vault's crossing (NaN otherwise)
 };
 
-struct Shut {
-    int a = -1, b = -1;
-    unsigned long until = 0;
-};
-
 struct Data {
     std::vector<Point> points;
     std::vector<Link> links;
@@ -51,8 +47,12 @@ struct Data {
     float minX = 0, minY = 0;
     int nx = 0, ny = 0;
     std::vector<int> cellFirst, cellPoints;
-    Shut shut[kMostShut];
-    std::vector<uint8_t> shutMark;  // a point with a link left out (a quick test before the list)
+    // Per link: how often it was left out of routes this match (0: never), and until when the last time.
+    std::vector<uint8_t> shutTimes;
+    std::vector<unsigned long> shutUntil;
+    // The joined part of the level each point lies in: no route leads from one part to another, and a search that
+    // tried would look at every point of the part it starts in (5 ms on a big level).
+    std::vector<int> part;
     // The search's own room, kept from call to call.
     std::vector<float> cost;
     std::vector<int> parent;
@@ -60,6 +60,7 @@ struct Data {
     std::vector<int8_t> threatSeen;
     std::vector<uint32_t> threatStamp;
     uint32_t search = 0;
+    uint32_t reachSearch = 0;  // the search of the last NavReach (NavReachWay reads its parents)
 };
 Data g_nav;
 
@@ -122,13 +123,30 @@ void NewSearch() {
         d.stamp.assign(d.points.size(), 0);
         d.threatSeen.assign(d.points.size(), 0);
         d.threatStamp.assign(d.points.size(), 0);
-        d.search = 0;
+        d.search = d.reachSearch = 0;
     }
     if (++d.search == 0) {  // (wrapped: every stamp is stale again)
         std::fill(d.stamp.begin(), d.stamp.end(), 0);
         std::fill(d.threatStamp.begin(), d.threatStamp.end(), 0);
         d.search = 1;
+        d.reachSearch = 0;
     }
+}
+
+// The way a search found to `end` along the parents it left: point numbers from its start, the first `most` of them
+// when longer (the ones past `most` are skipped), into `out`.
+int WayBack(int end, int* out, int most) {
+    const Data& d = g_nav;
+    int length = 0;
+    for (int i = end; i >= 0; i = d.parent[(size_t)i]) ++length;
+    int i = end;
+    for (int skip = length - most; skip > 0; --skip) i = d.parent[(size_t)i];
+    const int kept = length < most ? length : most;
+    for (int k = kept - 1; k >= 0; --k) {
+        out[k] = i;
+        i = d.parent[(size_t)i];
+    }
+    return kept;
 }
 
 // The searches' (cost, point) pairs still to look at, the cheapest first.
@@ -157,6 +175,35 @@ bool SeenByThreat(int point, const NavCosts& costs) {
         d.threatSeen[(size_t)point] = seen ? 1 : 0;
     }
     return d.threatSeen[(size_t)point] != 0;
+}
+
+// The link from a to b (its number), -1 when there is none.
+int LinkOf(int a, int b) {
+    if (!Usable(a) || !Usable(b)) return -1;
+    const Point& p = g_nav.points[(size_t)a];
+    for (uint32_t k = p.first; k < p.first + p.count; ++k) {
+        if ((int)g_nav.links[k].to == b) return (int)k;
+    }
+    return -1;
+}
+
+bool LinkShut(uint32_t k, unsigned long now) {
+    const Data& d = g_nav;
+    return d.shutTimes[k] && (long)(now - d.shutUntil[k]) < 0;
+}
+
+// One way of a link out of routes from `now`: for `forMs`, four times that when it was left out once before this
+// match, and so on (what the survey cannot see, a prop or a barrier, is still there when the time is up). A link out
+// already keeps its time. How long it is out from now.
+unsigned long ShutLink(int k, unsigned long now, unsigned long forMs) {
+    Data& d = g_nav;
+    if (k < 0) return 0;
+    if (!LinkShut((uint32_t)k, now)) {
+        const int times = std::min<int>(d.shutTimes[(size_t)k], kShutLonger);
+        d.shutUntil[(size_t)k] = now + (forMs << (2 * times));
+        if (d.shutTimes[(size_t)k] < 255) ++d.shutTimes[(size_t)k];
+    }
+    return d.shutUntil[(size_t)k] - now;
 }
 
 }  // namespace
@@ -229,7 +276,25 @@ bool NavOpen(const wchar_t* folder, int level, char* why) {
         }
     }
     BuildGrid();
-    d.shutMark.assign(count, 0);
+    d.shutTimes.assign(d.links.size(), 0);
+    d.shutUntil.assign(d.links.size(), 0);
+    d.part.assign(count, -1);
+    std::vector<int> todo;
+    int parts = 0;
+    for (uint32_t first = 0; first < count; ++first) {
+        if (d.part[first] >= 0) continue;
+        d.part[first] = parts;
+        todo.push_back((int)first);
+        while (!todo.empty()) {
+            const Point& p = d.points[(size_t)todo.back()];
+            todo.pop_back();
+            for (uint32_t k = p.first; k < p.first + p.count; ++k) {
+                const uint32_t b = d.links[k].to;
+                if (d.part[b] < 0) d.part[b] = parts, todo.push_back((int)b);
+            }
+        }
+        ++parts;
+    }
     return true;
 }
 
@@ -239,9 +304,10 @@ void NavClose() {
     d.links.clear();
     d.cellFirst.clear();
     d.cellPoints.clear();
-    d.shutMark.clear();
+    d.shutTimes.clear();
+    d.shutUntil.clear();
+    d.part.clear();
     d.cost.clear();
-    for (Shut& s : d.shut) s = Shut{};
 }
 
 bool NavReady() { return !g_nav.points.empty(); }
@@ -296,45 +362,39 @@ int NavPointAt(const Spot& at, float within) {
 }
 
 int NavLinkKind(int a, int b, Spot* via) {
-    if (!Usable(a) || !Usable(b)) return -1;
-    const Point& p = g_nav.points[(size_t)a];
-    for (uint32_t k = p.first; k < p.first + p.count; ++k) {
-        const Link& l = g_nav.links[k];
-        if ((int)l.to != b) continue;
-        if (via) *via = l.via;
-        return l.kind;
-    }
-    return -1;
+    const int k = LinkOf(a, b);
+    if (k < 0) return -1;
+    if (via) *via = g_nav.links[(size_t)k].via;
+    return g_nav.links[(size_t)k].kind;
 }
 
-void NavShut(int a, int b, unsigned long now, unsigned long forMs) {
-    if (!Usable(a) || !Usable(b)) return;
-    Data& d = g_nav;
-    // The pair's own place in the list, else a free one (or one whose time is up), else the one that ends soonest.
-    Shut* slot = nullptr;
-    for (Shut& s : d.shut) {
-        if ((s.a == a && s.b == b) || (s.a == b && s.b == a)) slot = &s;
-    }
-    for (Shut& s : d.shut) {
-        if (!slot && (s.a < 0 || (long)(now - s.until) >= 0)) slot = &s;
-    }
-    if (!slot) {
-        slot = &d.shut[0];
-        for (Shut& s : d.shut) {
-            if ((long)(s.until - slot->until) < 0) slot = &s;
-        }
-    }
-    *slot = Shut{a, b, now + forMs};
-    d.shutMark[(size_t)a] = d.shutMark[(size_t)b] = 1;
+unsigned long NavShut(int a, int b, unsigned long now, unsigned long forMs) {
+    const unsigned long there = ShutLink(LinkOf(a, b), now, forMs), back = ShutLink(LinkOf(b, a), now, forMs);
+    return std::max(there, back);
 }
 
 bool NavShutNow(int a, int b, unsigned long now) {
-    const Data& d = g_nav;
-    if (!Usable(a) || !Usable(b) || !d.shutMark[(size_t)a] || !d.shutMark[(size_t)b]) return false;
-    for (const Shut& s : d.shut) {
-        if (((s.a == a && s.b == b) || (s.a == b && s.b == a)) && (long)(now - s.until) < 0) return true;
-    }
-    return false;
+    const int k = LinkOf(a, b);
+    return k >= 0 && LinkShut((uint32_t)k, now);
+}
+
+int NavShutNear(const Spot& at, float within, unsigned long now, unsigned long forMs) {
+    int shut = 0;
+    ForNear(at.x, at.y, kShutScan, [&](int a) {
+        const Point& p = g_nav.points[(size_t)a];
+        for (uint32_t k = p.first; k < p.first + p.count; ++k) {
+            const Point& q = g_nav.points[g_nav.links[k].to];
+            // The nearest place of the link's line to `at` (on the flat), and whether its floor there is the body's.
+            const float dx = q.x - p.x, dy = q.y - p.y, length2 = dx * dx + dy * dy;
+            float t = length2 > 1e-6f ? ((at.x - p.x) * dx + (at.y - p.y) * dy) / length2 : 0.0f;
+            t = std::fmin(1.0f, std::fmax(0.0f, t));
+            const float x = p.x + t * dx, y = p.y + t * dy, z = p.z + t * (q.z - p.z) + kNavBody;
+            if (Flat2(x, y, at.x, at.y) > within * within || std::fabs(z - at.z) > kSameFloor || LinkShut(k, now)) continue;
+            NavShut(a, (int)g_nav.links[k].to, now, forMs);
+            ++shut;
+        }
+    });
+    return shut;
 }
 
 int NavRoute(const Spot& from, const Spot& to, const NavCosts& costs, int* out, int most) {
@@ -344,6 +404,7 @@ int NavRoute(const Spot& from, const Spot& to, const NavCosts& costs, int* out, 
     if (goal < 0) goal = NavPointAt(to, 6.0f);
     if (start < 0 || goal < 0) return 0;
     Data& d = g_nav;
+    if (d.part[(size_t)start] != d.part[(size_t)goal]) return 0;  // (no way joins them)
     NewSearch();
     const Point& end = d.points[(size_t)goal];
     auto guess = [&](int i) {
@@ -368,7 +429,7 @@ int NavRoute(const Spot& from, const Spot& to, const NavCosts& costs, int* out, 
         for (uint32_t k = p.first; k < p.first + p.count; ++k) {
             const Link& l = d.links[k];
             const int b = (int)l.to;
-            if ((l.kind == kNavVaultLink && costs.vault < 0) || (d.shutMark[(size_t)a] && NavShutNow(a, b, costs.now))) continue;
+            if ((l.kind == kNavVaultLink && costs.vault < 0) || LinkShut(k, costs.now)) continue;
             float perMetre = 1.0f + costs.open * d.points[(size_t)b].open;
             if (SeenByThreat(b, costs)) perMetre += costs.seen;
             if (l.kind == kNavSeen) perMetre += costs.guessed;
@@ -382,26 +443,17 @@ int NavRoute(const Spot& from, const Spot& to, const NavCosts& costs, int* out, 
         }
     }
     g_heap.items.clear();
-    if (!found) return 0;
-    int length = 0;
-    for (int i = goal; i >= 0; i = d.parent[(size_t)i]) ++length;
-    // (The route's first `most` points: walked back from the goal, the ones past `most` are skipped.)
-    int i = goal;
-    for (int skip = length - most; skip > 0; --skip) i = d.parent[(size_t)i];
-    const int kept = length < most ? length : most;
-    for (int k = kept - 1; k >= 0; --k) {
-        out[k] = i;
-        i = d.parent[(size_t)i];
-    }
-    return kept;
+    return found ? WayBack(goal, out, most) : 0;
 }
 
 int NavReach(int from, float within, int* out, float* way, int most, bool walking, unsigned long now) {
     if (!Usable(from) || most <= 0) return 0;
     Data& d = g_nav;
     NewSearch();
+    d.reachSearch = d.search;
     g_heap.items.clear();
     d.cost[(size_t)from] = 0;
+    d.parent[(size_t)from] = -1;
     d.stamp[(size_t)from] = d.search;
     g_heap.Push(0, from);
     int count = 0;
@@ -418,15 +470,23 @@ int NavReach(int from, float within, int* out, float* way, int most, bool walkin
             const Link& l = d.links[k];
             const int b = (int)l.to;
             const float total = top.first + l.length;
-            if (total > within || (walking && (l.kind == kNavVaultLink || (d.shutMark[(size_t)a] && NavShutNow(a, b, now))))) continue;
+            if (total > within || (walking && (l.kind == kNavVaultLink || LinkShut(k, now)))) continue;
             if (d.stamp[(size_t)b] == d.search && (d.cost[(size_t)b] < 0 || d.cost[(size_t)b] <= total)) continue;
             d.stamp[(size_t)b] = d.search;
             d.cost[(size_t)b] = total;
+            d.parent[(size_t)b] = a;
             g_heap.Push(total, b);
         }
     }
     g_heap.items.clear();
     return count;
+}
+
+int NavReachWay(int point, int* out, int most) {
+    const Data& d = g_nav;
+    // (Settled points of that search carry the cost -1, and their parents hold the cheapest way back.)
+    if (!Usable(point) || most <= 0 || !d.reachSearch || d.search != d.reachSearch || d.stamp[(size_t)point] != d.search || d.cost[(size_t)point] >= 0) return 0;
+    return WayBack(point, out, most);
 }
 
 }  // namespace kex

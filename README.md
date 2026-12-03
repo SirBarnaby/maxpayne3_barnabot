@@ -52,7 +52,7 @@ Offline bots for Max Payne 3 multiplayer. Host a LAN match alone and the empty s
 - **Teamwork.** In team modes bots move in pairs, the first pair with you, help a team mate in a fight and go after whoever killed their partner.
 - **Painkillers and looting.** Bots pick up what a fallen fighter left behind and take a painkiller when hurt.
 - **Every map.** The multiplayer maps have no navigation data bots can use. All eighteen maps the LAN lobby offers come with a walk map learned ahead of time, so bots find their way from the first match. They keep learning as matches are played and remember new routes.
-- **Nav data.** *(new in 2.0)* Maps the lab has surveyed (8 of the 18 so far) also come with nav data of their own (`plugins\nav\level<N>.nav`, built from the survey by `tools/nav_build.py`): every floor fighters reach on a 2 m grid, with how far one sees from each place in 16 directions. On these maps bots take routes round open ground and out of the sight of opponents they know of, vault waist-high walls with the players' vault, pick fight moves that keep or break their line of fire, look along the open lines and round the bend ahead, and find cover by what the nav data says hides them.
+- **Nav data.** *(new in 2.0)* Maps the lab has surveyed (12 of the 18 so far) also come with nav data of their own (`plugins\nav\level<N>.nav`, built from the survey by `tools/nav_build.py`): every floor fighters reach on a 2 m grid, with how far one sees from each place in 16 directions. On these maps bots take routes round open ground and out of the sight of opponents they know of, vault waist-high walls with the players' vault, pick fight moves that keep or break their line of fire, look along the open lines and round the bend ahead, and find cover by what the nav data says hides them.
 
 ### Like players
 
@@ -127,7 +127,7 @@ These are the game's, not the plugin's choices: a plugin could only change them 
 
 `bash build.sh` with the MinGW cross compiler (`g++-mingw-w64-i686-posix`) writes both files to `build/`. `bash test/run.sh` builds and runs the tests that need no game (Linux `g++`): settings, chat, network rules, walk map, nav data and the aim model.
 
-The nav data of a map is built from the plugin's level surveys and match traces (`plugins\traces`): `python3 tools/nav_build.py survey-*-L<N>.txt --walk ready/level<N>.txt --trace trace-*-L<N>.txt --out nav/level<N>.nav` (repeat `--trace` for each trace). `test/nav_sweep.cpp` times routes on it, and `tools/trace_score.py` turns a match trace into the scorecard the rework is measured by.
+The nav data of a map is built from the plugin's level surveys and match traces (`plugins\traces`): `python3 tools/nav_build.py survey-*-L<N>.txt --walk ready/level<N>.txt --trace trace-*-L<N>.txt --out nav/level<N>.nav` (repeat `--trace` for each trace). Several surveys of one map can be given: each column is taken from the survey that met more surfaces there. Floors the survey cannot see (props such as walkways) are filled in under the places fighters walked, links whose straight line meets a wall go through an extra point both ends see, and links through places where bots on their way stood stuck twice or more in the traces are left out where there is a way round. `test/nav_sweep.cpp` times routes on it, and `tools/trace_score.py` turns a match trace into the scorecard the rework is measured by.
 
 ## Licence
 

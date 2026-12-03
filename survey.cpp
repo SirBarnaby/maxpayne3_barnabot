@@ -7,6 +7,7 @@
 
 #include "command.h"
 #include "gangwars.h"
+#include "lab.h"
 #include "log.h"
 #include "perf.h"
 #include "squad.h"
@@ -45,12 +46,26 @@ const long kMostColumns = 4000000;     // (a 1 km square at 0.5 m)
 const float kWallHeights[3] = {0.4f, 0.9f, 1.5f};
 const float kSameFloor = 0.6f;
 const float kHeadroomUpTo = 3.0f;       // how far up the room over a surface is measured
+// The game loads a level's rooms, and keeps their floor, only around the human: collision asked for elsewhere does
+// not bring them (2026-12-03: levels 40 and 50 came out with whole rooms missing, 60 m and more from the standing lab
+// player, a sixth and a tenth of where fighters walk there). So the lab player goes along with the survey: every
+// kPlayerMoveMs to the place where bodies go nearest kPlayerAhead m past the row being done, in the middle of the box,
+// or, on a box wider than kOneStopWidth, by turns at two stops across it. (Lab word surveystay: it stays where it is.)
+const unsigned long kPlayerMoveMs = 3000;
+const float kPlayerAhead = 5.0f, kOneStopWidth = 110.0f, kPlayerReach = 40.0f;
 
 struct Survey {
     SurveyBox box;
     int level = -1;
     long nx = 0, ny = 0, next = 0;  // columns across and along, the next column to do
     long firstRow = 0;
+    // A survey that goes on from an earlier match first probes the row before its first one, without writing it down:
+    // the first row's walls toward it are measured then (without them no link crossed that row, 2026-12-03).
+    long startRow = 0;
+    bool stay = false;  // lab word surveystay
+    int stop = 0;       // the lab player's stop across the box, and how often it was moved
+    long playerMoves = 0;
+    unsigned long movedAt = 0;
     bool checked = false;  // the game's probes were found to be the researched code
     bool complete = false;
     long withGround = 0, surfaces = 0;
@@ -146,11 +161,12 @@ void Finish(const char* why, unsigned long now) {
                        "%.4f ms a line, %.1f s\n",
                        why, g_survey.next, g_survey.nx * g_survey.ny, g_survey.withGround, g_survey.surfaces, g_survey.probes, MsPerProbe(), g_survey.lines,
                        g_survey.blocked, MsPerLine(), seconds);
+    g_surveyFile.Print("# the lab player went along %ld time(s)\n", g_survey.playerMoves);
     g_surveyFile.Close();
     Log("survey: ended (%s): %ld of %ld columns, %ld with ground, %ld surfaces, %lld probes at %.4f ms each, %lld lines at %.4f ms each, %.1f s; "
-        "collision asked for %lld time(s), %lu turn(s) waited for it",
+        "collision asked for %lld time(s), %lu turn(s) waited for it; the lab player went along %ld time(s)",
         why, g_survey.next, g_survey.nx * g_survey.ny, g_survey.withGround, g_survey.surfaces, g_survey.probes, MsPerProbe(), g_survey.lines, MsPerLine(),
-        seconds, g_survey.collisionAsks, g_survey.gateWaits);
+        seconds, g_survey.collisionAsks, g_survey.gateWaits, g_survey.playerMoves);
     g_rowNow.clear();
     g_rowBefore.clear();
 }
@@ -177,6 +193,19 @@ void AskForCollision(void* scriptThread, unsigned long now) {
         --g_survey.pendingCount;
     }
     g_survey.pending[g_survey.pendingCount++] = {ahead, now};
+}
+
+// Every kPlayerMoveMs: the lab player to the stretch the survey comes to next (see kPlayerMoveMs).
+void MoveThePlayerAlong(void* scriptThread, unsigned long now) {
+    if (g_survey.stay || (g_survey.movedAt && now - g_survey.movedAt < kPlayerMoveMs)) return;
+    g_survey.movedAt = now;
+    const SurveyBox& b = g_survey.box;
+    const float width = b.x1 - b.x0;
+    const bool two = width > kOneStopWidth;
+    g_survey.stop = two ? 1 - g_survey.stop : 0;
+    const float x = b.x0 + width * (two ? (g_survey.stop ? 0.73f : 0.27f) : 0.5f);
+    const float y = std::fmin(b.y0 + (float)(g_survey.next / g_survey.nx) * b.step + kPlayerAhead, b.y1);
+    if (SquadLabPlayerNear(scriptThread, x, y, kPlayerReach)) ++g_survey.playerMoves;
 }
 
 // The rows whose collision was asked for long enough ago may be probed now.
@@ -226,8 +255,10 @@ bool SurveyStart(const SurveyBox& box, int level, unsigned long now, long firstR
     g_survey.nx = nx;
     g_survey.ny = ny;
     g_survey.firstRow = firstRow;
-    g_survey.next = firstRow * nx;
-    g_survey.readyRows = firstRow;
+    g_survey.startRow = firstRow > 0 ? firstRow - 1 : 0;
+    g_survey.stay = LabOption("surveystay");
+    g_survey.next = g_survey.startRow * nx;
+    g_survey.readyRows = g_survey.startRow;
     g_rowNow.assign((size_t)nx, ColumnSurfaces{});
     g_rowBefore.assign((size_t)nx, ColumnSurfaces{});
     g_survey.startedAt = g_survey.reportedAt = now;
@@ -267,6 +298,7 @@ void SurveyStep(void* scriptThread, unsigned long now) {
         return;
     }
     AskForCollision(scriptThread, now);
+    MoveThePlayerAlong(scriptThread, now);
     TakeReadyRows(now);
     if (g_survey.next >= g_survey.readyRows * g_survey.nx) {
         ++g_survey.gateWaits;
@@ -286,7 +318,7 @@ void SurveyStep(void* scriptThread, unsigned long now) {
     while (g_survey.next < ready && PerfMs(PerfNow() - start) < budget) {
         const long column = g_survey.next++;
         const long ix = column % g_survey.nx, iy = column / g_survey.nx;
-        if (ix == 0 && iy > g_survey.firstRow) {  // a new row: the one just done is the one before
+        if (ix == 0 && iy > g_survey.startRow) {  // a new row: the one just done is the one before
             g_rowBefore.swap(g_rowNow);
             for (ColumnSurfaces& c : g_rowNow) c.count = 0;
         }
@@ -296,7 +328,7 @@ void SurveyStep(void* scriptThread, unsigned long now) {
         ColumnSurfaces& here = g_rowNow[(size_t)ix];
         const int count = Column(x, y, here.heights);
         here.count = count;
-        if (!count) continue;
+        if (!count || iy < g_survey.firstRow) continue;  // (the row before a survey that goes on: for the walls toward it)
         ++g_survey.withGround;
         g_survey.surfaces += count;
         char line[200];
@@ -311,7 +343,7 @@ void SurveyStep(void* scriptThread, unsigned long now) {
             float top = z + kHeadroomUpTo;
             const bool up = TimedLine(x, y, z + 0.05f, x, y, z + kHeadroomUpTo, &top);
             const int left = WallBits(x, y, z, x - step, y, ix > 0 ? &g_rowNow[(size_t)ix - 1] : nullptr);
-            const int back = WallBits(x, y, z, x, y - step, iy > g_survey.firstRow ? &g_rowBefore[(size_t)ix] : nullptr);
+            const int back = WallBits(x, y, z, x, y - step, iy > g_survey.startRow ? &g_rowBefore[(size_t)ix] : nullptr);
             if (used > 0 && used < (int)sizeof walls - 24)
                 used += snprintf(walls + used, sizeof walls - (size_t)used, " %.1f %d %d", up ? top - z : kHeadroomUpTo, left, back);
         }

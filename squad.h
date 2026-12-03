@@ -53,4 +53,10 @@ void SquadLabFollow(uint32_t slot, unsigned long nowMs);
 // SquadLabFollow. `force`: for a body the task's command would refuse.
 void SquadLabDodge(void* scriptThread, uint32_t slot, bool flag, float a, float b, bool force, unsigned long nowMs);
 
+// Lab (survey.cpp): the lab player is set on the place where bodies appear, or the walk map's point, that lies nearest
+// to (x, y) on the flat and no farther than `within` from it, so that the game loads the level around there (it keeps
+// a level's rooms and floor loaded only near the human). False when no lab player lives, when there is no such place,
+// or when the player stands near it already.
+bool SquadLabPlayerNear(void* scriptThread, float x, float y, float within);
+
 }  // namespace kex
