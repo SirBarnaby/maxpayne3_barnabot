@@ -9,7 +9,8 @@
 //   1. Launch: facing its opponent, the launch clip of the way it dives (left, right, forward, back, back left, back
 //      right; aimed up or down when the opponent is well above or below). Fires from 150 ms on.
 //   2. Crash: the landing on the back, aimed forward (its last frame held); it keeps firing.
-//   3. Down: lying on its back aimed over its feet (looped), a stronger bot a little longer, firing, as players do.
+//   3. Down: lying on its back aimed over its feet (looped), a stronger bot a little longer, firing, as players do;
+//      up at once when it is hit lying there, or when the dive went nowhere (into a wall).
 //   4. Getup: the quick getup, to a side or forward. Then the bot is handed back to its fight.
 // Seen on the PC (12-01): the launch clip carries the body 2 to 4 m (a dive into a wall stays put), and the game's
 // "fire now" command fires nothing while a clip plays. So:
@@ -18,7 +19,7 @@
 //   - Its gun fires real bullets from the gun's place at the opponent (the bot owns them).
 // Lab words: nodive (none), diveall (any bot, often: to watch them), divelog (each dive in the log), divepush (push
 // from the first dive), diveforcefire (try the game's fire command again, judged on two dives), divenohold (the clips
-// without holding their last frame), nodivefire (no shots).
+// without holding their last frame), nodivefire (no shots), divestay (lying its time, hit or not).
 
 const uint32_t kSetPedForceFire = 0x7FD3A5E9, kShootSingleBullet = 0xCB7415AC, kSetUseAnimatedVelocity = 0x92FE3DB8, kSetPedVelocity = 0xD34337FB;
 const uint32_t kHasPedAnimFinished = 0xBB6C6A0B, kGetPedAnimTotalTime = 0xB8945721, kGetPedAnimCurrentTime = 0x1BAAE533;
@@ -295,6 +296,9 @@ void ToolkitDiveTick(void* thread, unsigned long now) {
                 // Lying on its back, aimed at the opponent over its feet, until it gets up (looped: the pose holds).
                 const Spot here = Where(thread, handle), at = Where(thread, kit.diveWhom);
                 const float rise = at.z - here.z;
+                // (A dive that went nowhere, into a wall, does not lie about: it gets up at once. Such dives left bots
+                // lying 2 to 3 s under fire in the lab, 2026-12-03. Lab word divestay: they lie their time.)
+                if (BetweenFlat(here, kit.diveFrom) < kDiveMoved && kit.diveDownMs && !LabOption("divestay")) kit.diveDownMs = 0, ++g.tk.divesUpNowhere;
                 snprintf(clip, sizeof clip, "mped_%s_proneback_aimforward%s", DiveKit(member), rise > kDiveHigh ? "up" : rise < -kDiveHigh ? "down" : "");
                 snprintf(kit.diveClip, sizeof kit.diveClip, "%s", clip);
                 PlayDiveClip(thread, handle, core, clip, ClipWay::Loop);
@@ -303,7 +307,10 @@ void ToolkitDiveTick(void* thread, unsigned long now) {
                 break;
             }
             case kDiveDown: {
-                if (in < kit.diveDownMs) break;
+                // (Hit as it lies there: up at once, as a player would be. Lab word divestay: it lies its time.)
+                const bool hit = member.dm.hitAt >= kit.diveStepAt && !LabOption("divestay");
+                if (in < kit.diveDownMs && !hit) break;
+                if (in < kit.diveDownMs) ++g.tk.divesUpHit;
                 // Up again: forward most of the time, else to a side (as the player's quick getups).
                 const char* way = kGetupWays[Dice(3) ? 0 : 1 + Dice(4)];
                 snprintf(clip, sizeof clip, "mped_%s_sd_quickgetups_%s", DiveKit(member), way);
@@ -337,8 +344,10 @@ void DiveSummary() {
         if (tk.diveWays[i]) used += (size_t)snprintf(ways + used, sizeof ways - used, "%s%s %d", used ? ", " : "", kDiveWays[i].name, tk.diveWays[i]);
     }
     Log("squad: shootdodges in that match: %d (%s); of those looked at %d of %d moved the bot by the clip, %d of %d pushed, %.1f m on average%s; "
-        "%d shot(s) on the way: by the game's command %d of %d dives spent rounds, by bullets %d of %d%s",
+        "%d shot(s) on the way: by the game's command %d of %d dives spent rounds, by bullets %d of %d%s; up from the ground at once %d time(s) as the dive "
+        "went nowhere, %d as it was hit lying there",
         tk.dives, ways, tk.divesMoved[0], tk.divesJudged[0], tk.divesMoved[1], tk.divesJudged[1],
         tk.divesJudged[0] + tk.divesJudged[1] ? tk.diveMetres / (float)(tk.divesJudged[0] + tk.divesJudged[1]) : 0.0f, tk.diveOff ? ", given up" : "",
-        tk.diveShots, tk.divesSpent[0], tk.divesFired[0], tk.divesSpent[1], tk.divesFired[1], tk.diveBullets ? " (bullets after the first dives)" : "");
+        tk.diveShots, tk.divesSpent[0], tk.divesFired[0], tk.divesSpent[1], tk.divesFired[1], tk.diveBullets ? " (bullets after the first dives)" : "",
+        tk.divesUpNowhere, tk.divesUpHit);
 }

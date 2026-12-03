@@ -119,7 +119,8 @@ def parse(lines) -> Trace:
             elif kind == "D" and len(parts) >= 4:
                 trace.words.append((int(parts[1]) / 1000.0, int(parts[2]), " ".join(parts[3:])))
             elif kind == "O" and len(parts) >= 7:
-                trace.orders.append((int(parts[1]) / 1000.0, int(parts[2]), parts[3], float(parts[4]), float(parts[5]), float(parts[6])))
+                # (An order's name can be more than one word: "move aiming". The place is the last three fields.)
+                trace.orders.append((int(parts[1]) / 1000.0, int(parts[2]), " ".join(parts[3:-3]), float(parts[-3]), float(parts[-2]), float(parts[-1])))
         except ValueError:
             continue  # a line cut short (the game was closed mid-write)
     for samples in trace.samples.values():
@@ -530,9 +531,12 @@ def selftest() -> None:
         lines.append(f"C {t} 0.0 0.0 0.0")
         leg = STEADY_LEG if 30 <= k < 40 else 0  # (aimed shots at a human that has not noticed it, until it shoots back)
         lines.append(f"S {t} 1 0.00 {bot_y:.2f} 1.00 180 200 {SHOOTING if bot_shoot else 0:x} 0 2 {leg} 0 1 1 {1 if bot_shoot else 0}")
+    lines.append("O 3000 1 move aiming 0.50 14.00 1.00")
     lines.append("K 7900 1 0")
     lines.append("# end (match over) after 8000 ms, 160 sample(s)")
-    result = score(parse(lines))
+    parsed = parse(lines)
+    assert parsed.orders == [(3.0, 1, "move aiming", 0.5, 14.0, 1.0)], parsed.orders
+    result = score(parsed)
     a = result["fighters"][1]["against_human"]
     assert 2.4 <= a["closing_without_firing_s"] <= 3.1, a
     assert a["reaction_median_s"] is not None and abs(a["reaction_median_s"] - 3.2) < 0.15, a

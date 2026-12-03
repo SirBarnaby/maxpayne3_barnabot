@@ -75,6 +75,7 @@ bool DamageWatch(void* thread, Member& member, uint32_t handle, unsigned long no
             Call(thread, kSetPedHealth, handle, kFullHealth, 0);
             d.health = kFullHealth;
             ++g.dm.spawnHeals;
+            d.spawnHealAt = now;
             return false;
         }
         const bool head = IsHeadBone(bone);

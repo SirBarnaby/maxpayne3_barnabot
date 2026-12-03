@@ -238,8 +238,13 @@ const int kMaxBots = 15;
 const unsigned long kFirstJoinAfterMs = 2000, kJoinEveryMs = 1500, kJoinAnywayMs = 20000;
 const unsigned long kTableWaitMs = 8000;  // bots wait this long after the human's placing for the player table to be found
 const float kPlacedFar = 3.0f;  // the human counts as set on its first place when it is this far from where it stood at first
-// A new body needs a moment in the world before it can hold a weapon.
-const unsigned long kArmAfterMs = 2000;
+// A new body needs a moment in the world before it can hold a weapon: it is armed once the mode script has set it up
+// (its player's health given back as the bot's 300, damage.inc, and the mode script's weapon in its hand) and the
+// game has the bot's own weapon loaded, though not sooner than kArmSoonestMs; at the latest after kArmAfterMs, with
+// what the game has. Waiting kArmAfterMs every time, a bot stood 2.6 s after each respawn (2026-12-03 lab, level 40:
+// 33 respawns, 4 of them shot dead standing). Classic or lab word armlate: it waits, as 1.2.0 did. A body armed early
+// has the weapon in its hand looked at once more after kHandLookMs (HandLook).
+const unsigned long kArmSoonestMs = 400, kArmAfterMs = 2000, kHandLookMs = 1000;
 const unsigned long kThinkEveryMs = 500, kChaseAgainMs = 3000, kReportEveryMs = 5000;
 // How a bot decides follows the game's own multiplayer test bot script (mp_bot): it explores the map from spawn
 // point to spawn point, attacks an opponent it can see within 50 m or senses within 10 m, and after exploring for a
@@ -703,6 +708,8 @@ struct Member {
     Spot huntSpot;                    // tricks: where an opponent it has killed will likely come from, worth going to until huntSpotUntil
     unsigned long huntSpotUntil = 0;
     const Weapon* weapon = &kWeapons[0];  // what the present body carries
+    const Weapon* wanted = nullptr;       // the weapon chosen for this life: asked for as the body came, given when armed
+    unsigned long handLookAt = 0;         // a body armed early: when the weapon in its hand is looked at again (0: never)
     unsigned long exploringSince = 0;  // 0 = not exploring
     Spot goal;                    // where it is exploring to
     bool exploreByRoute = false;  // ... by a task that needs the nav mesh
@@ -850,6 +857,10 @@ struct Squad {
     // many the opponent lost health, and the way covered. `movePlain`: the game's walk-while-aiming task does not
     // move bodies on this map, a plain walk is used.
     int moves = 0, movesNowhere = 0, movesThatHurt = 0, movesNoRoom = 0, movesFired = 0;
+    // New bodies armed (ArmNow): how many, how many before kArmAfterMs, the time they waited; weapons given again as
+    // another was in the hand (HandLook).
+    int armed = 0, armedEarly = 0, handFixes = 0;
+    unsigned long armedMs = 0;
     int nowhere = 0, hides = 0;  // bots started again somewhere else (GoesNowhere); times a bot waited out of sight (Hides)
     int navVaults = 0, navVaultsJumped = 0;  // vaults over waist-high walls on nav routes (NavVault): with the clip, with the game's climb
     int hidesAside = 0, hidesByWay = 0, hidesBack = 0, hidesNone = 0, hidesNav = 0;  // where hurt bots found their place out of sight (GoesToHide)
@@ -1273,7 +1284,9 @@ void NewBody(void* thread, Member& member, uint32_t handle, unsigned long now) {
     member.trialAt = 0;
     member.exploreOnTrail = false;
     WalkMapLost((int)member.slot);
-    Call(thread, kRequestWeapon, WeaponWanted(member)->hash);  // so that the game has it loaded when the body is armed
+    member.wanted = WeaponWanted(member);
+    member.handLookAt = 0;
+    Call(thread, kRequestWeapon, member.wanted->hash);  // so that the game has it loaded when the body is armed
     Call(thread, kRequestWeapon, kGrenade);
     // (Some lives start with a grenade, more of them for a better bot: Skill.)
     member.grenades = Dice(100) < (member.traits->carries ? member.traits->carries : member.skill->throwCarries) ? 1 : 0;
@@ -1451,7 +1464,7 @@ void Arm(void* thread, Member& member, uint32_t handle, const Spot& here) {
     Call(thread, kSetPedPathCanUseClimbovers, handle, 1);
     Call(thread, kSetPedCombatRange, handle, kNearRange);
     Call(thread, kSetPedCombatRangeMin, handle, kCombatRangeMin);
-    const Weapon* wanted = WeaponWanted(member);
+    const Weapon* wanted = member.wanted ? member.wanted : WeaponWanted(member);  // (a body taken over has none chosen)
     const bool loaded = Call(thread, kHasWeaponLoaded, wanted->hash).Bool();
     member.weapon = loaded ? wanted : &kWeapons[0];
     if (!loaded && wanted != &kWeapons[0] && ++g.tk.notLoaded[wanted - kWeapons] == kNotLoadedGivesUp) {
@@ -3845,6 +3858,27 @@ bool Hides(void* thread, Member& member, uint32_t handle, const Spot& here, uint
 
 const double kSlowThinkMs = 15.0;  // a think that takes this long is told of in the log (most take 1 to 6 ms)
 
+// Whether a new body is armed now (see kArmAfterMs).
+bool ArmNow(void* thread, const Member& member, uint32_t handle, unsigned long now) {
+    const unsigned long in = now - member.bodySince;
+    if (in >= kArmAfterMs) return true;
+    if (in < kArmSoonestMs || !member.dm.spawnHealAt || !member.wanted || Classic("armlate")) return false;
+    return Call(thread, kGetWeaponFromHand, handle, 0, 0).Int() != 0 && Call(thread, kHasWeaponLoaded, member.wanted->hash).Bool();
+}
+
+// A body armed early, a moment later: when another weapon is in its hand (the mode script's own came after the
+// bot's), the bot's is given again.
+void HandLook(void* thread, Member& member, uint32_t handle, unsigned long now) {
+    if (!member.handLookAt || now < member.handLookAt) return;
+    member.handLookAt = 0;
+    if (member.special || member.tk.happyGun || member.tk.ownWeapon) return;  // (another weapon on purpose)
+    const int held = Call(thread, kGetWeaponFromHand, handle, 0, 0).Int();
+    const uint32_t inHand = held ? (uint32_t)Call(thread, kGetWeaponType, held).Int() : 0;
+    if (inHand == member.weapon->hash) return;
+    ToolkitGiveAgain(thread, member, handle);
+    if (++g.handFixes <= 3) Log("squad: %s had 0x%08X in its hand a moment after it was armed; given %s again", member.name, (unsigned)inHand, member.weapon->name);
+}
+
 void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     PerfScope perfScope(PerfPart::Think);
     PerfSlowScope slowScope(kSlowThinkMs, "think", member.name);
@@ -3994,9 +4028,13 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     }
     PerfSlowMark("the stuck check");
     if (!member.armed) {
-        if (now - member.bodySince < kArmAfterMs) return;
+        if (!ArmNow(thread, member, handle, now)) return;
         Arm(thread, member, handle, here);
+        const unsigned long waited = now - member.bodySince;
+        ++g.armed, g.armedMs += waited;
+        if (waited < kArmAfterMs) ++g.armedEarly, member.handLookAt = now + kHandLookMs;
     }
+    HandLook(thread, member, handle, now);
     if (g.payneKiller || g.runAndStun) {
         SlotInfo mine;
         const int team = BridgeSlot(member.slot, &mine) ? mine.team : -1;
@@ -4442,6 +4480,7 @@ void WorkOn(void* thread, Member& member, unsigned long now) {
             // (In a shoot-out a bot thinks twice as often: its moves between bursts are short.)
             if (now - member.lastThink >= (member.doing == Doing::Shooting ? kThinkEveryMs / 2 : kThinkEveryMs) || (member.thinkAt && now >= member.thinkAt)) {
                 Think(thread, member, handle, now);
+                MindLapse(thread, member, handle, now);
             } else if (!member.hurt && !member.upSince && now >= member.holdUntil && member.routeCount && !member.routeEnd &&
                        (member.doing == Doing::Trail || member.doing == Doing::Goal || (member.doing == Doing::Exploring && member.exploreOnTrail))) {
                 const Spot here = Where(thread, handle);
@@ -4873,6 +4912,11 @@ void Summary() {
             g.moves, g.movedMetres, g.movesNowhere, g.movesThatHurt, g.movesFired, g.movesNoRoom, g.movePlain ? "; plain walks were used" : "");
     }
     if (g.coversTried) Log("squad: cover in that match: %d bot(s) sent, %d got into cover", g.coversTried, g.coversTaken);
+    if (g.armed) {
+        Log("squad: new bodies in that match: %d armed, %d of them before %lu s as the mode script had set them up; armed %.1f s after they came on average; "
+            "%d had another weapon in their hand a moment later and were given theirs again",
+            g.armed, g.armedEarly, kArmAfterMs / 1000, (float)g.armedMs / 1000.0f / (float)g.armed, g.handFixes);
+    }
     if (NavReady()) {
         Log("squad: nav data in that match: %d route(s) found on it, %d time(s) none (the walk map then), %d link(s) left out a while as a bot could not get along; "
             "%d vault(s) over waist-high walls with the players' clip, %d with the game's climb; %d way(s) not looked for again as just found missing",

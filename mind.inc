@@ -168,17 +168,20 @@ void MindEndLeg(void* thread, Member& member, uint32_t handle, const Spot& here,
     switch (mi.leg) {
         case kLegMove: {
             const float moved = BetweenFlat(here, mi.legFrom);
+            // (A leg went nowhere only when it had the time to go somewhere: one that another thought cut short at
+            // once, a dive or a roll, did not.)
+            const bool nowhere = moved < kMovedAtLeast && took >= kNowhereCutMs;
             ++g.mi.legs[mi.legWay];
             g.mi.legMs[mi.legWay] += took;
             g.mi.rounds[mi.legWay] += rounds;
             g.mi.legLooks[mi.legWay] += looks;
             g.mi.metres[mi.legWay] += moved;
             if (rounds || shots) ++g.mi.legsFired[mi.legWay];
-            if (moved < kMovedAtLeast) ++g.mi.legsNowhere[mi.legWay];
+            if (nowhere) ++g.mi.legsNowhere[mi.legWay];
             if (mi.legWay == kWayRunGun) {
                 const int v = mi.legStraight ? 1 : 0;
                 g.mi.aim.Add(v, moved, took);
-                if (moved < kMovedAtLeast) ++g.mi.aimNowhere[v];
+                if (nowhere) ++g.mi.aimNowhere[v];
                 g.mi.quiet.Add(mi.legQuiet ? 1 : 0, moved, took);
             }
             if (mi.legWay == g.mi.way) MindJudge();
@@ -619,8 +622,15 @@ void RunPaceLook(void* thread, Member& member, uint32_t handle, unsigned long no
 }
 
 // Whether the bot's latest thought kept its fight leg (a later one that gave another order, a dive, a roll, a run to
-// hide, ends the leg).
+// hide, ends the leg: MindLapse).
 bool LegKept(const Member& member) { return member.mi.leg != kLegNone && member.mi.foughtAt == member.lastThink; }
+
+// After each thought: a leg it did not keep ends then, so that the leg's time and metres are its own. (Before, it ran
+// on in the measure until the bot's next fight thought, through dives, hiding and waiting to react: the "5.2 s a
+// leg" of the lab's level 40 match, 2026-12-03, while the bodies ran 3.5 to 3.9 m/s on their legs.)
+void MindLapse(void* thread, Member& member, uint32_t handle, unsigned long now) {
+    if (member.mi.leg != kLegNone && !LegKept(member)) MindEndLeg(thread, member, handle, member.at, now);
+}
 
 // Every frame in a match (from the scripts' WAIT, once a frame): what each fighting bot's body does, frame by frame
 // (is it firing: the measure of the ways), and the trigger of each running gun.

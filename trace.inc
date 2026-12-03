@@ -10,7 +10,7 @@
 //   C t pitch roll yaw                                                       the human's camera (when the game has it)
 //   K t killer victim                                                        a kill (from the score)
 //   D t slot text...                                                         a bot's own word for what it does, on change
-//   O t slot order x y z                                                     an order given to a bot's body, on change
+//   O t slot order x y z                                                     an order given to a bot's body (see TraceOrder)
 //   N t slot name                                                            a bot's name, when it first shows (and on change)
 // t is milliseconds since the trace began. For the human, target/doing/leg/way/lof/sees are -1.
 // leg: the fight leg under way (mind.inc MindLeg: 1 on the move, 2 standing, 3 head shots, 4 a spray; 5 standing for
@@ -59,7 +59,8 @@ struct TraceState {
     bool shotLast[kSlots] = {};      // ... whether it fired in the frame before
     const char* doing[kSlots] = {};  // a bot's last word for what it does
     const char* named[kSlots] = {};  // the name last written for a slot
-    uint32_t lastOrder[kSlots] = {};
+    uint32_t lastOrder[kSlots] = {};  // the last order written for a slot, and its place
+    float lastOrderAt[kSlots][3] = {};
     unsigned long ownSightAt[kSlots] = {};  // the trace's own sight tests of the human: when, and the answer
     int ownSight[kSlots] = {};
     long long samples = 0, ownSights = 0;
@@ -126,9 +127,16 @@ void TraceShot(uint32_t slot) {
 
 void TraceKill(uint32_t killer, uint32_t victim, unsigned long now) { g_traceFile.Print("K %lu %u %u\n", TraceTime(now), killer, victim); }
 
+// An order is written when it is another kind than the slot's last, or the same kind to another place: a fight's
+// legs are one move order after another, and each shows. (Traces before 2026-12-03 evening wrote an order only when
+// its kind changed.)
+const float kTraceOrderMoved = 0.5f;
 void TraceOrder(uint32_t slot, uint32_t hash, float x, float y, float z) {
-    if (!g_traceFile.IsOpen() || slot >= kSlots || g_trace.lastOrder[slot] == hash) return;
+    if (!g_traceFile.IsOpen() || slot >= kSlots) return;
+    float* const last = g_trace.lastOrderAt[slot];
+    if (g_trace.lastOrder[slot] == hash && Between({last[0], last[1], last[2]}, {x, y, z}) < kTraceOrderMoved) return;
     g_trace.lastOrder[slot] = hash;
+    last[0] = x, last[1] = y, last[2] = z;
     const char* name = OrderName(hash);
     g_traceFile.Print("O %lu %u %s %.2f %.2f %.2f\n", TraceTime(g_orderNow), slot, name ? name : "?", x, y, z);
 }

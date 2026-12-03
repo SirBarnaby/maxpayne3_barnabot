@@ -103,6 +103,7 @@ struct KitMatch {
     float diveMetres = 0;
     bool divePush = false, diveOff = false, diveBullets = false;
     int divesStill = 0;  // dives in a row that went nowhere
+    int divesUpHit = 0, divesUpNowhere = 0;  // bots up at once from the ground: hit as they lay there, or the dive went nowhere
     unsigned long lastDiveAt = 0, lastDiveTick = 0;
     // Grenades seen in flight (flight.inc): each kind's model, and how the thrown objects did.
     struct Model {

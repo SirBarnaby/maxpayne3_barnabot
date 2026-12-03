@@ -179,6 +179,15 @@ void PutAttachments(void* thread, const Member& member, uint32_t handle, uint32_
 
 void ChooseBurst(Member& member);
 
+// The weapon the bot was given (in both hands when it carries two) and its attachments, once more: another came into
+// its hand after it was armed (squad.cpp HandLook).
+void ToolkitGiveAgain(void* thread, Member& member, uint32_t handle) {
+    const Kit& kit = member.tk;
+    if (kit.dual) Call(thread, kGiveWeaponToPedHand, handle, member.weapon->hash, kStartAmmo, 1);
+    Call(thread, kGiveWeaponToPedHand, handle, member.weapon->hash, kStartAmmo, 0);
+    PutAttachments(thread, member, handle, kit.attachmentsOn, true);
+}
+
 // Arms a new body the way a player of its level comes into a match. Gives the weapon in its hand (0: none).
 uint32_t ToolkitGive(void* thread, Member& member, uint32_t handle) {
     Kit& kit = member.tk;
