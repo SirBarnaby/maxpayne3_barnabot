@@ -69,13 +69,12 @@ bool DamageWatch(void* thread, Member& member, uint32_t handle, unsigned long no
     if (d.health && health < d.health) {
         int lost = d.health - health;
         const int bone = LastDamageBone(thread, handle);
-        // (The mode script gives a fighter that has just come into the map a player's 200: the bot's body gets its
-        // 300 back, no hit taken. Seen on the PC 12-01.)
+        // (The mode script gives a fighter that has just come into the map a player's 200 once it holds a weapon: the
+        // bot's body gets its 300 back, no hit taken. Seen on the PC 12-01 and 12-03.)
         if (bone < 0 && health == kPlayerHealth && member.bodySince && now - member.bodySince < kSpawnHealMs && !LabOption("halfhealth")) {
             Call(thread, kSetPedHealth, handle, kFullHealth, 0);
             d.health = kFullHealth;
             ++g.dm.spawnHeals;
-            d.spawnHealAt = now;
             return false;
         }
         const bool head = IsHeadBone(bone);

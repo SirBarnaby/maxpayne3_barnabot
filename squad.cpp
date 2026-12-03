@@ -238,11 +238,12 @@ const int kMaxBots = 15;
 const unsigned long kFirstJoinAfterMs = 2000, kJoinEveryMs = 1500, kJoinAnywayMs = 20000;
 const unsigned long kTableWaitMs = 8000;  // bots wait this long after the human's placing for the player table to be found
 const float kPlacedFar = 3.0f;  // the human counts as set on its first place when it is this far from where it stood at first
-// A new body needs a moment in the world before it can hold a weapon: it is armed once the mode script has set it up
-// (its player's health given back as the bot's 300, damage.inc) and the game has the bot's own weapon loaded, though
-// not sooner than kArmSoonestMs; at the latest after kArmAfterMs, with what the game has. Waiting kArmAfterMs every time, a bot stood 2.6 s after each respawn (2026-12-03 lab, level 40:
-// 33 respawns, 4 of them shot dead standing). Classic or lab word armlate: it waits, as 1.2.0 did. A body armed early
-// has the weapon in its hand looked at once more after kHandLookMs (HandLook).
+// A new body is armed once the game has the bot's own weapon loaded, though not sooner than kArmSoonestMs; at the
+// latest after kArmAfterMs, with what the game has. Waiting kArmAfterMs every time, a bot stood 2.6 s after each
+// respawn (2026-12-03 lab, level 40: 33 respawns, 4 of them shot dead standing). Arming is what has the mode script
+// set the body up as a player's (its player's 200 health comes with the weapon, on the same look in 12 of 15
+// respawns on level 60): there is nothing of the mode script's to wait for. Classic or lab word armlate: it waits,
+// as 1.2.0 did. A body armed early has the weapon in its hand looked at once more after kHandLookMs (HandLook).
 const unsigned long kArmSoonestMs = 400, kArmAfterMs = 2000, kHandLookMs = 1000;
 const unsigned long kThinkEveryMs = 500, kChaseAgainMs = 3000, kReportEveryMs = 5000;
 // How a bot decides follows the game's own multiplayer test bot script (mp_bot): it explores the map from spawn
@@ -3861,19 +3862,19 @@ const double kSlowThinkMs = 15.0;  // a think that takes this long is told of in
 // hand: the first lab match with the hand as a sign, 2026-12-03 on level 54, armed none of 37 bodies early.)
 bool ArmNow(void* thread, const Member& member, unsigned long now) {
     const unsigned long in = now - member.bodySince;
+    if (in < kArmSoonestMs) return false;
     const bool loaded = member.wanted && Call(thread, kHasWeaponLoaded, member.wanted->hash).Bool();
     if (in >= kArmAfterMs) {
         if (g.armed - g.armedEarly < 3 && !Classic("armlate")) {
-            Log("squad: %s is armed after %lu s: %s, %s", member.name, kArmAfterMs / 1000,
-                member.dm.spawnHealAt ? "the mode script had set it up" : "the mode script had not set it up", loaded ? "its weapon was loaded" : "its weapon was not loaded");
+            Log("squad: %s is armed after %lu s: %s", member.name, kArmAfterMs / 1000, loaded ? "its weapon was loaded" : "its weapon was not loaded");
         }
         return true;
     }
-    return in >= kArmSoonestMs && member.dm.spawnHealAt && loaded && !Classic("armlate");
+    return loaded && !Classic("armlate");
 }
 
-// A body armed early, a moment later: when another weapon is in its hand (the mode script's own came after the
-// bot's), the bot's is given again.
+// A body armed early, a moment later: when the bot's own weapon is not in its hand (given too soon after the body
+// came, or another came after it), it is given again.
 void HandLook(void* thread, Member& member, uint32_t handle, unsigned long now) {
     if (!member.handLookAt || now < member.handLookAt) return;
     member.handLookAt = 0;
@@ -4919,7 +4920,7 @@ void Summary() {
     }
     if (g.coversTried) Log("squad: cover in that match: %d bot(s) sent, %d got into cover", g.coversTried, g.coversTaken);
     if (g.armed) {
-        Log("squad: new bodies in that match: %d armed, %d of them before %lu s as the mode script had set them up; armed %.1f s after they came on average; "
+        Log("squad: new bodies in that match: %d armed, %d of them before %lu s as the game had their weapon loaded; armed %.1f s after they came on average; "
             "%d had another weapon in their hand a moment later and were given theirs again",
             g.armed, g.armedEarly, kArmAfterMs / 1000, (float)g.armedMs / 1000.0f / (float)g.armed, g.handFixes);
     }
