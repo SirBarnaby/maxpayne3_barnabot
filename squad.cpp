@@ -2456,14 +2456,15 @@ void CarryFrame(void* thread, unsigned long now) {
 }
 
 // Counts one more time that the bot got nowhere. True when it jumps or was put back at its spawn spot (then nothing
-// else is ordered in this thought).
-bool Unstick(void* thread, Member& member, uint32_t handle, unsigned long now) {
+// else is ordered in this thought). `onRoute`: it was going along its route (a route kept from before, while it went
+// another way, is not to blame).
+bool Unstick(void* thread, Member& member, uint32_t handle, bool onRoute, unsigned long now) {
     ++member.stalls;
     const Spot here = Where(thread, handle);
     // The link of its route it was stopped on is blamed before anything frees the body (DropLink): a climb or a hop
     // left the route as it was, and the next one led back into the same spot (on map 40 a bot walked into a prop the
     // survey cannot see four times in half a minute).
-    if (member.routeCount) DropLink(member, here, now);
+    if (onRoute && member.routeCount) DropLink(member, here, now);
     // Wedged: it has not moved a step since the last time it got nowhere (bodies get caught beside a kerb or between
     // things, and no order or jump frees them). It is set on the nearest point of the walk map, a place where a
     // body has stood.
@@ -2595,7 +2596,7 @@ void Explore(void* thread, Member& member, uint32_t handle, const Spot& here, un
         if (member.exploreOnTrail && !FollowTrail(thread, member, handle, here, member.goal, -1, now)) member.legSince = 0;  // the way is gone
         return;
     }
-    if (nowhere && Unstick(thread, member, handle, now)) return;
+    if (nowhere && Unstick(thread, member, handle, member.exploreOnTrail, now)) return;
     if (nowhere && member.exploreOnTrail && now - member.legSince < kTrailLegMs && FollowTrail(thread, member, handle, here, member.goal, -1, now)) {
         member.progressAt = member.legSince = now;  // the same goal again, point by point or round the link left out
         member.progressSpot = here;
@@ -2751,7 +2752,7 @@ bool GoForGoal(void* thread, Member& member, uint32_t handle, const Spot& here, 
             member.doing = Doing::Nothing;
             return false;
         }
-        if (Unstick(thread, member, handle, now)) return false;
+        if (Unstick(thread, member, handle, !route, now)) return false;
         member.lastOrder = 0;
     }
     if (route) {
@@ -3989,7 +3990,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         member.standSince = now;
         member.careful = true;  // (the link it stands on goes at once, in Unstick)
         member.lastOrder = 0;
-        if (Unstick(thread, member, handle, now)) return;
+        if (Unstick(thread, member, handle, true, now)) return;
     }
     PerfSlowMark("the stuck check");
     if (!member.armed) {
@@ -4241,7 +4242,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
             member.progressAt = now;
             if (byRoute) RouteFailed();
         }
-        if (nowhere && Unstick(thread, member, handle, now)) return;
+        if (nowhere && Unstick(thread, member, handle, doing == Doing::Trail, now)) return;
         if (nowhere) {
             member.moveSince = now;  // the next way of moving gets its own time
             if (doing == Doing::ClosingIn) {

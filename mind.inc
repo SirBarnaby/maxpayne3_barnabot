@@ -254,23 +254,23 @@ bool NavLegPlace(const Spot& here, const Spot& foe, float towardX, float towardY
 // A place for a leg `step` m across the line to the opponent at `there` (toward: the unit way to them) and `along` it
 // (minus: away): from the nav data on side `*side` of that line, then on the other (out of the opponent's sight when
 // `hide`), else where the ground allows (MovePlace) the same way round, `tries` times (from the third on half as far).
-// Side 0 is along the line itself. *side becomes the side of the place found.
-bool AcrossPlace(void* thread, uint32_t handle, const Spot& here, const Spot& there, float towardX, float towardY, int* side, float along,
+// Side 0 is along the line itself. *side becomes the side of the place found. The answer says where the place came from.
+enum class PlaceFrom : uint8_t { Nowhere, Nav, Ground };
+PlaceFrom AcrossPlace(void* thread, uint32_t handle, const Spot& here, const Spot& there, float towardX, float towardY, int* side, float along,
                  float step, bool hide, int tries, unsigned long now, Spot* to) {
     for (int i = 0; i < (*side ? 2 : 1); ++i) {
         const int tried = i ? -*side : *side;
         if (!NavLegPlace(here, there, towardX, towardY, tried, along, step, hide, now, to)) continue;
         *side = tried;
-        ++g.mi.navLegs;
-        return true;
+        return PlaceFrom::Nav;
     }
     for (int i = 0; i < tries; ++i) {
         const int tried = i & 1 ? -*side : *side;
         if (!MovePlace(thread, handle, here, towardX, towardY, tried, along, i < 2 ? step : step * 0.5f, to)) continue;
         *side = tried;
-        return true;
+        return PlaceFrom::Ground;
     }
-    return false;
+    return PlaceFrom::Nowhere;
 }
 
 // The aiming task's way of going on this leg: straight, not by the game's own routes (as the story gives it). The lab
@@ -384,7 +384,9 @@ void MindStartLeg(void* thread, Member& member, uint32_t handle, const Spot& her
             if (way == kWayRunGun) step *= kRunGunStepTimes;  // (it runs, as players do, rather than stepping)
             if (evading) along = -0.6f, step *= 1.4f;
             Spot to{};
-            bool found = AcrossPlace(thread, handle, here, there, towardX, towardY, &side, along, step, evading, 4, now, &to);
+            const PlaceFrom from = AcrossPlace(thread, handle, here, there, towardX, towardY, &side, along, step, evading, 4, now, &to);
+            if (from == PlaceFrom::Nav) ++g.mi.navLegs;  // (fight legs only, not sprays: MindSummary)
+            bool found = from != PlaceFrom::Nowhere;
             for (int i = 0; i < 2 && !found; ++i) {
                 const float toward = (along < 0) == (i == 0) ? -1.0f : 1.0f;
                 found = MovePlace(thread, handle, here, towardX, towardY, 0, toward, step * 0.6f, &to);
@@ -743,7 +745,8 @@ bool SprayPlace(void* thread, const Member& member, uint32_t handle, const Spot&
     if (length < 0.5f) return false;
     towardX /= length, towardY /= length;
     int side = Dice(2) ? 1 : -1;
-    return AcrossPlace(thread, handle, here, there, towardX, towardY, &side, kSprayAlong, member.skill->step * MindOf(member).stepTimes, true, 2, now, to);
+    return AcrossPlace(thread, handle, here, there, towardX, towardY, &side, kSprayAlong, member.skill->step * MindOf(member).stepTimes, true, 2, now, to) !=
+           PlaceFrom::Nowhere;
 }
 
 // Hit from where it was not looking: once its reaction time has passed it turns on them and empties its gun their way,

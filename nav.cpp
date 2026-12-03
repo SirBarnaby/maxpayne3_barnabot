@@ -308,6 +308,7 @@ void NavClose() {
     d.shut.clear();
     d.part.clear();
     d.cost.clear();
+    d.reachSearch = 0;  // (its parents were the old level's: NavReachWay finds nothing until the next NavReach)
 }
 
 bool NavReady() { return !g_nav.points.empty(); }
