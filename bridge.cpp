@@ -454,14 +454,21 @@ void MarkStuckBody(uint32_t slot, uint32_t handle) {
 
 // Takes a body out of the world the way a dead one is before its bot comes back (MarkStuckBody): it carries its own
 // event id as its corpse number, and the game's "delete corpse" removes it. True when that was done.
-// With clearTasks a living body first drops what it is doing (a point route holds a place in the game's pool, a
-// roll or a throw plays a clip): a body busy that way was seen kept by the game for seconds at a match's end.
-const uint32_t kClearPedTasksNow = 0xBC045625;
-bool TakeOut(void* thread, uint32_t handle, bool clearTasks = false) {
+// When the player leaves the match (leaving), a living body first drops what it is doing (a point route holds a place
+// in the game's pool, a roll or a throw plays a clip: a body busy that way was seen kept by the game for seconds at a
+// match's end) and its weapons: a dead body has dropped its weapon before the game deletes it, a living one taken out
+// this way would still hold it. (A guess at the rare fault at a natural match end, seen 4 times, the last on
+// 2026-12-03 although every body was gone: the game ran a destroyed object from one of its world lists. Lab file
+// MP3Kex.keepweapons: the weapons stay, as before.)
+const uint32_t kClearPedTasksNow = 0xBC045625, kRemoveAllPedWeapons = 0xA44CE817;
+bool TakeOut(void* thread, uint32_t handle, bool leaving = false) {
     uint8_t* ped = PedOfHandle(handle);
     uint32_t number = 0;
     if (!ped || !Call(thread, kDoesPedExist, handle).Bool() || !ReadMemory(ped + kPedCorpseNumber, &number)) return false;
-    if (clearTasks && !Call(thread, kIsPedDead, handle).Bool()) Call(thread, kClearPedTasksNow, handle);
+    if (leaving && !Call(thread, kIsPedDead, handle).Bool()) {
+        Call(thread, kClearPedTasksNow, handle);
+        if (!LabFile(L"MP3Kex.keepweapons")) Call(thread, kRemoveAllPedWeapons, handle);
+    }
     if (!number) WriteMemory(ped + kPedCorpseNumber, handle & 0x7FFFFFFFu);
     Call(thread, kDeletePedCorpse, handle);
     return true;
