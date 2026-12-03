@@ -1301,8 +1301,10 @@ void NewBody(void* thread, Member& member, uint32_t handle, unsigned long now) {
     member.anchorUntil = member.pushAfter = member.coverUntil = member.coverNotBefore = 0;
     ToolkitNewBody(thread, member, now);
     DamageNewBody(thread, member, handle);
-    // (Half the bots think on one tick, half on the next: all fifteen thinking in the same frame was a stutter.)
+    // (Half the bots think on one tick, half on the next: all fifteen thinking in the same frame was a stutter. The
+    // first thought comes as soon as the body may be armed.)
     member.lastThink = now - (member.slot & 1 ? kThinkEveryMs / 2 : 0);
+    member.thinkAt = now + kArmSoonestMs;
     member.mi = Mind{};
 }
 
