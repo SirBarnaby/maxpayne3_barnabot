@@ -21,7 +21,7 @@
 //    strong positions, and hand-written lines ("hand perch x y z", "hand danger x y z reach", "hand route x y z").
 //  - Team callouts in the team chat, after a decision is made and true to it.
 //  - Match Me: the difficulty that follows the human's results (MP3Kex.matchme next to the plugin).
-// Lab words: nojudge judgelog noroles noplays playlog nostrong noprofile nocallouts matchme.
+// Lab words: nojudge judgelog holdstill noroles noplays playlog nostrong noprofile nocallouts matchme.
 
 const uint32_t kTaskAimGunAtCoord = 0xFBF44AD3;  // (body, x, y, z, ms, 0) (name hash; arguments as the game's other aim task)
 const uint32_t kClearPedTasks = 0xDE3316AB;      // (body) the gentle one: the body finishes its step
@@ -578,12 +578,22 @@ Judged Judge(void* thread, Member& member, uint32_t handle, const Spot& here, ui
 }
 
 // Holding an angle (and waiting out a fight of others): it stays at a good place near by, crouched from the fourth
-// skill up, its gun on where the opponent was last seen; it fights from there when the opponent shows.
-bool HoldsAngle(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t target, const Spot& there, float standsWithin, unsigned long now) {
+// skill up, its gun on where the opponent was last seen; it fights from there when the opponent shows within its
+// reach. Hit after the hold began, or seen by the opponent with a clear line between them, it fights at once: held on
+// crouched, bots stood under fire 22 s a match on level 59 (a fifth of all their standing under fire). Lab word
+// holdstill: they hold on, as before.
+bool HoldsAngle(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t target, const Spot& there, float standsWithin, bool seesUs,
+                unsigned long now) {
     Brain& b = member.br;
-    if (member.lastClear && member.lastDistance <= standsWithin) {
-        if (b.judgedAt && b.judgedAt != b.sprungAt) b.sprungAt = b.judgedAt, ++g.br.holdsSeen;
+    const bool still = LabOption("holdstill");
+    const bool hit = member.dm.hitAt > b.judgedAt && !still;
+    if (hit || (member.lastClear && (member.lastDistance <= standsWithin || (seesUs && !still)))) {
+        if (b.judgedAt && b.judgedAt != b.sprungAt) {
+            b.sprungAt = b.judgedAt;
+            ++(hit ? g.br.holdsHit : g.br.holdsSeen);
+        }
         Uncrouch(thread, member, handle);
+        if (hit) SetJudged(member, Judged::Commit, now);
         return false;
     }
     bool failed = false;
@@ -741,7 +751,7 @@ bool BrainFight(void* thread, Member& member, uint32_t handle, const Spot& here,
     b.lastTargetDistance = member.lastDistance;
     const float standsWithin = member.weapon->shootWithin * member.traits->stands * member.tk.rangeTimes;
     switch (b.judged) {
-        case Judged::HoldAngle: return HoldsAngle(thread, member, handle, here, target, there, standsWithin, now);
+        case Judged::HoldAngle: return HoldsAngle(thread, member, handle, here, target, there, standsWithin, seesUs, now);
         case Judged::ThirdParty: {
             // The fight of the others has gone far enough (one of them is hurt), or the opponent turns this way.
             const int theirs = Call(thread, kGetPedHealth, targetHandle).Int();
@@ -751,7 +761,7 @@ bool BrainFight(void* thread, Member& member, uint32_t handle, const Spot& here,
                 SetJudged(member, Judged::Commit, now);
                 return false;
             }
-            return HoldsAngle(thread, member, handle, here, target, there, 0.0f, now);
+            return HoldsAngle(thread, member, handle, here, target, there, 0.0f, seesUs, now);
         }
         case Judged::BreakContact: return BreaksOff(thread, member, handle, here, target, now);
         case Judged::Ambush: return LiesInWait(thread, member, handle, target, targetHandle, seesUs, standsWithin, now);
@@ -1300,11 +1310,11 @@ void BrainSummary() {
     int judged = 0, plays = 0;
     for (int n : b.judgedCount) judged += n;
     for (int n : b.playCount) plays += n;
-    Log("squad: team brain in that match: %d fight(s) judged (commit %d, hold an angle %d (the opponent showed %d), flank %d, break off %d (got there %d), "
+    Log("squad: team brain in that match: %d fight(s) judged (commit %d, hold an angle %d (the opponent showed %d, hit there %d), flank %d, break off %d (got there %d), "
         "third party %d, lie in wait %d (sprung %d)); %d play(s) (pin %d, flank %d, collapse %d, crossfire %d, bounds %d, gather %d, push %d, fall back %d, "
         "escort %d, your target %d); %d strong position(s) known (%d vantage point(s) of the nav data), %d claimed, %d vantage hold(s) with nobody about; "
         "%d heat square(s); %d team callout(s); aim-at-a-place task %s",
-        judged, b.judgedCount[1], b.judgedCount[2], b.holdsSeen, b.judgedCount[3], b.judgedCount[4], b.breaksThere, b.judgedCount[5], b.judgedCount[6],
+        judged, b.judgedCount[1], b.judgedCount[2], b.holdsSeen, b.holdsHit, b.judgedCount[3], b.judgedCount[4], b.breaksThere, b.judgedCount[5], b.judgedCount[6],
         b.ambushesSprung, plays, b.playCount[1], b.playCount[2], b.playCount[3], b.playCount[4], b.playCount[5], b.playCount[6], b.playCount[7],
         b.playCount[8], b.playCount[9], b.playCount[10], b.strongCount, b.vantagePoints, b.claims, b.vantages, b.heatCount, b.callouts,
         !b.aimTried ? "not used" : b.aimWorks ? "works" : "missing (turned instead)");

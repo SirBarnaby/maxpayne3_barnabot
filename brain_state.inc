@@ -102,6 +102,6 @@ struct BrainMatch {
     bool matchMeLogged = false;
     // For the summary.
     int judgedCount[kJudgedKinds] = {}, playCount[kPlayKinds] = {};
-    int ambushesSprung = 0, holdsSeen = 0, breaksThere = 0, callouts = 0, claims = 0, aimOff = 0, vantagePoints = 0, vantages = 0;
+    int ambushesSprung = 0, holdsSeen = 0, holdsHit = 0, breaksThere = 0, callouts = 0, claims = 0, aimOff = 0, vantagePoints = 0, vantages = 0;
     bool aimTried = false, aimWorks = false;
 };
