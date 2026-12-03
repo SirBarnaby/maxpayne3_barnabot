@@ -7,7 +7,9 @@ OUT="${1:-build}"
 CXX="${CXX:-i686-w64-mingw32-g++}"
 STRIP="${STRIP:-i686-w64-mingw32-strip}"
 mkdir -p "$OUT"
-# No link time in the files, so that the same source gives the same files (a release can be checked by its hash).
+# No link time in the files. A release build (package.sh) also sets SOURCE_DATE_EPOCH to its commit's time, which the
+# compiler's build stamp and the strip step take instead of the clock, so the same commit built into the same folder
+# gives the same files (a release can be checked by its hash). A plain lab build carries the time it was built.
 FLAGS="-std=c++20 -O2 -Wall -Wextra -Werror -shared -static -Wl,--no-insert-timestamp -frandom-seed=mp3kex"
 "$CXX" $FLAGS -o "$OUT/MP3Kex.asi" main.cpp log.cpp exeinfo.cpp netwatch.cpp offline.cpp pattern.cpp gamecode.cpp session.cpp lobby.cpp solo.cpp playlist.cpp gamedata.cpp \
   quiet.cpp rotate.cpp natives.cpp scripttick.cpp logichost.cpp crashlog.cpp lab.cpp ghost.cpp frameshot.cpp framegrab.cpp profileguard.cpp \
