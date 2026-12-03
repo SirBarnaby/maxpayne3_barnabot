@@ -22,8 +22,9 @@
 // Lab words: nomind (the earlier fighting: standing bursts and a step between them), mindlog, way0/way1/way2/way3 (one
 // way of firing on the move: run and gun, walk-while-aiming, walk-while-shooting, steps and bursts), runbullets (run
 // and gun with real bullets from the first shot), nolook, nosprint, sprintall, notap, noflick, nochange, noidleroll,
-// standspray (a spray at an unseen shooter stands), aimquiet and quietturns (run and gun's aiming task without fire of
-// its own; both in turn).
+// standspray (a spray at an unseen shooter stands), aimfire (the aiming task of run and gun and of a moving spray
+// fires too, as in 1.2.0; also with brain = classic), quietturns (run and gun's aiming task with and without fire of its
+// own in turn).
 
 const uint32_t kTaskLookAtCoord = 0x7B784DD8;           // (body, x, y, z, ms, flags)
 const uint32_t kHasPedBeenDamagedByPed = 0xEA58F6FB;    // (body, other, 0)
@@ -282,14 +283,17 @@ bool AimStraight() {
     return true;
 }
 
-// Whether a run and gun leg's aiming task is given no fire of its own (the plugin fires the leg's bullets either way).
-// In this morning's lab matches (2026-12-03) the body stood still for a quarter of its run and gun time, mostly while
-// it had a clear line, as if the task stopped it to shoot. Lab words: aimquiet (no fire of its own), quietturns (with
-// and without in turn, to compare: MindSummary).
+// Whether the aiming task of a leg is given fire of its own (the plugin fires the leg's bullets either way). In the
+// morning's lab matches (2026-12-03) the body stood still for a quarter of its run and gun time, mostly while it had a
+// clear line, as if the task stopped it to shoot. Given in turn, with and without (level 40, 7 bots, that afternoon),
+// the legs without went 1.16 m/s against 0.79 and the body was still at 16% of the looks against 21%: so the task
+// has none. Classic or lab word aimfire: it fires, as in 1.2.0. Lab word quietturns: with and without in turn
+// (MindSummary).
 const float kStandsStill = 0.3f;  // m/s; slower is standing still (as the trace's scorecard has it)
+bool TaskFires() { return Classic("aimfire"); }
 bool AimQuiet() {
     if (LabOption("quietturns")) return g.mi.quiet.Next();
-    return LabOption("aimquiet");
+    return !TaskFires();
 }
 
 // Whether the opponent in `slot` aims at this bot just now, as far as a player could tell: a bot that fights it with a
@@ -767,7 +771,7 @@ bool MindFlick(void* thread, Member& member, uint32_t handle, const Spot& here, 
     Spot to{};
     if (SprayPlace(thread, member, handle, here, there, now, &to)) {
         // (The aiming task keeps the gun on them as it goes; the plugin fires the spray as it does run and gun's.)
-        Call(thread, kTaskGoToCoordWhileAimingAtPed, handle, to.x, to.y, to.z, targetHandle, 3, 1, 0.5f, 0, Classic("aimroute") ? 1 : 0, 0);
+        Call(thread, kTaskGoToCoordWhileAimingAtPed, handle, to.x, to.y, to.z, targetHandle, 3, TaskFires() ? 1 : 0, 0.5f, 0, Classic("aimroute") ? 1 : 0, 0);
         mi.fireUntil = now + ms.sprayMs;
         ++g.mi.sprayMoves;
     } else {
