@@ -7,6 +7,7 @@
 // MP3Kex.tour, one level a line ('#' starts a note): "level location x0 y0 x1 y1 step top bottom [ms a turn]";
 // location is the map's place in the MATCH SETTINGS list of maps. A line "duration <choice>" sets the matches'
 // DURATION choice (4: 5 minutes). What is done is kept in traces\tour.txt, one line a level: "level rows matches done".
+// Lab file MP3Kex.goto (a map's place in the list): the next match goes there once, between two of the tour's.
 #pragma once
 #include <cstdint>
 

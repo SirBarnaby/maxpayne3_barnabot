@@ -37,6 +37,7 @@ struct Tour {
     int count = 0;
     int duration = -1;
     bool on = false;
+    int visit = -1;  // lab: the next match goes to this map of the list instead (MP3Kex.goto), -1: none
     // This run:
     bool matchLive = false, tried = false, lobbyRead = false;
     unsigned long liveSince = 0;
@@ -51,14 +52,22 @@ void ProgressPath(wchar_t* path) {
     wcscat(path, L"tour.txt");
 }
 
-// Reads MP3Kex.tour and traces\tour.txt again (no tour without the first).
+// Reads MP3Kex.tour and traces\tour.txt again (no tour without the first), and the lab's MP3Kex.goto: a map's place
+// in the list that the next match goes to once, between two of the tour's (a test on a level the tour has done).
 void Load() {
     g_tour.count = 0;
     g_tour.duration = -1;
     g_tour.on = false;
+    g_tour.visit = -1;
     wchar_t path[MAX_PATH];
-    LogicFile(L"MP3Kex.tour", path);
+    LogicFile(L"MP3Kex.goto", path);
     FILE* file = _wfopen(path, L"r");
+    if (file) {
+        if (fscanf(file, "%d", &g_tour.visit) != 1) g_tour.visit = -1;
+        fclose(file);
+    }
+    LogicFile(L"MP3Kex.tour", path);
+    file = _wfopen(path, L"r");
     if (!file) return;
     char line[256];
     while (fgets(line, sizeof line, file)) {
@@ -126,10 +135,16 @@ void TourStep(void* scriptThread, unsigned long now) {
     if (g_tour.surveying >= 0 && !SurveyRunning()) Ended();
     const bool live = SquadMatchRunning(now);
     if (live && !g_tour.matchLive) {
-        // A match began (or the library came back into one): the tour is read again.
+        // A match began (or the library came back into one): the tour is read again. A visit asked for is done.
         g_tour.liveSince = now;
         g_tour.tried = false;
         g_tour.lobbyRead = false;
+        if (g_tour.visit >= 0) {
+            wchar_t path[MAX_PATH];
+            LogicFile(L"MP3Kex.goto", path);
+            _wremove(path);
+            Log("tour: the visit to map %d of the list is under way; the tour goes on after it", g_tour.visit);
+        }
         if (g_tour.surveying < 0) Load();
     }
     g_tour.matchLive = live;
@@ -151,11 +166,11 @@ void TourLobby(uint32_t manager, uint32_t list) {
         g_tour.lobbyRead = true;
         Load();
     }
-    if (!g_tour.on) return;
+    if (!g_tour.on && g_tour.visit < 0) return;
     int next = -1;
     for (int i = 0; i < g_tour.count && next < 0; ++i)
         if (!g_tour.levels[i].done) next = i;
-    if (next < 0) {
+    if (next < 0 && g_tour.visit < 0) {
         if (!g_tour.allLogged) Log("tour: every level on the tour is surveyed");
         g_tour.allLogged = true;
         return;
@@ -165,14 +180,18 @@ void TourLobby(uint32_t manager, uint32_t list) {
     if (!match || !ReadMemory(match + kMatchMode, &mode) || !ReadMemory(match + kMatchValueCount, &values)) return;
     int place = -1;
     bool set = false;
+    const int location = g_tour.visit >= 0 ? g_tour.visit : g_tour.levels[next].location;
     if (ModeOption(manager, mode, kOptionLocation, &place) && place >= 0 && place < values) {
         int32_t value = -1;
         uint8_t* at = match + kMatchValues + place * 4;
-        set = ReadMemory(at, &value) && (value == g_tour.levels[next].location || WriteMemory(at, (int32_t)g_tour.levels[next].location));
+        set = ReadMemory(at, &value) && (value == location || WriteMemory(at, (int32_t)location));
     }
     if (g_tour.duration >= 0 && ModeOption(manager, mode, kOptionDuration, &place) && place >= 0 && place < values)
         WriteMemory(match + kMatchValues + place * 4, (int32_t)g_tour.duration);
-    if (next != g_tour.nextLogged) {
+    if (g_tour.visit >= 0) {
+        if (g_tour.nextLogged != -2 - g_tour.visit) Log("tour: the next match %s map %d of the list (a visit)", set ? "goes to" : "could not be set to", g_tour.visit);
+        g_tour.nextLogged = -2 - g_tour.visit;
+    } else if (next != g_tour.nextLogged) {
         g_tour.nextLogged = next;
         Log("tour: the next match %s level %d (map %d of the list), %ld row(s) of it done", set ? "goes to" : "could not be set to", g_tour.levels[next].level,
             g_tour.levels[next].location, g_tour.levels[next].rows);

@@ -1,6 +1,6 @@
 #!/bin/bash
 # Builds and runs the tests that need no game on the build machine (Linux g++): settings file, bot chat simulator, network guard rules,
-# walk map. The others (solo, body, pattern, gamecode, ghost, profileguard) are built by hand as their first lines say.
+# walk map, nav data, aim model. The others (solo, body, pattern, gamecode, ghost, profileguard) are built by hand as their first lines say.
 set -euo pipefail
 cd "$(dirname "$0")"
 OUT="$(mktemp -d)"
@@ -9,5 +9,13 @@ g++ $FLAGS -Ifakewin -I.. -o "$OUT/settings_test" settings_test.cpp ../settings.
 g++ $FLAGS -I.. -o "$OUT/banter_test" banter_test.cpp ../banter.cpp
 g++ $FLAGS -I.. -o "$OUT/netpolicy_test" netpolicy_test.cpp
 g++ $FLAGS -I.. -include wshim.h -o "$OUT/walkmap_test" walkmap_test.cpp ../walkmap.cpp
-(cd "$OUT" && ./settings_test | tail -1 && ./banter_test | tail -1 && ./netpolicy_test | tail -1 && mkdir -p /tmp/kexwalktest && ./walkmap_test | tail -1)
+g++ $FLAGS -I.. -include wshim.h -o "$OUT/nav_test" nav_test.cpp ../nav.cpp ../walkmap.cpp
+g++ $FLAGS -I.. -o "$OUT/aim_test" aim_test.cpp
+mkdir -p /tmp/kexwalktest /tmp/kexnavtest
+# (Each test runs, whatever the one before it did; the script fails when any of them does.)
+failed=0
+for test in settings_test banter_test netpolicy_test walkmap_test nav_test aim_test; do
+  (cd "$OUT" && "./$test" | tail -1) || failed=1
+done
 rm -rf "$OUT"
+exit $failed

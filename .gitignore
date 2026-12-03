@@ -1,3 +1,5 @@
 *.before-*
 build*/
 tbuild/
+__pycache__/
+.ruff_cache/

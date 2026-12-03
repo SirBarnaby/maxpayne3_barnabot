@@ -9,6 +9,7 @@
 #include <vector>
 
 #include "../banter.h"
+#include "../perf.h"
 #include "../settings.h"
 
 static int g_failed = 0;
@@ -25,6 +26,8 @@ std::vector<Said> g_said;
 
 namespace kex {
 const Settings& SettingsNow() { return g_settings; }
+uint64_t PerfNow() { return 0; }  // (no cost report here)
+void PerfAdd(PerfPart, uint64_t) {}
 bool LabOption(const char* word) { return g_words.count(word) != 0; }
 bool ChatSay(const char* name, const char* message, bool, int) {
     g_said.push_back({name, message});

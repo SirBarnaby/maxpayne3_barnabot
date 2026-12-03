@@ -209,13 +209,68 @@ bool SeedStrong() {
     return true;
 }
 
-// The best free strong position within `within` (not one that lies toward `away`); -1: none.
-int ChooseStrong(const Member& member, const Spot& here, const Spot* away, float within, bool high, unsigned long now) {
+// On a level with nav data (bot rework M3, situation 1): vantage points as a good player picks them, places that see
+// far over the level in several directions, with cover at hand to drop behind; added once a match to the strong
+// positions (which learn from kills and sightings as before).
+const int kVantageSeeded = 12, kVantageLooked = 64;  // (the best this many places are looked at, to seed this many apart)
+const float kVantageApart = 12.0f, kVantageLine = 15.0f;
+int SeedVantage() {
+    if (!NavReady() || LabOption("nostrong")) return 0;
+    struct Candidate {
+        float score;
+        int point;
+    };
+    std::vector<Candidate> best;
+    for (int p = 0; p < NavPoints(); ++p) {
+        if ((NavFlags(p) & (kNavCover | kNavStand)) != (kNavCover | kNavStand)) continue;
+        float view = 0;
+        int lines = 0, hidden = 0;
+        for (int d = 0; d < kNavDirections; ++d) {
+            const float sight = std::min(NavSight(p, d, false), 40.0f);
+            view += sight;
+            lines += sight >= kVantageLine;
+            hidden += NavSight(p, d, true) <= 2.0f;
+        }
+        if (lines < 3) continue;
+        best.push_back(Candidate{view / (kNavDirections * 40.0f) + 0.04f * (float)lines + 0.03f * (float)hidden, p});
+    }
+    const int count = std::min((int)best.size(), kVantageLooked);
+    std::partial_sort(best.begin(), best.begin() + count, best.end(), [](const Candidate& a, const Candidate& b) { return a.score > b.score; });
+    int added = 0;
+    Spot taken[kVantageSeeded];
+    for (int i = 0; i < count && added < kVantageSeeded; ++i) {
+        const Spot at = NavSpot(best[i].point);
+        bool near = false;
+        for (int k = 0; k < added && !near; ++k) near = Between(taken[k], at) < kVantageApart;
+        if (near) continue;
+        taken[added++] = at;
+        // Once known (from an earlier match, read from the profile), it is kept at its seed's worth, not added to each
+        // match: what fights there teach counts more.
+        const float worth = 0.8f + best[i].score;
+        bool known = false;
+        for (int k = 0; k < g.br.strongCount && !known; ++k) {
+            Strong& one = g.br.strong[k];
+            if (Between(one.at, at) <= kStrongSame) one.score = std::max(one.score, worth), known = true;
+        }
+        if (!known) StrongNote(at, 0, 0, worth, false);
+    }
+    return added;
+}
+
+// How often a bot with nobody about takes a vantage point near by (per cent of the times it is asked, by skill), how long
+// it holds one (this and up to one and a half times more), and how long it roams before the next.
+const int kVantagePct[] = {20, 30, 40, 50, 55, 60};
+static_assert(sizeof kVantagePct / sizeof kVantagePct[0] == kSkillCount, "vantage chance per skill");
+const unsigned long kVantageHoldMs = 10000, kVantageRestMs = 20000, kVantageAgainMs = 8000;
+const float kVantageWithin = 40.0f;
+
+// The best free strong position within `within` (not one that lies toward `away`, not `skip`); -1: none.
+int ChooseStrong(const Member& member, const Spot& here, const Spot* away, float within, bool high, unsigned long now, int skip = -1) {
     int best = -1;
     float bestScore = -1e9f;
     for (int i = 0; i < g.br.strongCount; ++i) {
         const Strong& one = g.br.strong[i];
-        if (one.claimedUntil > now && one.by != member.slot) continue;
+        if (i == skip || (one.claimedUntil > now && one.by != member.slot)) continue;
         const float apart = Between(here, one.at);
         if (apart > within) continue;
         if (away && Between(one.at, *away) < Between(here, *away) - 2.0f) continue;
@@ -1119,21 +1174,33 @@ bool BrainIdle(void* thread, Member& member, uint32_t handle, const Spot& here, 
             return true;
         }
     }
-    // Anchor and overwatch hold a strong position when nobody is about.
-    if ((b.role != Role::Overwatch && b.role != Role::Anchor) || !RolesFor(member)) return false;
+    // Anchor and overwatch hold a strong position when nobody is about. With the rework's senses any bot now and then
+    // takes a vantage point near by and holds it a while (situation 1: be in the right place first), then moves on;
+    // the stronger, the more often.
+    const bool holder = (b.role == Role::Overwatch || b.role == Role::Anchor) && RolesFor(member);
+    if (!holder && (!HonestSenses() || !NavReady())) return false;
     if (b.post < 0 || now >= b.postUntil) {
         if (b.post >= 0) {
+            b.lastPost = b.post;
             Release(member);
-            b.postNotBefore = now + 10000;
+            b.postNotBefore = now + (holder ? 10000 : kVantageRestMs + Dice(kVantageRestMs));
             return false;
         }
         if (now < b.postNotBefore) return false;
-        const int index = ChooseStrong(member, here, nullptr, 60.0f, b.role == Role::Overwatch, now);
-        if (index < 0) return false;
+        if (!holder && Dice(100) >= (uint32_t)kVantagePct[StepOf(member)]) {
+            b.postNotBefore = now + kVantageAgainMs;
+            return false;
+        }
+        const int index = ChooseStrong(member, here, nullptr, holder ? 60.0f : kVantageWithin, holder && b.role == Role::Overwatch, now, holder ? -1 : b.lastPost);
+        if (index < 0) {
+            b.postNotBefore = now + kVantageAgainMs;  // (none free near by: no new search, and its floor probes, at every thought)
+            return false;
+        }
         b.post = index;
-        b.postUntil = now + (b.role == Role::Overwatch ? 45000 : 35000);
+        b.postUntil = now + (holder ? (b.role == Role::Overwatch ? 45000 : 35000) : kVantageHoldMs + Dice(kVantageHoldMs * 3 / 2));
         Claim(member, index, b.postUntil);
         ++g.br.claims;
+        if (!holder) ++g.br.vantages;
     }
     const Strong& post = g.br.strong[b.post];
     if (!GoBrain(thread, member, handle, here, kGoalPost, "a strong position to hold", post.at, 2.0f, kSlots, now, &failed)) {
@@ -1185,7 +1252,11 @@ void BrainMatchStart() {
 
 void BrainTick(void* thread, unsigned long now) {
     if (!g.br.profileRead) return;
-    if (!g.br.seeded && (!g.br.seedAt || now - g.br.seedAt >= 30000)) g.br.seedAt = now ? now : 1, g.br.seeded = SeedStrong();
+    if (!g.br.seeded && (!g.br.seedAt || now - g.br.seedAt >= 30000)) {
+        g.br.seedAt = now ? now : 1, g.br.seeded = SeedStrong();
+        if (g.br.seeded) g.br.vantagePoints = SeedVantage();
+        if (g.br.vantagePoints > 0) Log("squad: brain: %d vantage point(s) of the nav data added to the strong positions", g.br.vantagePoints);
+    }
     if (g.learn || g.parade) return;
     HumanLook(thread, now);
     for (int team = 0; team <= 1; ++team) {
@@ -1200,9 +1271,10 @@ void BrainSummary() {
     for (int n : b.playCount) plays += n;
     Log("squad: team brain in that match: %d fight(s) judged (commit %d, hold an angle %d (the opponent showed %d), flank %d, break off %d (got there %d), "
         "third party %d, lie in wait %d (sprung %d)); %d play(s) (pin %d, flank %d, collapse %d, crossfire %d, bounds %d, gather %d, push %d, fall back %d, "
-        "escort %d, your target %d); %d strong position(s) known, %d claimed; %d heat square(s); %d team callout(s); aim-at-a-place task %s",
+        "escort %d, your target %d); %d strong position(s) known (%d vantage point(s) of the nav data), %d claimed, %d vantage hold(s) with nobody about; "
+        "%d heat square(s); %d team callout(s); aim-at-a-place task %s",
         judged, b.judgedCount[1], b.judgedCount[2], b.holdsSeen, b.judgedCount[3], b.judgedCount[4], b.breaksThere, b.judgedCount[5], b.judgedCount[6],
         b.ambushesSprung, plays, b.playCount[1], b.playCount[2], b.playCount[3], b.playCount[4], b.playCount[5], b.playCount[6], b.playCount[7],
-        b.playCount[8], b.playCount[9], b.playCount[10], b.strongCount, b.claims, b.heatCount, b.callouts,
+        b.playCount[8], b.playCount[9], b.playCount[10], b.strongCount, b.vantagePoints, b.claims, b.vantages, b.heatCount, b.callouts,
         !b.aimTried ? "not used" : b.aimWorks ? "works" : "missing (turned instead)");
 }

@@ -81,7 +81,7 @@ unsigned long DiveShotEvery(const Member& member) {
     }
 }
 
-void DiveShot(void* thread, Member& member, uint32_t handle) {
+void DiveShot(void* thread, Member& member, uint32_t handle, unsigned long now) {
     Kit& kit = member.tk;
     if (LabOption("nodivefire") || !kit.diveWhom || !Living(thread, kit.diveWhom)) return;
     ++kit.diveShots;
@@ -105,6 +105,7 @@ void DiveShot(void* thread, Member& member, uint32_t handle) {
         Call(thread, kShootSingleBullet, from.x + x * 0.7f, from.y + y * 0.7f, from.z + rise, at.x + scatter(), at.y + scatter(), at.z + 0.3f + scatter() * 0.5f, damage, 1,
              member.weapon->hash, handle);
     }
+    FiredNow(member.slot, now);
     TraceShot(member.slot);
 }
 
@@ -262,7 +263,7 @@ void ToolkitDiveTick(void* thread, unsigned long now) {
         const unsigned long in = now - kit.diveStepAt;
         if (kit.diveStep != kDiveGetup && now >= kit.diveShotAt) {
             kit.diveShotAt = now + DiveShotEvery(member);
-            DiveShot(thread, member, handle);
+            DiveShot(thread, member, handle, now);
         }
         char clip[64];
         switch (kit.diveStep) {

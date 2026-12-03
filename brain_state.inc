@@ -44,7 +44,7 @@ struct Brain {
     bool playThere = false;
     unsigned long boundHoldUntil = 0, boundNotBefore = 0;  // moving by bounds: the lead holds until then
     // The strong position it holds (index into Squad::br.strong, -1 none) and until when.
-    int post = -1;
+    int post = -1, lastPost = -1;     // (the one it held last: a roaming bot moves on to another)
     unsigned long postUntil = 0, postNotBefore = 0, postLookAt = 0;
     unsigned long lastCallout = 0;
 };
@@ -101,6 +101,6 @@ struct BrainMatch {
     bool matchMeLogged = false;
     // For the summary.
     int judgedCount[kJudgedKinds] = {}, playCount[kPlayKinds] = {};
-    int ambushesSprung = 0, holdsSeen = 0, breaksThere = 0, callouts = 0, claims = 0, aimOff = 0;
+    int ambushesSprung = 0, holdsSeen = 0, breaksThere = 0, callouts = 0, claims = 0, aimOff = 0, vantagePoints = 0, vantages = 0;
     bool aimTried = false, aimWorks = false;
 };

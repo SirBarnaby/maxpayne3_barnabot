@@ -603,7 +603,7 @@ void CoopPartner(void* thread, Member& member, uint32_t handle, const Spot& here
     }
     if (foe.clear && foe.distance <= standsWithin + kShootSlack) {
         if (!member.couldShootSince) member.couldShootSince = now;
-        if (now - member.couldShootSince < ToolkitReactMs(member, now)) return;
+        if (now - member.couldShootSince < ToolkitReactMs(member, false, now)) return;
         if (member.doing != Doing::Shooting || now - member.lastOrder >= ToolkitBurstMs(member) + ToolkitPauseMs(member, now)) {
             Call(thread, kAddAmmoToPed, handle, member.weapon->hash, kStartAmmo / 10, 0);
             SetFire(thread, member, handle, now);

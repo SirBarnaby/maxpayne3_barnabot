@@ -26,9 +26,25 @@ struct Mind {
     uint32_t forcedFrame = 0;
     int legPace = 3;                    // run and gun: the pace the aiming task was given on this leg
     unsigned long legSpeedAt = 0;       // ... and its last look at the body's speed
+    bool legStraight = false;           // ... whether the aiming task was told to go straight (not by the game's routes)
+    bool legFromCrouch = false;         // ... whether it began crouched (the body stands up first)
+    bool legSteady = false;             // a standing leg aimed from a crouch at an opponent that has not noticed it
+    unsigned long fireUntil = 0;        // standing and spraying legs: the plugin fires its bullets until then ...
+    unsigned long foughtAt = 0;         // ... while the thought that kept the leg (MindFight) is the bot's latest
+    unsigned long evadeOwedUntil = 0;   // shot by someone it does not see: it gets out of their line (situation 3) by then
+    unsigned long legCheckAt = 0;       // ... and the last look at whether the body still moves (a stalled leg is cut)
+    Spot legCheckSpot;
     // Its aim settling on one opponent: since when it has had this one in sight.
     uint32_t trackWhom = 0;
     unsigned long trackSince = 0;
+    // The aim model (bot rework M4, RunBullet): where the opponent and the bot were at its last shot and when; how fast
+    // the opponent crossed its line of fire then (signed: which way) and how fast the bot moved; when the opponent last
+    // turned back; the error that drifts from shot to shot (in parts of its spread: across, up); and the last shot's
+    // error over a steady one (MindSure reads it).
+    Spot aimThem, aimMe;
+    unsigned long aimAt = 0, jukeAt = 0;
+    uint32_t aimWhom = 0;
+    float aimCross = 0, aimOwn = 0, aimErrSide = 0, aimErrUp = 0, aimTimes = 1.0f;
     // Hit by someone it was not fighting or not looking at: it turns on them then (flickAt; 0 = no flick owed).
     uint32_t whoHit = 0xFFFFFFFFu;      // slot of the last one who hit it
     unsigned long whoHitUntil = 0, flickAt = 0;
@@ -47,6 +63,15 @@ struct Mind {
     bool sprints = false;
     Spot knownSpot;                     // where it last saw an opponent, and when (0: never)
     unsigned long knownAt = 0;
+    // What it knows of each opponent (by slot, squad.cpp Know): where, when (0: nothing), how (kKnow*); how far it has
+    // noticed one that came into view (1: seen), and when that was last looked at.
+    Spot know[kSlots];
+    unsigned long knowAt[kSlots] = {};
+    uint8_t knowHow[kSlots] = {};
+    float notice[kSlots] = {};
+    unsigned long noticeAt[kSlots] = {};
+    unsigned long radarAt = 0;          // its next glance at the minimap
+    unsigned long lookedAt[kNavDirections] = {};  // when it last looked each way (the nav data's directions)
     unsigned long speedAt = 0;          // the last look at its speed (MindMatch)
 };
 
@@ -64,6 +89,7 @@ struct MindMatch {
     bool wayJudged[kWayCount] = {};
     int flicks = 0, hitsUnseen = 0, changes = 0, changeDives = 0, changeEvades = 0, entryDives = 0, switches = 0;
     int looks = 0, sprintOrders = 0, runOrders = 0;
+    int dangerLooks = 0, bendLooks = 0;  // looks along open lines of the nav data, and of them at a bend of the route ahead
     // Speed on the way, by pace (3 run, 4 sprint): samples and their sum.
     int speedSamples[2] = {};
     float speedSum[2] = {};
@@ -77,6 +103,24 @@ struct MindMatch {
     int runPace = 0, paceSamples[2] = {};
     float paceSum[2] = {};
     int hitsBy[kWayCount] = {}, hitsStand = 0, hitsOther = 0;
+    // The aiming task's two ways of going (by the game's routes, straight), tried in turn (bot rework M1): legs, metres,
+    // time, legs that went nowhere, legs cut short because the body stopped; leg places taken from the nav data.
+    int aimLegs[2] = {}, aimNowhere[2] = {}, aimStalls[2] = {};
+    float aimMetres[2] = {};
+    unsigned long aimMs[2] = {};
+    uint32_t aimTurn = 0;
+    int navLegs = 0;
+    // The rework's situations: aimed shots from a crouch at an opponent that had not noticed the bot (2; cut short when
+    // it did), ways out of the line of someone unseen who hit it (3), and turns to a more urgent opponent among several
+    // in sight (5).
+    int unnoticedLegs = 0, steadyCut = 0, evadesOwed = 0, urgentSwitches = 0, pushLegs = 0;
+    // The aim model (M4): its bullets, the sum of their errors over a steady one's, of the opponents' speeds across the
+    // line of fire, and of the bots' own speeds; bullets aimed at the head, thrown off by a turn back, by a hit just
+    // taken, fired at an opponent out of sight (suppressing); reactions to a new opponent (and their time), of them
+    // surprised.
+    int aimShots = 0, aimHeads = 0, aimJukes = 0, aimFlinches = 0, aimBlind = 0, reactions = 0, surprises = 0;
+    float aimTimesSum = 0, aimCrossSum = 0, aimOwnSum = 0;
+    unsigned long reactionMs = 0;
     // Sight-line answers asked this tick and the ones served from the cache (perf).
     int losAsked = 0, losCached = 0;
 };

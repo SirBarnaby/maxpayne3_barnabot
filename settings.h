@@ -27,6 +27,8 @@
 //                     to it only, kept in MP3Kex.career between launches (your online save is never written)
 //   network = offline offline or online: offline keeps the game off Rockstar's servers by itself, no firewall rule
 //                     needed (offline.h, read by the plugin at start); online leaves the game as it is
+//   brain = new       new or classic: classic brings back how 1.2.0's bots moved, saw and aimed (no nav data, the
+//                     earlier senses, aim and reactions), for comparing the two
 //
 // The file is written with these lines when it is missing, and read again when it changes, so a change counts from
 // the next match on. The bot rows of the game's MATCH SETTINGS screen (menu.h) write the same file.
@@ -63,6 +65,7 @@ struct Settings {
     bool lobby = true, vendettas = true;
     bool career = true;
     bool networkOnline = false;
+    bool classicBrain = false;
     bool operator==(const Settings&) const = default;
 };
 

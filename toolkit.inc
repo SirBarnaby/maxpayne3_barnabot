@@ -609,8 +609,18 @@ uint32_t ToolkitSure(const Member& member, uint32_t target, unsigned long now) {
     return (uint32_t)std::max(0, std::min(100, sure));
 }
 
-unsigned long ToolkitReactMs(const Member& member, unsigned long now) {
-    long ms = (long)member.skill->reactMs + (long)member.traits->slow;
+// Surprised (the opponent turned up more than kSurpriseOff degrees away from where it faces and looks): its skill's
+// reaction takes this much longer (the rework plan's skill table).
+const float kSurpriseOff = 60.0f;
+const float kSurprisedTimes[] = {1.6f, 1.5f, 1.4f, 1.35f, 1.3f, 1.2f};
+static_assert(sizeof kSurprisedTimes / sizeof kSurprisedTimes[0] == kSkillCount, "surprise per skill");
+// 1.2.0's reactions, the same surprised or not (the classic brain, or lab word oldreact).
+const unsigned long kOldReactMs[] = {900, 700, 500, 380, 260, 200};
+static_assert(sizeof kOldReactMs / sizeof kOldReactMs[0] == kSkillCount, "1.2.0's reaction per skill");
+unsigned long ToolkitReactMs(const Member& member, bool surprised, unsigned long now) {
+    const int skill = (int)(member.skill - kSkills);
+    long ms = Classic("oldreact") ? (long)kOldReactMs[skill] : (long)((float)member.skill->reactMs * (surprised ? kSurprisedTimes[skill] : 1.0f));
+    ms += (long)member.traits->slow;
     if (g.tk.aim == 0) ms -= ms * 15 / 100;
     else if (g.tk.aim > 0) ms += 60;
     if (now < member.tk.slowUntil) ms += 500;
@@ -741,7 +751,8 @@ void ToolkitStand(void* thread, Member& member, uint32_t handle) {
 // itself. A bot faces its opponent first, so "left" is its own left. Tried in the lab (r250): the roll plays once
 // (flag 32), takes about 3 s and carries the bot about 1.6 m, most of it in the first 1.5 s; the dictionaries' other
 // clips (the aimed evade steps, the flinches) barely move a bot, so they are not used.
-const char* const kAnimDicts[kAnimDictCount] = {"NPC_PSTL_DODGE", "NPC_RIFLE_DODGE", "MPED_GRENADE_CORE", "MPED_PSTL_CORE", "MPED_RIFLE_CORE", "GETUPS_PSTL", "GETUPS_RIFLE"};
+const char* const kAnimDicts[kAnimDictCount] = {"NPC_PSTL_DODGE", "NPC_RIFLE_DODGE", "MPED_GRENADE_CORE", "MPED_PSTL_CORE", "MPED_RIFLE_CORE", "GETUPS_PSTL", "GETUPS_RIFLE",
+                                                "MPED_DFLT_CORE"};
 const char* const kRollKit[] = {"pstl", "rifle"};  // (in the roll clips' names, for kAnimPistolRoll and kAnimRifleRoll)
 const unsigned long kAnimAskEveryMs = 1000, kAnimRollTakesMs = 2200, kAnimRollLookMs = 2300;
 const int kAnimAsksMost = 30;
@@ -898,16 +909,21 @@ bool ToolkitGrapple(void* thread, Member& member, uint32_t handle, uint32_t targ
 const float kCrouchBeyond = 0.7f;
 const unsigned long kCrouchLookMs = 700;
 const int kCrouchesToJudge = 4;
-void ToolkitCrouch(void* thread, Member& member, uint32_t handle, float standsWithin, unsigned long now) {
+// Down into a crouch now, whatever its taste (situation 2: steady shots at an opponent that has not noticed it).
+void ToolkitCrouchNow(void* thread, Member& member, uint32_t handle, unsigned long now) {
     Kit& kit = member.tk;
-    if (kit.crouched || member.ducked || g.tk.crouchOff || LabOption("nocrouch") || member.special || member.skill - kSkills < 2) return;
-    if (member.lastDistance <= kCrouchBeyond * standsWithin) return;
-    const Persona taste = TasteOf(member);
-    if (taste != Persona::Marksman && taste != Persona::Anchor && Dice(2)) return;
+    if (kit.crouched || member.ducked || g.tk.crouchOff || LabOption("nocrouch") || member.special) return;
     Call(thread, kSetPedDucking, handle, 1);
     kit.crouched = true;
     kit.crouchAskAt = now + kCrouchLookMs;
     ++g.tk.crouches;
+}
+
+void ToolkitCrouch(void* thread, Member& member, uint32_t handle, float standsWithin, unsigned long now) {
+    if (member.tk.crouched || member.skill - kSkills < 2 || member.lastDistance <= kCrouchBeyond * standsWithin) return;
+    const Persona taste = TasteOf(member);
+    if (taste != Persona::Marksman && taste != Persona::Anchor && Dice(2)) return;
+    ToolkitCrouchNow(thread, member, handle, now);
 }
 
 // ---- The bot's voice ---------------------------------------------------------------------------------------

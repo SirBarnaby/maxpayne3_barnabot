@@ -2,7 +2,7 @@
 
 Offline bots for Max Payne 3 multiplayer. Host a LAN match alone and the empty slots fill with bots that fight, chat and score like players. The game itself never goes on the internet.
 
-**Status: 1.2.0.** Every feature below has run in test matches on the PC game (Steam, latest patch). The 1.1 and 1.2 additions are marked *(new in 1.1)* and *(new in 1.2)*. "Limits" lists what the game does not let a plugin do.
+**Status: 1.2.0 released; 2.0 in testing on the `staging` branch.** Every feature below has run in test matches on the PC game (Steam, latest patch). The 1.1 and 1.2 additions are marked *(new in 1.1)* and *(new in 1.2)*. The 2.0 additions, marked *(new in 2.0)*, have run in the lab's bot matches and wait for a hand test before the release; `brain = classic` brings 1.2's bots back meanwhile. "Limits" lists what the game does not let a plugin do.
 
 ## Features
 
@@ -24,7 +24,12 @@ Offline bots for Max Payne 3 multiplayer. Host a LAN match alone and the empty s
   - A step sets reaction time, how a bot fires, how steady its aim is, how well it sees and hears, how it moves in a fight, and when it gives up a lost fight.
   - Match Me follows your results: the bots get better when you win and easier when you lose.
 - **Levels.** Every bot has a level inside the range of its difficulty. The scoreboard shows it in the rank badge, with the bot's crew tag.
-- **Run and gun.** *(new in 1.2)* A bot that meets an opponent keeps running: it runs or sprints side to side and forward while it fires, at the real rate of its gun, empties the magazine, reloads on the move and carries on. Only the weakest step fires short bursts. Bots roll now and then in a fight even when nothing forces them, so they are harder to hit, and dive out when they are losing. Better bots settle their aim faster, react sooner (900 ms for the weakest step, 200 ms for New York Minute) and sometimes go for the head.
+- **Run and gun.** *(new in 1.2)* A bot that meets an opponent keeps running: it runs or sprints side to side and forward while it fires, at the real rate of its gun, empties the magazine, reloads on the move and carries on. Only the weakest step fires short bursts. Bots roll now and then in a fight even when nothing forces them, so they are harder to hit, and dive out when they are losing. Better bots settle their aim faster and react sooner.
+  - *(new in 2.0)* Bots no longer run at you with the gun down: one that closes in, or pushes in on an opponent it has not hurt for a while, fires as it comes. Bots walk straight at their target as a habit of the weakest steps only, and keep moving when several opponents are in sight.
+- **Aim like a player's.** *(new in 2.0)* A bot's aim drifts from shot to shot rather than jumping about. It is wider while the aim settles on a new opponent, the faster that opponent crosses the line of fire and for a moment after they turn back, while the bot itself runs, and just after it is hit. Bots aim at the chest; the stronger ones go for the head when the opponent is near, slow and their aim has settled (from never for Fugitive to most shots for New York Minute). Shots go where the opponent's body really is, crouched, lying or behind low cover. Against a body standing still 10 m away a settled New York Minute bot hits nearly every shot and a Fugitive bot about half; against one running across at 20 m, about three in five and one in eight (`test/aim_test.cpp`).
+- **Reactions.** *(new in 2.0)* From 600 ms for Fugitive to 220 ms for New York Minute, up to 1.6 times longer when the opponent turns up away from where the bot faces and looks; the first shot comes the moment the reaction is over.
+- **Senses.** *(new in 2.0)* Bots know only what a player could: what is in front of them (a wider view for better bots), gunfire they hear, the shooters the minimap shows, and who hit them. Someone at the edge of their view takes a moment to notice. They remember where they last knew an opponent to be, go and look there, and give up when nobody is there. Among several opponents in sight they take on the most urgent first: one aiming at them or who just hit them, a near one, a hurt one.
+- **Situations.** *(new in 2.0)* A bot that sees an opponent some way off who has not noticed it takes aimed shots from a crouch, and gets moving once it is noticed or hit. A bot hit from out of sight fires back where the shots came from, then gets out of that line to cover. Strong bots take vantage points when nobody is about.
 - **Awareness.** *(new in 1.2)* Bots see what they look at. On the way somewhere and in a fight they keep checking their surroundings: corners and side openings with quick looks left and right, now and then a glance over the shoulder, and sprint across open ground when nobody is about. A bot that sees a nearer threat turns to it. A bot hit from where it was not looking flicks round and fires back at once. A bot that keeps getting hit changes how it fights: it dives, or breaks away wider. Strong bots that know a fight is round a corner come into it with a shootdodge.
 - **Health like a player's.** *(new in 1.2)* The game kills its AI people with one hit to the head; bots no longer suffer that, so a single revolver round does not drop a healthy bot. A hit to the head still costs more than a hit to the body, as it does for a player.
 - **Loadouts by skill.** *(new in 1.2)* Strong bots mostly take the weapons players rate best; the weakest sometimes take an odd one.
@@ -47,6 +52,7 @@ Offline bots for Max Payne 3 multiplayer. Host a LAN match alone and the empty s
 - **Teamwork.** In team modes bots move in pairs, the first pair with you, help a team mate in a fight and go after whoever killed their partner.
 - **Painkillers and looting.** Bots pick up what a fallen fighter left behind and take a painkiller when hurt.
 - **Every map.** The multiplayer maps have no navigation data bots can use. All eighteen maps the LAN lobby offers come with a walk map learned ahead of time, so bots find their way from the first match. They keep learning as matches are played and remember new routes.
+- **Nav data.** *(new in 2.0)* Maps the lab has surveyed (8 of the 18 so far) also come with nav data of their own (`plugins\nav\level<N>.nav`, built from the survey by `tools/nav_build.py`): every floor fighters reach on a 2 m grid, with how far one sees from each place in 16 directions. On these maps bots take routes round open ground and out of the sight of opponents they know of, vault waist-high walls with the players' vault, pick fight moves that keep or break their line of fire, look along the open lines and round the bend ahead, and find cover by what the nav data says hides them.
 
 ### Like players
 
@@ -108,6 +114,7 @@ The menu rows write `plugins\MP3Kex.ini`. You can also edit it by hand; a change
 | `vendettas = on` | on, off | Whether bots declare Vendettas |
 | `career = on` | on, off | Your LAN career: LAN matches add to a rank of their own, kept in `MP3Kex.career` |
 | `network = offline` | offline, online | offline: the game stays in Social Club's offline mode and reaches only your computer and local network. online: the plugin leaves the game's network alone (bots then only join sessions that never reached the internet) |
+| `brain = new` | new, classic | classic: the bots move, see, aim and react as 1.2's did (no nav data), for comparing the two |
 
 ## Limits
 
@@ -118,7 +125,9 @@ These are the game's, not the plugin's choices: a plugin could only change them 
 
 ## Build
 
-`bash build.sh` with the MinGW cross compiler (`g++-mingw-w64-i686-posix`) writes both files to `build/`. `bash test/run.sh` builds and runs the tests that need no game (Linux `g++`).
+`bash build.sh` with the MinGW cross compiler (`g++-mingw-w64-i686-posix`) writes both files to `build/`. `bash test/run.sh` builds and runs the tests that need no game (Linux `g++`): settings, chat, network rules, walk map, nav data and the aim model.
+
+The nav data of a map is built from the plugin's level surveys and match traces (`plugins\traces`): `python3 tools/nav_build.py survey-*-L<N>.txt --walk ready/level<N>.txt --trace trace-*-L<N>.txt --out nav/level<N>.nav` (repeat `--trace` for each trace). `test/nav_sweep.cpp` times routes on it, and `tools/trace_score.py` turns a match trace into the scorecard the rework is measured by.
 
 ## Licence
 

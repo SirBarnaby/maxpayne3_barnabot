@@ -81,7 +81,8 @@ struct Kit {
 // The animation dictionaries the plugin streams itself (toolkit.inc kAnimDicts): the story gunmen's dodges with a
 // pistol or small gun and with a long gun (their rolls), and the multiplayer bodies' grenade throws.
 // And the multiplayer bodies' own core and getup dictionaries, for the shootdodge (dive.inc).
-enum AnimDict { kAnimPistolRoll, kAnimRifleRoll, kAnimThrow, kAnimPistolCore, kAnimRifleCore, kAnimPistolGetup, kAnimRifleGetup, kAnimDictCount };
+// And the bodies' default core (its vault clips, for a pistol or a small gun: squad.cpp NavVault).
+enum AnimDict { kAnimPistolRoll, kAnimRifleRoll, kAnimThrow, kAnimPistolCore, kAnimRifleCore, kAnimPistolGetup, kAnimRifleGetup, kAnimDefaultCore, kAnimDictCount };
 
 // The toolkit's side of a match.
 struct KitMatch {
