@@ -474,7 +474,8 @@ def straighten(lv: Level, walkable, walk_adj, room, points, links, vaults, point
     corner or through a gap off that line, and the bots' straight walk met the wall (on map 52 nearly half the stalls
     were on such links, which are 8% of them). Such a link goes through a new point at a place that both of its points
     see straight; one without such a place is left out when the points are joined another way not much longer, else
-    kept. Returns the bent links' ends (places), which explain the stalls on them."""
+    kept. Returns the ends (places) of the bent links it put right or left out: the bend explains the stalls on them. A
+    bent link kept as it was still stops bots, so stalls on it count (unblock may leave it out like any other)."""
     cells_of = {}
     for c, p in enumerate(point_of):
         if p >= 0:
@@ -509,10 +510,10 @@ def straighten(lv: Level, walkable, walk_adj, room, points, links, vaults, point
             links[key] = (K_WALK, max(links.get(key, (K_WALK, 0))[1], min(w, room[v])))
     # The rest: left out where a way round is not much longer.
     rounds = WaysRound(lv, points, links, vaults)
-    dropped = sum(rounds.leave_out(key) for key in hard)
+    kept = {key for key in hard if not rounds.leave_out(key)}
     report(f"walk links round a corner: {len(crooked)}; {len(crooked) - len(hard)} through {len(via_point)} new point(s), "
-           f"{dropped} left out (a way round), {len(hard) - dropped} kept")
-    return bent
+           f"{len(hard) - len(kept)} left out (a way round), {len(kept)} kept")
+    return [ends for key, ends in zip(crooked, bent) if key not in kept]
 
 
 def sight_table(lv: Level, cells):
@@ -694,7 +695,7 @@ def unblock(lv: Level, points, links, vaults, stalls, explained=(), report=print
     look walked: bots on their way stood stuck at the same place in the lab again and again. Links (walked or seen;
     vaults have their own way) whose line passes such a spot on its floor are left out wherever there is a way round,
     however long (on map 52 bots stood 17 times at a link through a wall with a way round of 60 m). A stall on a link
-    that went round a corner (`explained`: straighten's) is left aside: the new point is its cure."""
+    that went round a corner and was put right or left out (`explained`: straighten's) is left aside."""
     spots = []  # [x, y, z, count]
     bent = 0
     for x, y, z in stalls:
