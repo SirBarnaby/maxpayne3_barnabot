@@ -239,9 +239,8 @@ const unsigned long kFirstJoinAfterMs = 2000, kJoinEveryMs = 1500, kJoinAnywayMs
 const unsigned long kTableWaitMs = 8000;  // bots wait this long after the human's placing for the player table to be found
 const float kPlacedFar = 3.0f;  // the human counts as set on its first place when it is this far from where it stood at first
 // A new body needs a moment in the world before it can hold a weapon: it is armed once the mode script has set it up
-// (its player's health given back as the bot's 300, damage.inc, and the mode script's weapon in its hand) and the
-// game has the bot's own weapon loaded, though not sooner than kArmSoonestMs; at the latest after kArmAfterMs, with
-// what the game has. Waiting kArmAfterMs every time, a bot stood 2.6 s after each respawn (2026-12-03 lab, level 40:
+// (its player's health given back as the bot's 300, damage.inc) and the game has the bot's own weapon loaded, though
+// not sooner than kArmSoonestMs; at the latest after kArmAfterMs, with what the game has. Waiting kArmAfterMs every time, a bot stood 2.6 s after each respawn (2026-12-03 lab, level 40:
 // 33 respawns, 4 of them shot dead standing). Classic or lab word armlate: it waits, as 1.2.0 did. A body armed early
 // has the weapon in its hand looked at once more after kHandLookMs (HandLook).
 const unsigned long kArmSoonestMs = 400, kArmAfterMs = 2000, kHandLookMs = 1000;
@@ -3858,12 +3857,19 @@ bool Hides(void* thread, Member& member, uint32_t handle, const Spot& here, uint
 
 const double kSlowThinkMs = 15.0;  // a think that takes this long is told of in the log (most take 1 to 6 ms)
 
-// Whether a new body is armed now (see kArmAfterMs).
-bool ArmNow(void* thread, const Member& member, uint32_t handle, unsigned long now) {
+// Whether a new body is armed now (see kArmAfterMs). (The mode script's own weapon does not go into a bot body's
+// hand: the first lab match with the hand as a sign, 2026-12-03 on level 54, armed none of 37 bodies early.)
+bool ArmNow(void* thread, const Member& member, unsigned long now) {
     const unsigned long in = now - member.bodySince;
-    if (in >= kArmAfterMs) return true;
-    if (in < kArmSoonestMs || !member.dm.spawnHealAt || !member.wanted || Classic("armlate")) return false;
-    return Call(thread, kGetWeaponFromHand, handle, 0, 0).Int() != 0 && Call(thread, kHasWeaponLoaded, member.wanted->hash).Bool();
+    const bool loaded = member.wanted && Call(thread, kHasWeaponLoaded, member.wanted->hash).Bool();
+    if (in >= kArmAfterMs) {
+        if (g.armed - g.armedEarly < 3 && !Classic("armlate")) {
+            Log("squad: %s is armed after %lu s: %s, %s", member.name, kArmAfterMs / 1000,
+                member.dm.spawnHealAt ? "the mode script had set it up" : "the mode script had not set it up", loaded ? "its weapon was loaded" : "its weapon was not loaded");
+        }
+        return true;
+    }
+    return in >= kArmSoonestMs && member.dm.spawnHealAt && loaded && !Classic("armlate");
 }
 
 // A body armed early, a moment later: when another weapon is in its hand (the mode script's own came after the
@@ -4028,7 +4034,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     }
     PerfSlowMark("the stuck check");
     if (!member.armed) {
-        if (!ArmNow(thread, member, handle, now)) return;
+        if (!ArmNow(thread, member, now)) return;
         Arm(thread, member, handle, here);
         const unsigned long waited = now - member.bodySince;
         ++g.armed, g.armedMs += waited;
