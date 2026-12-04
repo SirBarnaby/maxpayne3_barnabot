@@ -26,9 +26,6 @@ const uint32_t kAddArmourToPed = 0xF686B26E, kGetPedArmour = 0x2CE311A7;     // 
 const uint32_t kRequestAnimDict = 0xDCA96950, kHasAnimDictLoaded = 0x05E6763C;  // (text, 0): streams a dictionary of animations / is it there
 const uint32_t kTaskMeleeGrapple = 0x51B6927F, kIsPedFacingPed = 0x0B775838;  // (body, opponent, 1), (body, other, degrees)
 
-// What a whole match showed never works on this computer is not tried again in later matches of the same game
-// (the game's roll moved no bot in the first Deathmatch test, 0 of 5; the roll made the bot stand still under fire).
-bool g_rollsNeverMoved = false;
 const uint32_t kPlayPedAmbientSpeech = 0xB4EB114E, kIsAmbientSpeechPlaying = 0x1972E8AA;
 const uint32_t kGetIsPlayerInBulletTime = 0x8E5084AD, kGetIsPlayerShootDodging = 0x1E8970C1;  // (player)
 const uint32_t kSetCurrentPedWeapon = 0xB8278882;  // (body, weapon, 1)
@@ -849,10 +846,7 @@ bool ToolkitRoll(void* thread, Member& member, uint32_t handle, const Spot& here
     const float length = std::sqrt(towardX * towardX + towardY * towardY);
     if (length < 0.5f) return false;
     // The clip rolls to the body's own left or right: so only from a body that faces its opponent (never turned at once).
-    if (byAnim && FacingOff(thread, handle, here, there) > kFaceCone) {
-        ++g.mi.rollsNotFacing;
-        return false;
-    }
+    if (byAnim && !FacesFor(thread, handle, here, there, g.mi.rollsNotFacing)) return false;
     towardX /= length, towardY /= length;
     const int first = Dice(2) ? 1 : -1;
     Spot to{};
@@ -878,7 +872,6 @@ bool ToolkitRoll(void* thread, Member& member, uint32_t handle, const Spot& here
         if (LabOption("rolllog")) Log("squad: %s is given the game's dodge command, %.0f m from its opponent", member.name, length);
     }
     kit.rollAt = now;
-    ++g.mi.hitRolls;
     kit.rollCheckAt = now + (byAnim ? kAnimRollLookMs : kRollLookMs);
     kit.rollFrom = here;
     kit.rollByAnim = byAnim;
@@ -1077,16 +1070,11 @@ void ToolkitEarly(void* thread, Member& member, uint32_t handle, unsigned long n
         if (LabOption("rolllog") || g.tk.rollsJudged[0] + g.tk.rollsJudged[1] <= 2) {
             Log("squad: %s rolled %.1f m%s", member.name, moved, kit.rollByAnim ? " (the gunmen's roll)" : "");
         }
-        // (A way of rolling that moves fewer than half of the first few bots is given up: the animation for the
-        // match, the game's roll command also for later matches of this game when it never moved anyone.)
-        if (g.tk.rollsJudged[how] >= kRollsToJudge && g.tk.rollsMoved[how] * 2 < kRollsToJudge) {
-            bool& off = kit.rollByAnim ? g.tk.rollAnimOff : g.tk.rollOff;
-            if (!off) {
-                off = true;
-                if (!kit.rollByAnim && !g.tk.rollsMoved[0]) g_rollsNeverMoved = true;
-                Log("squad: the %s moved %d of %d bots; bots do not roll that way in this match%s", kit.rollByAnim ? "gunmen's roll" : "game's roll",
-                    g.tk.rollsMoved[how], g.tk.rollsJudged[how], g_rollsNeverMoved && !kit.rollByAnim ? " or later ones of this game" : "");
-            }
+        // (The gunmen's roll is given up for the match when it moves fewer than half of the first few bots; the game's
+        // dodge command, lab word taskdodge, is only judged.)
+        if (kit.rollByAnim && !g.tk.rollAnimOff && g.tk.rollsJudged[how] >= kRollsToJudge && g.tk.rollsMoved[how] * 2 < kRollsToJudge) {
+            g.tk.rollAnimOff = true;
+            Log("squad: the gunmen's roll moved %d of %d bots; bots do not roll in this match", g.tk.rollsMoved[how], g.tk.rollsJudged[how]);
         }
     }
     if (kit.grappleCheckAt && now >= kit.grappleCheckAt) {
@@ -1206,9 +1194,9 @@ void ToolkitSummary() {
     for (int i = 0; i < kBurstKinds; ++i) {
         if (tk.bursts[i]) used += (size_t)snprintf(bursts + used, sizeof bursts - used, "%s%s %d", used ? ", " : "", kBursts[i].name, tk.bursts[i]);
     }
-    Log("squad: toolkit in that match (aiming option %d): attachments %d asked, %d shown by the game; Bursts used: %s; rolls by the game's command %d (%d of %d looked at moved the bot)%s; "
+    Log("squad: toolkit in that match (aiming option %d): attachments %d asked, %d shown by the game; Bursts used: %s; rolls by the game's command %d (%d of %d looked at moved the bot); "
         "grabs %d (%d hurt, %d did nothing)%s; crouched to fire %d time(s) (%d seen)%s; lines %d (%d heard playing)%s; smoke %d, duck taunts %d",
-        tk.aim, tk.attachAsked, tk.attachTaken, bursts, tk.rolls - tk.animRolls, tk.rollsMoved[0], tk.rollsJudged[0], tk.rollOff ? ", given up" : "", tk.grapples,
+        tk.aim, tk.attachAsked, tk.attachTaken, bursts, tk.rolls - tk.animRolls, tk.rollsMoved[0], tk.rollsJudged[0], tk.grapples,
         tk.grapplesHurt, tk.grapplesMissed, tk.grappleOff ? ", given up" : "", tk.crouches, tk.crouchesSeen, tk.crouchOff ? ", given up" : "", tk.voices,
         tk.voicesPlayed, tk.speechOff ? ", given up" : "", tk.smokes, tk.duckTaunts);
     int ready = 0;

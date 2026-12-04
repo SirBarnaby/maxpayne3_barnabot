@@ -67,9 +67,10 @@ struct Kit {
     bool crouched = false;
     unsigned long crouchAskAt = 0;
     // Grenades: the kind it has this life; after the players' throw animation (ToolkitThrowAnim), when the bot takes
-    // up its gun again to keep the opponent's head down from where it stands (until its hold ends), and whom at.
+    // up its gun again to keep the opponent's head down from where it stands (until its hold ends), and whom at; when it
+    // was last turned to its opponent to throw (ThrowGrenade).
     uint32_t grenade = 0;
-    unsigned long throwShootAt = 0;
+    unsigned long throwShootAt = 0, throwTurnAt = 0;
     uint32_t throwShootWhom = 0;
     // Its voice (ToolkitSpeak) and a crouch taunt over a fallen opponent.
     const char* voice = nullptr;
@@ -87,8 +88,9 @@ enum AnimDict { kAnimPistolRoll, kAnimRifleRoll, kAnimThrow, kAnimPistolCore, kA
 // The toolkit's side of a match.
 struct KitMatch {
     int aim = -1;                  // the match's aiming option: 0 soft lock, 1 free aim, 2 hardcore (-1 not read)
-    bool rollOff = false, grappleOff = false, crouchOff = false, speechOff = false;
-    // Rolls, and of those looked at how many moved the bot: [0] by the game's roll command, [1] by the gunmen's roll.
+    bool grappleOff = false, crouchOff = false, speechOff = false;
+    // Rolls, and of those looked at how many moved the bot: [0] by the game's dodge command (lab word taskdodge), [1] by
+    // the gunmen's roll.
     int rolls = 0, rollsJudged[2] = {}, rollsMoved[2] = {};
     // The animation dictionaries (AnimDict): asked for until there or until the asks are over; the gunmen's roll is
     // given up for the match when it moves nobody (rollAnimOff).

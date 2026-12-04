@@ -301,8 +301,36 @@ bool g_leaving = false;
 bool g_quitAsked = false;    // the bodies were taken out for the pause menu's "quit?" question (BridgeWatchSession)
 bool g_keepRagdoll = false;  // lab quit drill: this drill's take-out leaves the ragdolls on, the way before 2026-12-04
 
+// Lab: whether a take-out leaves the bodies' ragdolls on, the way before 2026-12-04 (word keepragdoll, and every second
+// quit drill).
+bool KeepRagdoll() { return g_keepRagdoll || LabOption("keepragdoll"); }
+
+// The body of a bot that left the match (BridgeLeave) is handed to the game's "delete corpse", which removes it a
+// moment later (0.75 to 3.8 s); until then it is still in the world, ragdoll and all. A bot leaves 1.5 to 4 s after a
+// death, so it often leaves a dead body behind: for kBodyGoingMs the player's leave takes that body out and watches it
+// with the others (BodyOfBots). (Only that long: a player who joins the slot later has a body of the same handle.)
+unsigned long g_bodyGoingSince[kSlots] = {};  // when the body was handed over; 0: none. Script thread only.
+const unsigned long kBodyGoingMs = 10000;
+
+// Whether the slot's body is the bots' to take out and watch when the player leaves: its bot's, or the body a bot that
+// left the slot handed over a moment ago.
+bool BodyOfBots(uint32_t slot, unsigned long now) {
+    return g_bots[slot].in || (g_bodyGoingSince[slot] && now - g_bodyGoingSince[slot] < kBodyGoingMs);
+}
+
+// The bots' bodies taken out of the world when the player leaves (TakeOutBotBodies), watched until the game has deleted
+// them all (BodyWatchStep).
+struct BodyWatch {
+    const char* why = nullptr;  // why they were taken out; null: no watch
+    unsigned long since = 0, againAt = 0, lookAt = 0;
+    int left = -1, placed = -1;  // (-1: not looked at yet)
+};
+BodyWatch g_bodyWatch;
+
 void ForgetBots(const char* why) {
     g_leaving = g_quitAsked = g_keepRagdoll = false;
+    for (unsigned long& since : g_bodyGoingSince) since = 0;
+    g_bodyWatch = BodyWatch{};
     g_coopMode = false;
     g_modeJoinRule = 0;
     g_refusedSince = 0;
@@ -490,9 +518,6 @@ RagdollLook LookAtRagdoll(const uint8_t* ped, uint32_t table) {
     return r;
 }
 
-// Whether the body of this handle has its ragdoll in the physics level now.
-bool RagdollPlaced(uint32_t handle) { return LookAtRagdoll(PedOfHandle(handle), LevelTable()).placed; }
-
 // Takes a body out of the world the way a dead one is before its bot comes back (MarkStuckBody): it carries its own
 // event id as its corpse number, and the game's "delete corpse" removes it, a moment later. True when that was done.
 // When the player leaves the match (leaving):
@@ -517,7 +542,7 @@ bool TakeOut(void* thread, uint32_t handle, bool leaving = false, int* falling =
     if (!ped || !Call(thread, kDoesPedExist, handle).Bool() || !ReadMemory(ped + kPedCorpseNumber, &number)) return false;
     if (leaving) {
         if (falling && Call(thread, kIsPedRagdollNow, handle, 0).Bool()) ++*falling;
-        if (!g_keepRagdoll && !LabOption("keepragdoll")) Call(thread, kSetPedCanRagdoll, handle, 0);
+        if (!KeepRagdoll()) Call(thread, kSetPedCanRagdoll, handle, 0);
         if (!Call(thread, kIsPedDead, handle).Bool()) {
             Call(thread, kClearPedTasksNow, handle);
             if (!LabFile(L"MP3Kex.keepweapons")) Call(thread, kRemoveAllPedWeapons, handle);
@@ -809,17 +834,21 @@ int LogRagdolls(const char* when, bool all) {
 // world and off the game's list, left for the game to delete.
 void TakeOutBotBodies(void* thread, const char* why) {
     g_leaving = true;
+    const unsigned long now = GetTickCount();
+    const uint32_t table = LevelTable();
     int cleared = 0, falling = 0, placed = 0;
     for (uint32_t slot = 1; slot < kSlots; ++slot) {
-        if (!g_bots[slot].in) continue;
+        if (!BodyOfBots(slot, now)) continue;
         const uint32_t handle = SlotHandle(slot);
         if (!TakeOut(thread, handle, true, &falling)) continue;
         ++cleared;
-        if (RagdollPlaced(handle)) ++placed;
+        if (LookAtRagdoll(PedOfHandle(handle), table).placed) ++placed;
     }
-    const bool keep = g_keepRagdoll || LabOption("keepragdoll");
     Log("bridge: %s: %d bot body(ies) taken out of the world first; %d of them in their ragdoll (%s), %d with a ragdoll in the physics world now", why,
-        cleared, falling, keep ? "left on, lab" : "switched off", placed);
+        cleared, falling, KeepRagdoll() ? "left on, lab" : "switched off", placed);
+    g_bodyWatch = BodyWatch{};
+    g_bodyWatch.why = why;
+    g_bodyWatch.since = g_bodyWatch.againAt = g_bodyWatch.lookAt = now;
 }
 
 void ClearBotBodies(void* thread) {
@@ -854,18 +883,17 @@ void KEX_NATIVE_CALL ToTitleHandler(NativeCall* call) {
 // 2026-12-01 with 7) the game faulted 0.4 s after the bots' bodies were taken out, running a list entry whose object
 // was already gone, while it cleared the match; both times the step followed the bodies by a fixed 0 or 250 ms. So
 // at a natural end with bots the bodies are taken out first, and the game's own step back to the lobby waits (from
-// the script work, BridgeLobbyStep) until the game has really removed every body it was handed: its "delete corpse"
-// only queues the removal, and a hidden game draws few frames a second. Bodies still there after kLobbyAgainMs are
-// handed over again every kLobbyAgainMs, their tasks cleared; the step comes kLobbyAfterGoneMs after the last one is
-// gone, at least kLobbyLaterMs and at most kLobbyLatestMs after the script asked. (The third fault, 2026-12-01 r274,
-// came when the step was forced at 3 s with 4 bodies still held; the clean ends had all gone within 1.3 s.) The
-// script's own reason (a sending out, not a natural end) and lab "nodefer" go at once.
+// the script work, BridgeLobbyStep) until the game has really removed every body it was handed (the bodies' watch,
+// BodyWatchStep); the step comes kLobbyAfterGoneMs after the last one is gone, at least kLobbyLaterMs and at most
+// kLobbyLatestMs after the script asked. (The third fault, 2026-12-01 r274, came when the step was forced at 3 s with 4
+// bodies still held; the clean ends had all gone within 1.3 s.) The script's own reason (a sending out, not a natural
+// end) and lab "nodefer" go at once.
 const unsigned long kLobbyLaterMs = 250, kLobbyAgainMs = 750, kLobbyAfterGoneMs = 400, kLobbyLatestMs = 9000;
 struct LaterLobby {
     bool owed = false;
     uint32_t arg = 0;
-    unsigned long since = 0, goneAt = 0, againAt = 0;  // (goneAt: 0 while a body is still there)
-    int mostLeft = 0, rounds = 0;
+    unsigned long since = 0, goneAt = 0;  // (goneAt: 0 while a body is still there)
+    int mostLeft = 0;
 } g_laterLobby;
 bool g_lobbyNow = false;  // (our own call of the command passes straight through)
 
@@ -997,21 +1025,18 @@ bool LabFileThere(const wchar_t* name) { return LabFile(name); }
 
 int BodiesLeft(void* thread, bool takeOutAgain, char* which = nullptr, size_t whichSize = 0, int* placed = nullptr);
 
-// While the quit question is up, the bodies taken out are looked at every kQuitLookMs until the game has deleted them
-// all (those still held are handed over again every kLobbyAgainMs, as at a match's end), and the log says when they
-// were gone, or how many were held and how many of them had a ragdoll in the physics world: should the player leave
-// first, the last of these lines tells what the game's clear of the match met.
-struct QuitWatch {
-    unsigned long since = 0, lookAt = 0, againAt = 0;
-    int left = -1, placed = -1;
-    bool gone = false;
-};
-QuitWatch g_quitWatch;
+// The bodies taken out (TakeOutBotBodies) are looked at until the game has deleted them all, at most every `everyMs`
+// (its "delete corpse" only queues the removal, and a hidden game draws few frames a second). Those still held are
+// handed over again every kLobbyAgainMs, their tasks cleared, and the log says how many are held, and how many of them
+// have a ragdoll in the physics world, whenever that changes, and when the last is gone: should the player leave the
+// match first, the last of these lines tells what the game's clear of the match met. Returns how many the game still
+// holds (-1 before the first look). At a natural end the step back to the lobby waits for it (BridgeLobbyStep); while
+// the quit question is up it is looked at every kQuitLookMs (BridgeWatchSession).
 const unsigned long kQuitLookMs = 250;
-
-void QuitWatchStep(void* thread, unsigned long now) {
-    QuitWatch& w = g_quitWatch;
-    if (w.gone || now - w.lookAt < kQuitLookMs) return;
+int BodyWatchStep(void* thread, unsigned long now, unsigned long everyMs) {
+    BodyWatch& w = g_bodyWatch;
+    if (!w.why) return 0;
+    if (!w.left || now - w.lookAt < everyMs) return w.left;
     w.lookAt = now;
     const bool again = now - w.againAt >= kLobbyAgainMs;
     if (again) w.againAt = now;
@@ -1019,22 +1044,19 @@ void QuitWatchStep(void* thread, unsigned long now) {
     int placed = 0;
     const int left = BodiesLeft(thread, again, which, sizeof which, &placed);
     if (!left) {
-        w.gone = true;
-        Log("bridge: every bot body gone %lu ms after the quit question came up", now - w.since);
-    } else if (left != w.left || placed != w.placed) {
-        Log("bridge: %d bot body(ies) still held %lu ms after the quit question came up (%s), %d with a ragdoll in the physics world%s", left, now - w.since,
-            which, placed, again ? "; handed over again" : "");
+        Log("bridge: every bot body gone %lu ms after they were taken out (%s)", now - w.since, w.why);
+    } else if (again || left != w.left || placed != w.placed) {
+        Log("bridge: %d bot body(ies) still held %lu ms after they were taken out (%s: %s), %d with a ragdoll in the physics world%s", left, now - w.since,
+            w.why, which, placed, again ? "; handed over again" : "");
     }
     w.left = left, w.placed = placed;
+    return left;
 }
 
 // The bots' bodies are taken out for the quit question (or a lab drill of it, which is no leave for the career), and
-// watched from now on.
+// watched from now on (BodyWatchStep).
 void TakeOutForQuestion(void* thread, bool drill) {
-    const unsigned long now = GetTickCount();
     g_quitAsked = true;
-    g_quitWatch = QuitWatch{};
-    g_quitWatch.since = g_quitWatch.lookAt = g_quitWatch.againAt = now;
     if (drill) TakeOutBotBodies(thread, "lab quit drill");
     else ClearBotBodies(thread);
 }
@@ -1043,10 +1065,10 @@ void TakeOutForQuestion(void* thread, bool drill) {
 // player then "stays" and they come back a few seconds later), with the ragdoll step and without it in turn: how long
 // the game takes to delete them and whether a ragdoll stays in the physics world, measured without leaving the match.
 const unsigned long kDrillEveryMs = 45000;
-bool QuitDrillDue(int32_t state, int32_t inMatch) {
+bool QuitDrillDue() {
     static unsigned long drillAt = 0;
     static int drills = 0;
-    if (state != inMatch || g_leaving || !LabOption("quitdrill")) return false;
+    if (g_leaving || !LabOption("quitdrill")) return false;
     const unsigned long now = GetTickCount();
     if (!drillAt) drillAt = now;
     if (now - drillAt < kDrillEveryMs) return false;
@@ -1061,7 +1083,7 @@ bool QuitDrillDue(int32_t state, int32_t inMatch) {
 // (seen 2026-11-29: no WAIT of any script between the session's 9 and 0). The last moment a script still runs is while
 // the pause menu shows its "quit?" question, which the game holds for about half a second before it takes the answer
 // (the owner answered 0.42 s after the plugin saw it, 2026-12-04). So the bots' bodies are taken out when the question
-// comes up, their ragdolls off (TakeOut), and watched until the game has deleted them (QuitWatchStep). Should the
+// comes up, their ragdolls off (TakeOut), and watched until the game has deleted them (BodyWatchStep). Should the
 // player say no, the bots get bodies again a few seconds later (the bridge's step for a bot that is alive without a
 // body).
 //
@@ -1122,12 +1144,12 @@ void BridgeWatchSession(void* thread) {
         Log("bridge: the game asks the player whether to quit the match (its warning screen is up)");
         calmSince = 0;
         TakeOutForQuestion(thread, false);
-    } else if (QuitDrillDue(state, kSessionInMatch)) {
+    } else if (state == kSessionInMatch && QuitDrillDue()) {
         calmSince = 0;
         TakeOutForQuestion(thread, true);
     } else if (g_quitAsked && g_leaving) {
         const unsigned long now = GetTickCount();
-        QuitWatchStep(thread, now);
+        BodyWatchStep(thread, now, kQuitLookMs);
         if (asked || state != kSessionInMatch) {
             calmSince = 0;
         } else if (!calmSince) {
@@ -1212,19 +1234,22 @@ void BridgeSwapStep(void* thread, uint32_t slot) {
     if (BridgeSwapping(slot) && g_bots[slot].bodyOwed) MakeOwedBody(thread, slot);
 }
 
-// How many of the bots' bodies the game still holds (by the bots' event ids).
+// How many of the bots' bodies the game still holds (by the bots' event ids; BodyOfBots).
 // With which, the held ones are listed there ("slot 3 dead, slot 7 alive ..."); `placed` counts those with a ragdoll
 // in the physics world.
 int BodiesLeft(void* thread, bool takeOutAgain, char* which, size_t whichSize, int* placed) {
     int left = 0;
     size_t used = 0;
     if (which && whichSize) which[0] = 0;
+    const unsigned long now = GetTickCount();
+    const uint32_t table = placed ? LevelTable() : 0;
     for (uint32_t slot = 1; slot < kSlots; ++slot) {
-        if (!g_bots[slot].in) continue;
+        if (!BodyOfBots(slot, now)) continue;
         const uint32_t handle = SlotHandle(slot);
-        if (!PedOfHandle(handle) && !Call(thread, kDoesPedExist, handle).Bool()) continue;
+        const uint8_t* ped = PedOfHandle(handle);
+        if (!ped && !Call(thread, kDoesPedExist, handle).Bool()) continue;
         ++left;
-        if (placed && RagdollPlaced(handle)) ++*placed;
+        if (placed && LookAtRagdoll(ped, table).placed) ++*placed;
         if (which && used + 32 < whichSize) {
             const bool exists = Call(thread, kDoesPedExist, handle).Bool();
             const int n = snprintf(which + used, whichSize - used, "%sslot %u %s", used ? ", " : "", (unsigned)slot,
@@ -1242,12 +1267,7 @@ void BridgeLobbyStep(void* thread) {
     if (waited < kLobbyLaterMs) return;
     const bool late = waited >= kLobbyLatestMs;
     if (!late) {
-        // (Bodies still there are handed over again, every kLobbyAgainMs.)
-        const bool again = now - (g_laterLobby.againAt ? g_laterLobby.againAt : g_laterLobby.since) >= kLobbyAgainMs;
-        if (again) g_laterLobby.againAt = now, ++g_laterLobby.rounds;
-        char which[160];
-        const int left = BodiesLeft(thread, again, which, sizeof which);
-        if (again && left) Log("bridge: %d bot body(ies) still held %lu ms after the mode script asked (%s): handed over again", left, waited, which);
+        const int left = BodyWatchStep(thread, now, 0);
         g_laterLobby.mostLeft = std::max(g_laterLobby.mostLeft, left);
         if (left) {
             g_laterLobby.goneAt = 0;
@@ -1293,6 +1313,7 @@ uint32_t BridgeJoin(void* thread, uint32_t slot, uint32_t model, float x, float 
     Bot& bot = g_bots[slot];
     bot = Bot{};
     bot.in = true;
+    g_bodyGoingSince[slot] = 0;
     bot.model = model;
     bot.lives = 1;
     strncpy(bot.name, name, sizeof bot.name - 1);
@@ -1567,6 +1588,7 @@ int BridgeRecallBots(unsigned long now) {
         Bot& bot = g_bots[slot];
         bot = Bot{};
         bot.in = true;
+        g_bodyGoingSince[slot] = 0;
         bot.model = model;
         bot.lives = 1;
         memcpy(bot.name, name, length);
@@ -1609,7 +1631,8 @@ const uint8_t* BridgeGlobal(int number) {
 
 // A player who leaves: the game's "player left" event of the mode script with the slot's event id and where the
 // player was (the versus script's handler, sub_157DE: its mode's own leaving work, the slot's row set back). The body
-// is taken out of the world first, without a death.
+// is taken out of the world first, without a death (a dead one too, with its corpse number: TakeOut), and stays the
+// bots' to take out should the player leave before the game has deleted it (BodyOfBots).
 const uint32_t kSevOnAnyPedLeftNetgame = 0xABA66068;
 bool BridgeLeave(void* thread, uint32_t slot) {
     if (!IsBot(slot) || g_leaving || !g_raise || g_layout != &kVersus) return false;
@@ -1620,8 +1643,10 @@ bool BridgeLeave(void* thread, uint32_t slot) {
     if (Call(thread, kDoesPedExist, handle).Bool()) {
         CommandResult where = Call(thread, kGetPedCoords, handle);
         at[0] = where.Float(0), at[1] = where.Float(1), at[2] = where.Float(2);
-        if (Call(thread, kIsPedDead, handle).Bool()) Call(thread, kDeletePedCorpse, handle);
-        else TakeOut(thread, handle);
+        if (TakeOut(thread, handle)) {
+            const unsigned long now = GetTickCount();
+            g_bodyGoingSince[slot] = now ? now : 1;
+        }
     }
     CommandResult left = Call(thread, kSevOnAnyPedLeftNetgame);
     const uint32_t eventId = left.ok ? left.slot[0] : 0;

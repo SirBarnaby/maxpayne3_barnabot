@@ -19,11 +19,10 @@ Usage:  lab_gate_test.py   (from anywhere; exit status 0 when all is well)
 """
 from __future__ import annotations
 
-import pathlib
 import re
 import sys
 
-ROOT = pathlib.Path(__file__).resolve().parent.parent
+from code_reading import ROOT, body_of, functions, logic_sources
 
 # The plugin's own files (not lab switches), with what they are.
 OWN_FILES = {
@@ -41,30 +40,9 @@ GATED_READERS = ("LabFile(", "LabFileThere(")
 LAB_WORD_GUARD = re.compile(r'if \(!LabOption\("[\w-]+"\)\) return\b')
 
 
-def logic_sources() -> list[pathlib.Path]:
-    """The files of the logic library: its .cpp files as build.sh lists them, and every .inc (squad.cpp takes them in)."""
-    build = (ROOT / "build.sh").read_text()
-    line = next(l for l in build.splitlines() if "MP3KexLogic.dll" in l and ".cpp" in l)
-    files = [ROOT / name for name in re.findall(r"\b([\w]+\.cpp)\b", line)]
-    return files + sorted(ROOT.glob("*.inc"))
-
-
-def functions(text: str) -> list[tuple[int, int, str]]:
-    """(first line, last line, body) of every function that starts at the left edge and ends with a '}' there."""
-    lines = text.splitlines()
-    found, start = [], None
-    for i, line in enumerate(lines):
-        if start is None and re.match(r"^[A-Za-z_][\w:<>,*& ]*\b[\w:~]+\([^;]*$", line) and not line.startswith(("namespace", "struct", "class", "enum")):
-            start = i
-        elif start is not None and line.startswith("}"):
-            found.append((start, i, "\n".join(lines[start : i + 1])))
-            start = None
-    return found
-
-
-def gated(funcs: list[tuple[int, int, str]], lines: list[str], line: int) -> bool:
+def gated(funcs: list[tuple[int, int, str, str]], lines: list[str], line: int) -> bool:
     """Whether the function around `line` asks LabGame(), or returns before `line` when a lab word is missing."""
-    for first, last, body in funcs:
+    for first, last, _, body in funcs:
         if first <= line <= last:
             return "LabGame()" in body or any(LAB_WORD_GUARD.search(l) for l in lines[first:line])
     return False
@@ -112,18 +90,16 @@ def check() -> list[str]:
             problems.append(f"{path.name}: the human's fighter is moved outside squad.cpp's MoveLabPlayer")
     squad = (ROOT / "squad.cpp").read_text()
     moves = [m.start() for m in re.finditer(r"kClearPedTasksImmediately,\s*g\.player", squad)]
-    mover = re.search(r"^bool MoveLabPlayer\(.*?^\}", squad, re.S | re.M)
-    if not mover or "LabGame()" not in mover.group(0):
+    mover = body_of(squad, "bool MoveLabPlayer(")
+    mover_at = squad.find(mover)
+    if "LabGame()" not in mover:
         problems.append("squad.cpp: MoveLabPlayer is missing or does not ask LabGame()")
-    elif any(not (mover.start() <= at < mover.end()) for at in moves):
+    elif any(not (mover_at <= at < mover_at + len(mover)) for at in moves):
         problems.append("squad.cpp: the human's fighter is moved to a place of the plugin's own outside MoveLabPlayer")
-    survey = (ROOT / "survey.cpp").read_text()
-    start = re.search(r"^bool SurveyStart\(.*?^\}", survey, re.S | re.M)
-    if not start or "LabGame()" not in start.group(0):
+    if "LabGame()" not in body_of((ROOT / "survey.cpp").read_text(), "bool SurveyStart("):
         problems.append("survey.cpp: SurveyStart does not ask LabGame() (a survey moves the player)")
     for file, reader in (("bridge.cpp", "bool LabFile("), ("unlock.cpp", "bool AskedByFile("), ("logicmain.cpp", "int LogicWatchSlot("), ("tour.cpp", "void Load(")):
-        body = re.search("^" + re.escape(reader) + r".*?^\}", (ROOT / file).read_text(), re.S | re.M)
-        if not body or "LabGame()" not in body.group(0):
+        if "LabGame()" not in body_of((ROOT / file).read_text(), reader):
             problems.append(f"{file}: {reader[:-1]} is missing or does not ask LabGame()")
     if "SayLabGame();" not in (ROOT / "logicmain.cpp").read_text():
         problems.append("logicmain.cpp: the library's start does not log the lab's switch files (SayLabGame)")

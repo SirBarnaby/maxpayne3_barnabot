@@ -4,7 +4,7 @@
 # check that the lab's switch files never act in the owner's own games (lab_gate_test.py), that bots fight the way a
 # player's body can (gun_rules_test.py: bullets from the gun the way the body faces, no turns in no time, no sprint in
 # a fight, rolls only when hit) and that the bots' bodies are out of the physics world before a match the player leaves
-# is cleared (quit_rules_test.py). The others (solo, body, pattern, gamecode, ghost, profileguard) are built by hand as
+# is cleared (quit_rules_test.py); the three read the code with code_reading.py. The others (solo, body, pattern, gamecode, ghost, profileguard) are built by hand as
 # their first lines say.
 set -euo pipefail
 cd "$(dirname "$0")"

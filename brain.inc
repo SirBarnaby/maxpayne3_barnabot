@@ -1314,5 +1314,5 @@ void BrainSummary() {
         judged, b.judgedCount[1], b.judgedCount[2], b.holdsSeen, b.holdsHit, b.judgedCount[3], b.judgedCount[4], b.breaksThere, b.judgedCount[5], b.judgedCount[6],
         b.ambushesSprung, plays, b.playCount[1], b.playCount[2], b.playCount[3], b.playCount[4], b.playCount[5], b.playCount[6], b.playCount[7],
         b.playCount[8], b.playCount[9], b.playCount[10], b.strongCount, b.vantagePoints, b.claims, b.vantages, b.heatCount, b.callouts,
-        !b.aimTried ? "not used" : b.aimWorks ? "works" : "missing (turned instead)");
+        !b.aimTried ? "not used" : b.aimWorks ? "works" : "missing (bots keep the way they face)");
 }

@@ -22,10 +22,10 @@ struct Mind {
     // Run and gun: the next shot, the rounds left in the magazine, the reload under way, the frame of its last forced
     // shot (to see whether the game fired it), and the short pause of the weakest bots' bursts.
     unsigned long nextShotAt = 0, reloadUntil = 0;
+    unsigned long gunHeldSince = 0;     // a shot held back since then, its gun not on the place yet (gun.inc); 0: none
     int magLeft = 0, burstLeft = 0;
     uint32_t forcedFrame = 0;
-    int legPace = 3;                    // run and gun: the pace the aiming task was given on this leg
-    unsigned long legSpeedAt = 0;       // ... and its last look at the body's speed
+    unsigned long legSpeedAt = 0;       // run and gun: the last look at the body's speed on this leg
     bool legStraight = false;           // ... whether the aiming task was told to go straight (not by the game's routes)
     bool legQuiet = false;              // ... whether the aiming task was given no fire of its own (AimQuiet)
     bool legFromCrouch = false;         // ... whether it began crouched (the body stands up first)
@@ -88,6 +88,20 @@ struct LegTrial {
     float Speed(int i) const { return ms[i] ? metres[i] / ((float)ms[i] / 1000.0f) : 0.0f; }
 };
 
+// Lab word bulletclock (mind.inc BulletClockFrame): the bot whose bullet is timed now and the phase of that round, and
+// for each kind (0 the game's own fire, 1 the plugin's bullet) the rounds, the hits, and the sums of their times and
+// speeds.
+struct BulletClock {
+    enum Phase { kIdle, kTurning, kFiring, kFlying } phase = kIdle;
+    uint32_t slot = 0, handle = 0;
+    int kind = 1;  // the kind this round times; the plugin's bullet first
+    float far = 0;
+    unsigned long nextAt = 0, phaseAt = 0;
+    uint64_t shotAt = 0;  // (PerfNow)
+    int rounds[2] = {}, hits[2] = {};
+    double msSum[2] = {}, speedSum[2] = {};
+};
+
 struct MindMatch {
     // The ways of fighting, as measured: legs, legs that fired at least a round, rounds, time, metres; standing too.
     // (Firing is judged by looking whether the body shoots at each tick: a bot's rounds are not counted down by the game.)
@@ -112,15 +126,16 @@ struct MindMatch {
     uint32_t frame = 0;
     int shotsDriven = 0, forceTried = 0, forceSeen = 0, bulletsFired = 0, reloads = 0, nowhereCut = 0;
     bool runBullets = false;
-    // Run and gun's speed (the aiming task's run, pace 3): looks and their sum.
-    int paceSamples = 0;
+    // Run and gun's speed (the aiming task's run, pace 3): the sum of the looks at it (quietLooks counts them).
     float paceSum = 0;
-    // A bot's own bullets (gun.inc): the shots asked for, by how far the body faced from where they went (within 30,
-    // 60, 90 degrees, more), those held back because the gun was not on the place yet, and those fired.
-    int gunLooks[4] = {}, gunHeld = 0, gunFired = 0;
-    // Rolls out of the line of fire (each one right after a hit by the opponent it fights, facing them), and the rolls,
-    // dives and throws given up because the body did not face the right way (it is never turned at once).
-    int hitRolls = 0, rollsNotFacing = 0, divesNotFacing = 0, throwsNotFacing = 0;
+    // A bot's own bullets (gun.inc): the shots asked for, by how far the body faced from the place when each was first
+    // asked for (within kGunCone, 60, 90 degrees, more: all but the first were held back until the body had turned),
+    // those of them fired after a wait and the sum of their waits, and the bullets fired.
+    int gunLooks[4] = {}, gunWaited = 0, gunFired = 0;
+    unsigned long gunWaitMs = 0;
+    // The rolls, dives and throws given up because the body did not face the right way (it is never turned at once;
+    // FacesFor), and the throws for which it was turned to its opponent with the game's aim first.
+    int rollsNotFacing = 0, divesNotFacing = 0, throwsNotFacing = 0, throwTurns = 0;
     int hitsBy[kWayCount] = {}, hitsStand = 0, hitsOther = 0;
     // The aiming task's two ways of going (by the game's routes, straight), tried in turn (bot rework M1), with the legs
     // that went nowhere and those cut short because the body stopped; leg places taken from the nav data.
@@ -144,4 +159,5 @@ struct MindMatch {
     unsigned long reactionMs = 0;
     // Sight-line answers asked this tick and the ones served from the cache (perf).
     int losAsked = 0, losCached = 0;
+    BulletClock clock;  // (lab word bulletclock)
 };

@@ -838,6 +838,7 @@ struct Squad {
     Spot deadEnds[kDeadEnds];  // where exploring runs got stuck, newest over oldest
     int deadEndCount = 0;
     bool parade = false;  // lab aid: no fighting, the bots line up in front of the human (to look at them)
+    bool bulletClock = false;  // lab aid: the bots' bullets timed against the game's own fire (mind.inc BulletClockFrame)
     bool classic = false;  // the setting brain = classic, as it was when the match started (Classic)
     // The score at the last look (Tally).
     bool tallied[kSlots] = {};
@@ -946,6 +947,7 @@ bool Tricks(const Member& member);
 const float kAdrenalineLoot = 0.4f;  // adrenaline for a painkiller from a fallen fighter (Loot)
 // The team brain (brain.inc), used before it comes in the file.
 float HeadingTo(const Spot& from, const Spot& to);
+void AimAt(void* thread, Member& member, uint32_t handle, const Spot& at, unsigned long now);
 uint32_t BrainCalled(const Member& member, int team);
 bool BrainFlanks(const Member& member, uint32_t target);
 int BrainFlankSide(const Member& member);
@@ -1548,6 +1550,7 @@ const float kThrowOver = 0.3f;                                         // the gr
 const float kThrowSpeed = 15.0f;                                       // metres a second through the air (the story's throwers use the same)
 const float kThrowFuse = 3.4f, kThrowFuseLeast = 1.5f;                 // seconds from the throw until it goes off, and the least left once it has landed
 const unsigned long kThrowHiddenMs = 2000, kThrowSeenWithinMs = 12000, kThrowTeamEveryMs = 15000, kThrowAfterBodyMs = 6000, kThrowStaysMs = 300;
+const unsigned long kThrowTurnMs = 600, kThrowTurnAgainMs = 4000;  // a body turned to throw is held this long; turned again for a throw after this
 const uint32_t kValidThrow = 0x47E390;  // the game's "can this body throw to that place", checked by its bytes before use
 const char kValidThrowBytes[] = "55 8B EC 83 E4 F0 8B 45 08 83 EC 3C 56 50 E8";
 
@@ -1595,10 +1598,17 @@ bool ThrowGrenade(void* thread, Member& member, uint32_t handle, const Spot& her
     }
     const float miss = member.skill->throwMiss * (float)Dice(101) / 100.0f, turn = (float)Dice(360) / 57.29578f;
     const Spot place = {there.x + miss * std::cos(turn), there.y + miss * std::sin(turn), there.z + kThrowOver};
-    // (The arm throws the way the body faces: from a body turned elsewhere the throw waits for a later thought, gun.inc.)
-    if (FacingOff(thread, handle, here, place) > kFaceCone) {
-        ++g.mi.throwsNotFacing;
-        return false;
+    // The arm throws the way the body faces (FacesFor). A body turned elsewhere is turned to its opponent with the game's
+    // aim and held while it turns, once a throw: it throws at a later thought if it still wants to (an opponent out of
+    // sight round a corner is seldom straight ahead of a body on its way there).
+    if (!FacesFor(thread, handle, here, place, g.mi.throwsNotFacing)) {
+        if (member.tk.throwTurnAt && now - member.tk.throwTurnAt < kThrowTurnAgainMs) return false;
+        member.tk.throwTurnAt = now;
+        ++g.mi.throwTurns;
+        AimAt(thread, member, handle, there, now);
+        member.lastOrder = now;
+        member.holdUntil = now + kThrowTurnMs;
+        return true;
     }
     if (!ThrowCanGetThere(handle, place)) {
         static unsigned long saidAt = 0;  // the log says so at most every few seconds
@@ -5041,6 +5051,7 @@ void SquadWork(void* thread, unsigned long now) {
         g.wanted = SquadWanted();
         g.dice = (uint32_t)now;
         g.parade = LabOption("parade");
+        g.bulletClock = LabOption("bulletclock");
         g.learn = LabOption("learn");
         WalkMapChecking(g.learn);
         g.chatty = LabOption("chatty");

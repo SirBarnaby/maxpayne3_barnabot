@@ -101,17 +101,11 @@ static_assert(sizeof kEvadeUnseenPct / sizeof kEvadeUnseenPct[0] == kSkillCount,
 const unsigned long kEvadeOwedMs = 2500;
 // The plugin's own bullets from a standing body are steadier, and steadier again from a crouch.
 const float kStandSpread = 0.75f, kCrouchSpread = 0.85f, kSpraySpread = 1.4f;
-const unsigned long kGunNotOnMs = 40;  // a shot held back while the gun is not on the opponent is tried again after this
 
 const MindSkill& MindOf(const Member& member) { return kMindSkills[member.skill - kSkills]; }
 int MagSize(const Member& member);
 Spot AimPoint(void* thread, uint32_t targetHandle, const Spot& at, bool head);
 unsigned long MindSpan(unsigned long from, unsigned long to) { return from + (to > from ? Dice((uint32_t)(to - from + 1)) : 0); }
-void LookPoint(float heading, float x0, float y0, float* x, float* y, float far = kLookFar) {
-    const float r = heading * 0.01745329f;
-    *x = x0 - std::sin(r) * far;
-    *y = y0 + std::cos(r) * far;
-}
 float MindOff(float a, float b) {
     float off = std::fabs(a - b);
     off = std::isfinite(off) ? std::fmod(off, 360.0f) : 0.0f;
@@ -408,11 +402,10 @@ void MindStartLeg(void* thread, Member& member, uint32_t handle, const Spot& her
                 // (The aiming task's run, never its sprint: a sprinting body faces the way it runs and its gun is down. Run and
                 // gun once took the sprint for being faster, 4.1 m/s against 2.9 (2026-12-03), and its bullets then left
                 // bodies running away from their opponent: "firing with their backs", the owner, 2026-12-04.)
-                mi.legPace = kRunGunPace;
                 mi.legStraight = way == kWayRunGun && AimStraight();
                 mi.legQuiet = way == kWayRunGun && AimQuiet();
                 if (way == kWayShootMove) Call(thread, kTaskGoToCoordWhileShooting, handle, to.x, to.y, to.z, 3, 0.5f, 40.0f, targetHandle, 1);
-                else Call(thread, kTaskGoToCoordWhileAimingAtPed, handle, to.x, to.y, to.z, targetHandle, mi.legPace, mi.legQuiet ? 0 : 1, 0.5f, 0, mi.legStraight ? 0 : 1, 0);
+                else Call(thread, kTaskGoToCoordWhileAimingAtPed, handle, to.x, to.y, to.z, targetHandle, kRunGunPace, mi.legQuiet ? 0 : 1, 0.5f, 0, mi.legStraight ? 0 : 1, 0);
                 mi.legCheckAt = now, mi.legCheckSpot = here;
                 mi.leg = kLegMove;
                 mi.legWay = way;
@@ -518,13 +511,19 @@ void AimLook(Mind& mi, uint32_t targetHandle, const Spot& from, const Spot& at, 
 // A real bullet from its gun at the opponent, as close as the aim model puts it (the game's fire command fires nothing
 // for a running body). The bot owns it, so the kill is its own. False, and no shot, while its gun is not on them yet
 // (gun.inc: the body still turns their way); asked before anything else, so a shot held back leaves the aim as it was.
-bool RunBullet(void* thread, Member& member, uint32_t handle, uint32_t targetHandle, unsigned long now) {
+// `retryMs` then says when to look again.
+bool RunBullet(void* thread, Member& member, uint32_t handle, uint32_t targetHandle, unsigned long now, unsigned long* retryMs) {
     PerfScope perfScope(PerfPart::Bullet);
+    *retryMs = kGunNotOnMs;
     const Spot from = Where(thread, handle), at = Where(thread, targetHandle);
     float x = at.x - from.x, y = at.y - from.y;
     const float length = std::sqrt(x * x + y * y);
-    float heading = 0;
-    if (length < 0.5f || !GunOn(thread, handle, from, at, &heading)) return false;
+    if (length < 0.5f) return false;
+    const GunAim gunAim = GunOn(thread, member, handle, from, at, now);
+    if (!gunAim.On()) {
+        *retryMs = gunAim.WaitMs();
+        return false;
+    }
     x /= length, y /= length;
     Mind& mi = member.mi;
     const bool old = Classic("oldaim");
@@ -552,7 +551,8 @@ bool RunBullet(void* thread, Member& member, uint32_t handle, uint32_t targetHan
         const float up = (mi.aimErrUp * spread + (pellets > 1 ? AimDice() * wide : 0.0f)) * kAimUp;
         aims[i] = Spot{point.x - y * across, point.y + x * across, point.z + up};
     }
-    GunShot(thread, member, handle, from, heading, aims, pellets, damage);
+    // (The gun on the opponent may still be off the place aimed at, near and wide: then nothing is fired or counted.)
+    if (!GunShot(thread, member, gunAim, aims, pellets, damage, 0.0f, now)) return false;
     mi.aimTimes = times;
     ++g.mi.aimShots;
     g.mi.aimTimesSum += times;
@@ -579,9 +579,11 @@ void MindRunFire(void* thread, Member& member, uint32_t handle, unsigned long no
     // (The game's fire command was judged in three test matches, 2026-12-01: seen firing 4 of 24, 19 of 40 and 7 of
     // 40 times, no better than the aiming task's own fire. So real bullets are the way; lab "forcefire" judges it again.)
     if (!LabOption("forcefire") || g.mi.runBullets || g_runBulletsLearned) {
-        // (Its gun not on them yet, the body still turning: no round leaves the magazine, the shot comes a moment later.)
-        if (!RunBullet(thread, member, handle, mi.legWhom, now)) {
-            mi.nextShotAt = now + kGunNotOnMs;
+        // (Its gun not on them yet, the body still turning: no round leaves the magazine, and the shot is looked at again
+        // once the body could have turned onto them.)
+        unsigned long retryMs = kGunNotOnMs;
+        if (!RunBullet(thread, member, handle, mi.legWhom, now, &retryMs)) {
+            mi.nextShotAt = now + retryMs;
             return;
         }
     } else {
@@ -616,7 +618,7 @@ void RunPaceLook(void* thread, Member& member, uint32_t handle, unsigned long no
     const float speed = Call(thread, kGetPedSpeed, handle).Float();
     if (!(speed >= 0.0f && speed < 20.0f)) return;
     const int q = mi.legQuiet ? 1 : 0;
-    ++g.mi.paceSamples, g.mi.paceSum += speed;
+    g.mi.paceSum += speed;
     ++g.mi.quietLooks[q];
     if (speed < kStandsStill) ++g.mi.quietStill[q];
 }
@@ -640,40 +642,30 @@ void MindLapse(void* thread, Member& member, uint32_t handle, unsigned long now)
 // task, waits a moment (its earlier bullets land), and fires; the human (lab word humanlive) is hit for 1. Measured
 // from the frame the bullet leaves (ours: the call; the game's: the first frame the body is seen shooting) to the
 // first frame the game says the human was hurt by that bot, so both kinds carry the same frame's delay.
-struct BulletClock {
-    enum Phase { kIdle, kTurning, kFiring, kFlying } phase = kIdle;
-    uint32_t slot = 0, handle = 0;
-    bool ours = true;
-    float far = 0;
-    unsigned long nextAt = 0, phaseAt = 0;
-    std::chrono::steady_clock::time_point shotAt{};
-    int rounds[2] = {}, hits[2] = {};
-    double msSum[2] = {}, speedSum[2] = {};
-};
-BulletClock g_bulletClock;
 const unsigned long kClockEveryMs = 6000, kClockSettleMs = 1500, kClockTurnMs = 3000, kClockWaitMs = 2000;
 const float kClockFrom = 8.0f, kClockTo = 40.0f;
-const char* const kClockKinds[] = {"the game's own fire", "the plugin's bullet"};
+const char* const kClockKinds[] = {"the game's own fire", "the plugin's bullet"};  // (BulletClock::kind)
 
 void BulletClockEnd(void* thread, BulletClock& c, unsigned long now, const char* why) {
-    if (!c.ours) Call(thread, kSetPedPerfectAccuracyOverride, c.handle, 0);
-    if (why) Log("squad: lab: bulletclock: %s from slot %u (%.0f m): %s", kClockKinds[c.ours ? 1 : 0], (unsigned)c.slot, c.far, why);
+    if (c.kind == 0) Call(thread, kSetPedPerfectAccuracyOverride, c.handle, 0);
+    Log("squad: lab: bulletclock: %s from slot %u (%.0f m): %s", kClockKinds[c.kind], (unsigned)c.slot, c.far, why);
     c.phase = BulletClock::kIdle;
     c.nextAt = now + kClockEveryMs;
-    c.ours = !c.ours;
+    c.kind ^= 1;
 }
 
 void BulletClockFrame(void* thread, unsigned long now) {
-    BulletClock& c = g_bulletClock;
+    BulletClock& c = g.mi.clock;
+    if (c.phase == BulletClock::kIdle && now < c.nextAt) return;
     const uint32_t player = g.player;
     if (!player || !Living(thread, player)) {
         if (c.phase != BulletClock::kIdle) BulletClockEnd(thread, c, now, "the human is down");
         return;
     }
     if (c.phase == BulletClock::kIdle) {
-        if (now < c.nextAt) return;
         c.nextAt = now + 500;  // (none fit now: looked at again soon)
         const Spot at = Where(thread, player);
+        const unsigned long holdMs = kClockSettleMs + kClockTurnMs + kClockWaitMs;
         for (int i = 0; i < g.count; ++i) {
             Member& member = g.members[(i + c.rounds[0] + c.rounds[1]) % g.count];
             const uint32_t handle = BridgeSlotHandle(member.slot);
@@ -682,8 +674,8 @@ void BulletClockFrame(void* thread, unsigned long now) {
             const float far = Between(here, at);
             if (far < kClockFrom || far > kClockTo || !ClearSight(thread, member.slot, handle, 0, player)) continue;
             MindEndLeg(thread, member, handle, here, now);
-            Call(thread, kTaskAimGunAtPed, handle, player, (int)(kClockSettleMs + kClockTurnMs + kClockWaitMs), 0);
-            member.holdUntil = now + kClockSettleMs + kClockTurnMs + kClockWaitMs;
+            Call(thread, kTaskAimGunAtPed, handle, player, (int)holdMs, 0);
+            member.holdUntil = now + holdMs;
             member.lastOrder = now;
             c.slot = member.slot, c.handle = handle, c.far = far;
             c.phase = BulletClock::kTurning, c.phaseAt = now;
@@ -695,21 +687,25 @@ void BulletClockFrame(void* thread, unsigned long now) {
         BulletClockEnd(thread, c, now, "the bot went down");
         return;
     }
-    const auto clock = std::chrono::steady_clock::now();
+    const uint64_t clock = PerfNow();
     if (c.phase == BulletClock::kTurning) {
         if (now - c.phaseAt < kClockSettleMs) return;
         Member* member = MemberIn(c.slot);
+        if (!member) {
+            BulletClockEnd(thread, c, now, "the bot is gone");
+            return;
+        }
         const Spot here = Where(thread, c.handle), at = Where(thread, player);
-        float heading = 0;
-        if (!member || !GunOn(thread, c.handle, here, at, &heading)) {
+        const GunAim gunAim = GunOn(thread, *member, c.handle, here, at, now);
+        if (!gunAim.On()) {
             if (now - c.phaseAt >= kClockSettleMs + kClockTurnMs) BulletClockEnd(thread, c, now, "its gun did not come round");
             return;
         }
         c.far = Between(here, at);
         Call(thread, kClearPedLastDamageEntity, player);
-        if (c.ours) {
+        if (c.kind == 1) {
             const Spot aim = AimPoint(thread, player, at, false);
-            if (!GunShot(thread, *member, c.handle, here, heading, &aim, 1, 1)) {
+            if (!GunShot(thread, *member, gunAim, &aim, 1, 1, 0.0f, now)) {
                 BulletClockEnd(thread, c, now, "the shot was not fired");
                 return;
             }
@@ -733,29 +729,27 @@ void BulletClockFrame(void* thread, unsigned long now) {
         }
         return;
     }
-    const int kind = c.ours ? 1 : 0;
     if (Call(thread, kHasPedBeenDamagedByPed, player, c.handle, 0).Bool()) {
-        const double ms = std::chrono::duration<double, std::milli>(clock - c.shotAt).count();
-        ++c.rounds[kind], ++c.hits[kind];
-        c.msSum[kind] += ms;
-        c.speedSum[kind] += ms > 0.5 ? c.far / (ms / 1000.0) : 0.0;
+        const double ms = PerfMs(clock - c.shotAt), speed = ms > 0.5 ? c.far / (ms / 1000.0) : 0.0;
+        ++c.rounds[c.kind], ++c.hits[c.kind];
+        c.msSum[c.kind] += ms;
+        c.speedSum[c.kind] += speed;
         char line[96];
-        snprintf(line, sizeof line, "reached the human in %.0f ms (%.0f m/s)", ms, ms > 0.5 ? c.far / (ms / 1000.0) : 0.0);
+        snprintf(line, sizeof line, "reached the human in %.0f ms (%.0f m/s)", ms, speed);
         BulletClockEnd(thread, c, now, line);
     } else if (now - c.phaseAt >= kClockWaitMs) {
-        ++c.rounds[kind];
+        ++c.rounds[c.kind];
         BulletClockEnd(thread, c, now, "no hit within 2 s");
     }
 }
 
 void BulletClockSummary() {
-    const BulletClock& c = g_bulletClock;
+    const BulletClock& c = g.mi.clock;
     for (int kind = 0; kind < 2; ++kind) {
         if (!c.rounds[kind]) continue;
         Log("squad: lab: bulletclock: %s: %d of %d reached the human, %.0f ms on average, %.0f m/s on average", kClockKinds[kind], c.hits[kind], c.rounds[kind],
             c.hits[kind] ? c.msSum[kind] / c.hits[kind] : 0.0, c.hits[kind] ? c.speedSum[kind] / c.hits[kind] : 0.0);
     }
-    g_bulletClock = BulletClock{};
 }
 
 void MindFrame(void* thread, unsigned long now) {
@@ -764,7 +758,7 @@ void MindFrame(void* thread, unsigned long now) {
     if (now - last < kFrameEveryMs) return;
     last = now;
     ++g.mi.frame;
-    if (LabOption("bulletclock")) BulletClockFrame(thread, now);
+    if (g.bulletClock) BulletClockFrame(thread, now);
     for (int i = 0; i < g.count; ++i) {
         Member& member = g.members[i];
         Mind& mi = member.mi;
@@ -1049,7 +1043,7 @@ void MindTick(void* thread, Member& member, uint32_t handle, const Spot& here, u
         heading = facing + (float)mi.lookSide * (45.0f + (float)Dice(41));
     }
     float x, y;
-    LookPoint(heading, here.x, here.y, &x, &y);
+    LookPoint(heading, here.x, here.y, &x, &y, kLookFar);
     const unsigned long lookMs = 700 + Dice(500);
     Call(thread, kTaskLookAtCoord, handle, x, y, here.z + 0.5f, (int)lookMs, 0);
     mi.lookHeading = heading;
@@ -1090,7 +1084,8 @@ void MindSummary() {
         Log("squad: mind: run and gun: %d shot(s) pulled, %d as real bullets; the game's fire command seen firing %d of %d times%s; %d reload(s); %d leg(s) "
             "cut short going nowhere; %d hit(s) landed otherwise", m.shotsDriven, m.bulletsFired, m.forceSeen, m.forceTried,
             m.runBullets ? " (given up)" : "", m.reloads, m.nowhereCut, m.hitsOther);
-        Log("squad: mind: run and gun speed: %.1f m/s (%d looks)", m.paceSamples ? m.paceSum / (float)m.paceSamples : 0.0f, m.paceSamples);
+        const int paceLooks = m.quietLooks[0] + m.quietLooks[1];
+        Log("squad: mind: run and gun speed: %.1f m/s (%d looks)", paceLooks ? m.paceSum / (float)paceLooks : 0.0f, paceLooks);
         Log("squad: mind: the aiming task by the game's routes: %d leg(s), %.2f m/s, %d went nowhere, %d stopped short; straight: %d leg(s), %.2f m/s, "
             "%d went nowhere, %d stopped short; %d leg place(s) from the nav data", m.aim.legs[0], m.aim.Speed(0), m.aimNowhere[0], m.aimStalls[0],
             m.aim.legs[1], m.aim.Speed(1), m.aimNowhere[1], m.aimStalls[1], m.navLegs);
@@ -1099,15 +1094,17 @@ void MindSummary() {
                 m.quiet.legs[0], m.quiet.Speed(0), m.quietStill[0], m.quietLooks[0], m.quiet.legs[1], m.quiet.Speed(1), m.quietStill[1], m.quietLooks[1]);
         }
     }
-    const int gunAsked = m.gunLooks[0] + m.gunLooks[1] + m.gunLooks[2] + m.gunLooks[3];
+    const int gunHeld = m.gunLooks[1] + m.gunLooks[2] + m.gunLooks[3], gunAsked = m.gunLooks[0] + gunHeld;
     if (gunAsked) {
-        Log("squad: mind: the bots' own bullets: %d shot(s) asked for, the body facing within 30 degrees of the place %d time(s), 60 %d, 90 %d, "
-            "further %d; %d held back until the gun was on the place, %d fired", gunAsked, m.gunLooks[0], m.gunLooks[1], m.gunLooks[2], m.gunLooks[3],
-            m.gunHeld, m.gunFired);
+        Log("squad: mind: the bots' own bullets: %d shot(s) asked for, the body facing the place within %.0f degrees %d time(s), within 60 %d, "
+            "within 90 %d, further off %d; %d held back until the body had turned (%d of them fired, after %lu ms on average); %d bullet call(s) in all",
+            gunAsked, kGunCone, m.gunLooks[0], m.gunLooks[1], m.gunLooks[2], m.gunLooks[3], gunHeld, m.gunWaited,
+            m.gunWaited ? m.gunWaitMs / (unsigned long)m.gunWaited : 0ul, m.gunFired);
     }
-    if (m.hitRolls || m.rollsNotFacing || m.divesNotFacing || m.throwsNotFacing) {
+    if (g.tk.rolls || m.rollsNotFacing || m.divesNotFacing || m.throwsNotFacing) {
         Log("squad: mind: %d roll(s) out of the line of fire, each just after a hit; given up because the body did not face the right way: %d roll(s), "
-            "%d dive(s), %d throw(s)", m.hitRolls, m.rollsNotFacing, m.divesNotFacing, m.throwsNotFacing);
+            "%d dive(s), %d throw(s) (%d time(s) turned to its opponent to throw)", g.tk.rolls, m.rollsNotFacing, m.divesNotFacing, m.throwsNotFacing,
+            m.throwTurns);
     }
     if (m.aimShots) {
         Log("squad: mind: aim model: %d bullet(s), off by %.2f times a steady shot at a still opponent on average; opponents crossed the line of fire at "

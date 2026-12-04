@@ -95,8 +95,9 @@ void DiveShot(void* thread, Member& member, uint32_t handle, unsigned long now) 
     // gun is on them (gun.inc): a body flying past them, or lying aimed over its feet, holds its fire once they are off
     // to its side.
     const Spot from = Where(thread, handle), at = Where(thread, kit.diveWhom);
-    float heading = 0;
-    if (BetweenFlat(from, at) < 0.5f || !GunOn(thread, handle, from, at, &heading)) return;
+    if (BetweenFlat(from, at) < 0.5f) return;
+    const GunAim gunAim = GunOn(thread, member, handle, from, at, now);
+    if (!gunAim.On()) return;
     const float spread = 0.7f - 0.1f * (float)(member.skill - kSkills);
     auto scatter = [&]() { return ((float)Dice(1000) / 1000.0f - 0.5f) * 2.0f * spread; };
     const int gun = KitOf(*member.weapon);
@@ -105,7 +106,7 @@ void DiveShot(void* thread, Member& member, uint32_t handle, unsigned long now) 
     Spot aims[kPellets];
     for (int i = 0; i < pellets; ++i) aims[i] = {at.x + scatter(), at.y + scatter(), at.z + 0.3f + scatter() * 0.5f};
     // (The gun is held this high over the body's place: launched, half up; lying on its back, just over the ground.)
-    if (!GunShot(thread, member, handle, from, heading, aims, pellets, damage, kit.diveStep == kDiveLaunch ? 0.5f : 0.1f)) return;
+    if (!GunShot(thread, member, gunAim, aims, pellets, damage, kit.diveStep == kDiveLaunch ? 0.5f : 0.1f, now)) return;
     ++kit.diveShots;
     FiredNow(member.slot, now);
     TraceShot(member.slot);
@@ -185,12 +186,9 @@ bool ToolkitDive(void* thread, Member& member, uint32_t handle, const Spot& here
     if (length < 0.5f) return false;
     // The clips launch the body in its own frame, the way it faces: so only from a body that faces its opponent
     // already (never a turn at once: the owner saw bots "instantly flicking", 2026-12-04), and the ways are the body's.
-    float heading = 0;
-    if (FacingOff(thread, handle, here, there, &heading) > kFaceCone) {
-        ++g.mi.divesNotFacing;
-        return false;
-    }
-    const float towardX = -std::sin(heading * 0.01745329f), towardY = std::cos(heading * 0.01745329f);
+    float heading = 0, towardX = 0, towardY = 0;
+    if (!FacesFor(thread, handle, here, there, g.mi.divesNotFacing, &heading)) return false;
+    LookPoint(heading, 0.0f, 0.0f, &towardX, &towardY, 1.0f);
     // Which ways: out of the line of fire most of the time; at a rusher's distance forward into the fight; hit hard
     // up close, back and away.
     int order[kDiveWayCount], count = 0;

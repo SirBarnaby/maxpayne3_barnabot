@@ -6,12 +6,15 @@
 //   - when the body faces the place it fires at, within kGunCone: the gun points the way the body faces. On
 //     2026-12-04 the owner saw bots "firing with their backs": the bullets left from a point on the line to the
 //     opponent whatever the body did, and run and gun had learned to sprint (a sprinting body faces the way it runs,
-//     not its opponent). A shot held back is tried again a moment later, once the body has turned.
+//     not its opponent). The body's place and heading come from GunOn alone, in a GunAim no other code can make, so no
+//     caller can hand GunShot a heading of its own. A shot held back is looked at again once the body could have
+//     turned onto the place (GunAim::WaitMs).
 //   - from the gun: a little in front of the body the way it faces, at the height a gun is held (lower in a crouch).
 // Nothing a bot does in a fight turns its body at once either (the game's turn, never a heading set outright: rolls,
-// dives and throws wait until the body faces the right way), and run and gun never sprints. test/gun_rules_test.py
-// fails when a bullet is fired anywhere else, when GunShot loses its rule, when a fight sets a heading, or when a fight
-// leg is given the sprint.
+// dives and throws wait until the body faces the right way, FacesFor), and run and gun never sprints.
+// test/gun_rules_test.py fails when a bullet is fired anywhere else, when GunShot loses its rule or takes a heading
+// from its caller, when a fight sets a heading, when a move does not wait for its body to face its way, or when a
+// fight leg is given the sprint.
 
 const uint32_t kShootSingleBullet = 0xCB7415AC;  // SHOOT_SINGLE_BULLET_BETWEEN_COORDS (x1, y1, z1, x2, y2, z2, damage, 1, weapon, owner)
 const float kGunCone = 30.0f;          // degrees: the gun is on a place this near the way the body faces
@@ -19,8 +22,18 @@ const float kFaceCone = 35.0f;         // ... and a roll, a dive or a throw goes
 const float kGunAhead = 0.5f;          // the muzzle this far in front of the body's place, the way it faces
 const float kGunUp = 0.45f, kGunUpCrouched = 0.15f;  // ... and this high over it
 const int kPellets = 6;                // a shotgun's pellets in one shot
+const unsigned long kGunNotOnMs = 40;  // a shot held back is looked at again after this at the soonest,
+const float kGunTurnMsPerDegree = 1.0f;  // ... and not before the body could have turned the rest of the way (a turn faster than the game's)
+const unsigned long kGunShotForgetMs = 2000;  // a shot held back longer than this counts as a new one (the match's summary)
 
 float MindOff(float a, float b);  // (mind.inc: degrees between two headings, 0 to 180)
+
+// The place `far` metres from (x0, y0) along the heading (the game's: 0 is north, +y, and it turns left).
+void LookPoint(float heading, float x0, float y0, float* x, float* y, float far) {
+    const float r = heading * 0.01745329f;
+    *x = x0 - std::sin(r) * far;
+    *y = y0 + std::cos(r) * far;
+}
 
 // How many degrees the body's facing is off the way from `from` to `to` (180 when the game does not say). `heading`
 // gets the body's heading.
@@ -31,32 +44,71 @@ float FacingOff(void* thread, uint32_t handle, const Spot& from, const Spot& to,
     return MindOff(facing.Float(), HeadingTo(from, to));
 }
 
-// Whether the bot's gun is on the place `to` now: its body at `from` faces it within kGunCone. Every shot asks this
-// first (counted for the match's summary, by how far off the body faced); `heading` gets the body's heading for GunShot.
-bool GunOn(void* thread, uint32_t handle, const Spot& from, const Spot& to, float* heading) {
-    const float off = FacingOff(thread, handle, from, to, heading);
-    ++g.mi.gunLooks[off <= 30.0f ? 0 : off <= 60.0f ? 1 : off <= 90.0f ? 2 : 3];
-    if (off <= kGunCone) return true;
-    ++g.mi.gunHeld;
+// Whether a body faces the place `to` near enough (kFaceCone) for a move that goes the way it faces: the clips of a
+// roll, a dive and a throw launch the body or the arm in the body's own frame. When it does not, the move waits for a
+// later thought and `notFacing` counts it (a fight never turns a body at once). `heading` gets the body's heading.
+bool FacesFor(void* thread, uint32_t handle, const Spot& from, const Spot& to, int& notFacing, float* heading = nullptr) {
+    if (FacingOff(thread, handle, from, to, heading) <= kFaceCone) return true;
+    ++notFacing;
     return false;
 }
 
-// Fires `count` bullets (a shotgun's pellets) from the gun of the bot's body, which stands at `from` with the heading
-// GunOn gave, to the places `aims` and on past them, `height` over the body's place (0: the height its stance holds
-// the gun). False, and nothing fired, when the gun is not on the first place.
-bool GunShot(void* thread, Member& member, uint32_t handle, const Spot& from, float heading, const Spot* aims, int count, int damage, float height = 0) {
-    if (count <= 0 || !member.weapon || !(MindOff(heading, HeadingTo(from, aims[0])) <= kGunCone)) return false;
-    const float r = heading * 0.01745329f;
-    const float up = height > 0 ? height : member.tk.crouched ? kGunUpCrouched : kGunUp;
-    const Spot muzzle{from.x - std::sin(r) * kGunAhead, from.y + std::cos(r) * kGunAhead, from.z + up};
+class GunAim;
+GunAim GunOn(void* thread, Member& member, uint32_t handle, const Spot& from, const Spot& to, unsigned long now);
+bool GunShot(void* thread, Member& member, const GunAim& gun, const Spot* aims, int count, int damage, float height, unsigned long now);
+
+// A bot's gun as GunOn found it: where the body stands, the way it faces, and how far that is off the place the shot
+// is for. Only GunOn makes one, and only GunShot reads the body's place and heading in it.
+class GunAim {
+public:
+    bool On() const { return off <= kGunCone; }
+    // How long a shot held back waits before it is looked at again: until the body could have turned onto the place.
+    unsigned long WaitMs() const {
+        const float rest = off - kGunCone;
+        return std::max(kGunNotOnMs, rest > 0.0f ? (unsigned long)(rest * kGunTurnMsPerDegree) : 0ul);
+    }
+
+private:
+    GunAim(uint32_t body, const Spot& place) : handle(body), from(place) {}
+    uint32_t handle;
+    Spot from;
+    float heading = 0.0f, off = 180.0f;
+    friend GunAim GunOn(void* thread, Member& member, uint32_t handle, const Spot& from, const Spot& to, unsigned long now);
+    friend bool GunShot(void* thread, Member& member, const GunAim& gun, const Spot* aims, int count, int damage, float height, unsigned long now);
+};
+
+// Whether the bot's gun is on the place `to` now: its body at `from` faces it within kGunCone. Every shot asks this
+// first. For the match's summary each shot counts once, by how far off the body faced when it was first asked for
+// (Mind::gunHeldSince: a shot held back is the same shot when it is looked at again).
+GunAim GunOn(void* thread, Member& member, uint32_t handle, const Spot& from, const Spot& to, unsigned long now) {
+    GunAim gun(handle, from);
+    gun.off = FacingOff(thread, handle, from, to, &gun.heading);
+    Mind& mi = member.mi;
+    if (!mi.gunHeldSince || now - mi.gunHeldSince >= kGunShotForgetMs) {
+        ++g.mi.gunLooks[gun.off <= kGunCone ? 0 : gun.off <= 60.0f ? 1 : gun.off <= 90.0f ? 2 : 3];
+        mi.gunHeldSince = gun.On() ? 0 : now ? now : 1;
+    }
+    return gun;
+}
+
+// Fires `count` bullets (a shotgun's pellets) from the bot's gun as GunOn found it, to the places `aims` and on past
+// them, `height` over the body's place (0: the height its stance holds the gun). False, and nothing fired, when the gun
+// is not on the first place (the aim's own error can take it off the cone the opponent's place was in).
+bool GunShot(void* thread, Member& member, const GunAim& gun, const Spot* aims, int count, int damage, float height, unsigned long now) {
+    if (count <= 0 || !member.weapon || !(MindOff(gun.heading, HeadingTo(gun.from, aims[0])) <= kGunCone)) return false;
+    Spot muzzle{0.0f, 0.0f, gun.from.z + (height > 0 ? height : member.tk.crouched ? kGunUpCrouched : kGunUp)};
+    LookPoint(gun.heading, gun.from.x, gun.from.y, &muzzle.x, &muzzle.y, kGunAhead);
     for (int i = 0; i < count; ++i) {
         // (On past the place aimed at, along the same line: the game's bullet ends where it is told.)
         const Spot& aim = aims[i];
         const float dx = aim.x - muzzle.x, dy = aim.y - muzzle.y, dz = aim.z - muzzle.z;
         const float past = kBulletPast / std::max(0.5f, Between(muzzle, aim));
         Call(thread, kShootSingleBullet, muzzle.x, muzzle.y, muzzle.z, aim.x + dx * past, aim.y + dy * past, aim.z + dz * past, damage, 1, member.weapon->hash,
-             handle);
+             gun.handle);
     }
     ++g.mi.gunFired;
+    Mind& mi = member.mi;
+    if (mi.gunHeldSince && now - mi.gunHeldSince < kGunShotForgetMs) ++g.mi.gunWaited, g.mi.gunWaitMs += now - mi.gunHeldSince;
+    mi.gunHeldSince = 0;
     return true;
 }
