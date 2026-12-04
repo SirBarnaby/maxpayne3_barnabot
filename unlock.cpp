@@ -87,8 +87,10 @@ bool WordTyped() {
     return typed;
 }
 
-// Lab aid: a file "MP3Kex.unlock" next to the plugin counts as the word typed (a hidden game is never in front).
+// Lab aid: a file "MP3Kex.unlock" next to the plugin counts as the word typed (a hidden game is never in front), in a
+// game the lab started (lab.h LabGame).
 bool AskedByFile() {
+    if (!LabGame()) return false;
     wchar_t path[MAX_PATH];
     LogicFile(L"MP3Kex.unlock", path);
     return DeleteFileW(path) != 0;

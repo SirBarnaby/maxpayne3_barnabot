@@ -8,6 +8,7 @@
 #include "command.h"
 #include "gamecode.h"
 #include "gamedata.h"
+#include "lab.h"
 #include "log.h"
 #include "paths.h"
 #include "squad.h"
@@ -54,11 +55,13 @@ void ProgressPath(wchar_t* path) {
 
 // Reads MP3Kex.tour and traces\tour.txt again (no tour without the first), and the lab's MP3Kex.goto: a map's place
 // in the list that the next match goes to once, between two of the tour's (a test on a level the tour has done).
+// Neither counts in a game the lab did not start (lab.h LabGame).
 void Load() {
     g_tour.count = 0;
     g_tour.duration = -1;
     g_tour.on = false;
     g_tour.visit = -1;
+    if (!LabGame()) return;
     wchar_t path[MAX_PATH];
     LogicFile(L"MP3Kex.goto", path);
     FILE* file = _wfopen(path, L"r");

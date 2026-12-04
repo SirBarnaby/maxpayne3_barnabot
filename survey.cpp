@@ -232,6 +232,11 @@ const char* ProbesNotResearched() {
 }  // namespace
 
 bool SurveyStart(const SurveyBox& box, int level, unsigned long now, long firstRow) {
+    // (A survey moves the human's fighter along, see kPlayerMoveMs: only ever in a game the lab started.)
+    if (!LabGame()) {
+        Log("survey: not started: the lab did not start this game, and a survey moves the player");
+        return false;
+    }
     if (g_surveyFile.IsOpen()) SurveyStop("a new survey began", now);
     if (!(box.step >= 0.1f) || !(box.x1 > box.x0) || !(box.y1 > box.y0) || !(box.ztop > box.zbottom)) {
         Log("survey: the box %.1f %.1f %.1f %.1f step %.2f, from %.1f down to %.1f makes no sense; not started", box.x0, box.y0, box.x1, box.y1, box.step,

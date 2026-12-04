@@ -435,8 +435,10 @@ uint8_t* PedOfHandle(uint32_t handle) {
     return ped && IsWritableMemory(ped + kPedCorpseNumber, 4) && ReadMemory(ped + kPedEventId, &id) && id == (handle & 0x7FFFFFFFu) ? ped : nullptr;
 }
 
-// Lab: true while a file of this name lies beside the library (a switch that can be set during a run).
+// Lab: true while a file of this name lies beside the library (a switch that can be set during a run), in a game the
+// lab started (lab.h LabGame); in the owner's own game never.
 bool LabFile(const wchar_t* name) {
+    if (!LabGame()) return false;
     wchar_t path[MAX_PATH];
     LogicFile(name, path);
     return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
@@ -675,10 +677,11 @@ uint32_t ClockFactor() {
             snprintf(word, sizeof word, "clock%d", n);
             if (LabOption(word)) factor = n;
         }
-        // (A file MP3Kex.clock with one digit beside the library overrules the launch option at the next library load.)
+        // (A file MP3Kex.clock with one digit beside the library overrules the launch option at the next library load,
+        // in a game the lab started.)
         wchar_t path[MAX_PATH];
         LogicFile(L"MP3Kex.clock", path);
-        if (FILE* file = _wfopen(path, L"rb")) {
+        if (FILE* file = LabGame() ? _wfopen(path, L"rb") : nullptr) {
             const int digit = fgetc(file) - '0';
             fclose(file);
             if (digit >= 1 && digit <= 8) factor = digit;

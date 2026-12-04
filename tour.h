@@ -2,7 +2,8 @@
 //
 // With the file MP3Kex.tour next to the plugin, every match surveys its level (survey.h) when the tour lists it and
 // its survey is not done yet, and the host lobby sets the next match to the next level still to do. A level too big
-// for one match goes on from the row it got to. Hidden lab games only (the file is never there in normal play).
+// for one match goes on from the row it got to. Only in a game the lab started (lab.h LabGame): a tour file left next
+// to the plugin does nothing in the owner's own games.
 //
 // MP3Kex.tour, one level a line ('#' starts a note): "level location x0 y0 x1 y1 step top bottom [ms a turn]";
 // location is the map's place in the MATCH SETTINGS list of maps. A line "duration <choice>" sets the matches'

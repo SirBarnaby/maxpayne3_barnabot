@@ -3014,6 +3014,15 @@ bool HasFloor(const Spot& at) {
     return found < 0 || (found > 0 && ground > at.z - kFloorWithin);
 }
 
+// The lab player to `at` (on its ground), what it was doing dropped (the learning tour, the survey): only in a game the
+// lab started (lab.h LabGame). False when it was not moved.
+bool MoveLabPlayer(void* thread, const Spot& at) {
+    if (!LabGame() || !g.player) return false;
+    Call(thread, kClearPedTasksImmediately, g.player);
+    SetBodyAt(thread, g.player, {at.x, at.y, at.z + 0.5f}, 0);
+    return true;
+}
+
 // Lab aid with learn: the game keeps a map's floor loaded only near the human, so on a big map the exploring bots
 // that get far from the standing lab player stand frozen and learn nothing (55th Battalion HQ, 2026-12-01: 11 points
 // in 5 minutes). Every kTourMs the lab player is moved to the place farthest from where it has been, of the places
@@ -3049,8 +3058,7 @@ void LearnTour(void* thread, unsigned long now) {
         if (far > bestFar) bestFar = far, best = at;
     }
     if (bestFar < 15.0f) return;  // (all known ground is near places been at already)
-    Call(thread, kClearPedTasksImmediately, g.player);
-    SetBodyAt(thread, g.player, {best.x, best.y, best.z + 0.5f}, 0);
+    if (!MoveLabPlayer(thread, best)) return;
     g.tourBeen[g.tourBeenCount < kTourMemory ? g.tourBeenCount++ : g.tourStops % kTourMemory] = best;
     ++g.tourStops;
     Log("squad: lab: learning tour stop %d: the lab player is moved to (%.1f, %.1f, %.1f), %.0f m from every place it has been (%d point(s) known)",
@@ -4973,10 +4981,7 @@ bool SquadLabPlayerNear(void* thread, float x, float y, float within) {
     };
     for (int i = 0; i < g.placeCount; ++i) consider(g.places[i]);
     for (int i = 0, points = WalkMapPoints(); i < points; ++i) consider(WalkMapSpot(i));
-    if (bestFar >= within || BetweenFlat(best, here) < kSamePlace) return false;
-    Call(thread, kClearPedTasksImmediately, g.player);
-    SetBodyAt(thread, g.player, {best.x, best.y, best.z + 0.5f}, 0);
-    return true;
+    return bestFar < within && BetweenFlat(best, here) >= kSamePlace && MoveLabPlayer(thread, best);
 }
 
 bool SquadMatchRunning(unsigned long now) { return MatchLive(now) && !g.summed; }

@@ -73,6 +73,7 @@ void LogicFile(const wchar_t* name, wchar_t* out) {
 int LogicWatchSlot(unsigned long now) {
     static unsigned long lastLook = 0;
     static int slot = 0;
+    if (!LabGame()) return 0;
     if (now - lastLook < 1000) return slot;
     lastLook = now;
     wchar_t path[MAX_PATH];
@@ -87,6 +88,17 @@ int LogicWatchSlot(unsigned long now) {
     slot = atoi(text);
     Log("lab: watching %s%d", slot > 0 ? "the bot in slot " : "nobody, was asked ", slot);
     return slot;
+}
+
+// (lab.h) Looked at once a load of the library: the lab's file lies there all through a game the lab started, and the
+// owner's own game never has it (it would also be muted, see quiet.h).
+bool LabGame() {
+    static const bool lab = [] {
+        wchar_t path[MAX_PATH];
+        LogicFile(L"MP3Kex.quiet", path);
+        return GetFileAttributesW(path) != INVALID_FILE_ATTRIBUTES;
+    }();
+    return lab;
 }
 
 void LogicFolder(const wchar_t* name, wchar_t* out) {
@@ -286,6 +298,31 @@ void KeepAwake(unsigned long now) {
     CloseHandle(file);
 }
 
+// The lab's switch files: a file of one of these names next to the plugin changes a game the lab started while it lies
+// there (see where each is read). At the start the log says whether this game counts them, and in the owner's own
+// game which of them lie there all the same, left alone, so that one left behind by the lab shows in the first lines.
+const wchar_t* const kLabSwitchFiles[] = {L"MP3Kex.tour",   L"MP3Kex.goto",    L"MP3Kex.trace",       L"MP3Kex.noidle",   L"MP3Kex.clock",
+                                          L"MP3Kex.watch",  L"MP3Kex.peek",    L"MP3Kex.unlock",      L"MP3Kex.nocoll",   L"MP3Kex.humanlive",
+                                          L"MP3Kex.letdie", L"MP3Kex.botslive", L"MP3Kex.keepweapons", L"MP3Kex.nomark",   L"MP3Kex.noclear",
+                                          L"MP3Kex.nodefer", L"MP3Kex.ragcheck"};
+
+void SayLabGame() {
+    if (LabGame()) {
+        Log("lab: a game the lab started (MP3Kex.quiet lies next to the plugin): the lab's switch files count in it");
+        return;
+    }
+    char found[512] = "";
+    size_t used = 0;
+    for (const wchar_t* name : kLabSwitchFiles) {
+        wchar_t path[MAX_PATH];
+        LogicFile(name, path);
+        if (GetFileAttributesW(path) == INVALID_FILE_ATTRIBUTES || used >= sizeof found) continue;
+        const int wrote = snprintf(found + used, sizeof found - used, "%s%ls", used ? ", " : "", name);
+        if (wrote > 0) used += (size_t)wrote;
+    }
+    if (used) Log("lab: the lab did not start this game, so the lab's files next to the plugin are left alone: %s", found);
+}
+
 // Lab aid (option "windowtick"): the peek file is also done on the thread of the game's window (uitick.h), for a
 // place in the game where no script runs at all.
 void WindowThreadWork(unsigned long nowMs) {
@@ -300,6 +337,7 @@ __declspec(dllexport) int KexLogicStart(const kex::HostApi* api) {
     if (!api || api->size != sizeof(kex::HostApi)) return 0;
     kex::g_host = api;
     kex::Log("logic: build of %s %s", __DATE__, __TIME__);
+    kex::SayLabGame();
     kex::SettingsInit(kex::g_self);
     if (kex::LabOption("windowtick")) kex::UiTickStart(kex::WindowThreadWork);
     kex::LogWindows();
