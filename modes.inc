@@ -292,7 +292,7 @@ bool ModesIdle(void* thread, Member& member, uint32_t handle, const Spot& here, 
         }
         Crouch(thread, member, handle);
         Spot hot{};
-        if (HottestNear(here, 60.0f, &hot) || FightPlace(here, now, &hot)) AimAt(thread, member, handle, here, hot, now);
+        if (HottestNear(here, 60.0f, &hot) || FightPlace(here, now, &hot)) AimAt(thread, member, handle, hot, now);
         return true;
     }
     // Its nearest team mate.
@@ -433,7 +433,7 @@ void CoopFollow(void* thread, Member& member, uint32_t handle, const Spot& here,
         member.doing = Doing::Nothing;  // (there: it no longer counts as sent somewhere)
         // Its gun on where the human looks.
         const CommandResult ahead = Call(thread, kGetOffsetFromPed, g.player, 0.0f, 12.0f, 0.5f);
-        AimAt(thread, member, handle, here, Spot{ahead.Float(0), ahead.Float(1), ahead.Float(2)}, now);
+        AimAt(thread, member, handle, Spot{ahead.Float(0), ahead.Float(1), ahead.Float(2)}, now);
         return;
     }
     const CommandResult beside = Call(thread, kGetOffsetFromPed, g.player, member.slot % 2 ? kCoopBeside : -kCoopBeside, -kCoopBehind, 0.0f);
@@ -639,7 +639,7 @@ void CoopPartner(void* thread, Member& member, uint32_t handle, const Spot& here
             }
         }
         member.doing = Doing::Nothing;
-        AimAt(thread, member, handle, here, foe.at, now);
+        AimAt(thread, member, handle, foe.at, now);
         return;
     }
     if (NoNavMesh()) {

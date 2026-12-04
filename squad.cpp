@@ -928,7 +928,6 @@ void DamageNewBody(void* thread, Member& member, uint32_t handle);
 int TravelPace(Member& member, unsigned long now);
 bool MindLooksToward(const Member& member, float toward, unsigned long now);
 bool MindForcesDive(const Member& member, unsigned long now);
-bool MindIdleRoll(const Member& member);
 bool MindOn();
 uint32_t ToolkitGive(void* thread, Member& member, uint32_t handle);
 uint32_t ToolkitSure(const Member& member, uint32_t target, unsigned long now);
@@ -941,7 +940,7 @@ bool ToolkitSmokeBetween(const Spot& a, const Spot& b, unsigned long now);
 void ToolkitSmoke(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now);
 void ToolkitAdrenaline(Member& member, float amount);
 bool ToolkitCamper(uint32_t slot, unsigned long now);
-unsigned long ToolkitThrowAnim(void* thread, Member& member, uint32_t handle, const Spot& here, const Spot& to, uint32_t targetHandle, unsigned long now);
+unsigned long ToolkitThrowAnim(void* thread, Member& member, uint32_t handle, uint32_t targetHandle, unsigned long now);
 const char* GrenadeName(uint32_t hash);
 bool Tricks(const Member& member);
 const float kAdrenalineLoot = 0.4f;  // adrenaline for a painkiller from a fallen fighter (Loot)
@@ -966,6 +965,8 @@ bool DeliveryDropOff(Spot* where, float* within);
 bool DeliveryCarrier(const Member& member, int team);
 void DeliveryHandedIn();
 int TurfFor(void* thread, Member& member, int ordinal, int team, const Spot& here, Spot* where, float* within, unsigned long now);
+
+#include "gun.inc"
 
 Spot Where(void* thread, uint32_t handle) {
     CommandResult at = Call(thread, kGetPedCoords, handle);
@@ -1594,6 +1595,11 @@ bool ThrowGrenade(void* thread, Member& member, uint32_t handle, const Spot& her
     }
     const float miss = member.skill->throwMiss * (float)Dice(101) / 100.0f, turn = (float)Dice(360) / 57.29578f;
     const Spot place = {there.x + miss * std::cos(turn), there.y + miss * std::sin(turn), there.z + kThrowOver};
+    // (The arm throws the way the body faces: from a body turned elsewhere the throw waits for a later thought, gun.inc.)
+    if (FacingOff(thread, handle, here, place) > kFaceCone) {
+        ++g.mi.throwsNotFacing;
+        return false;
+    }
     if (!ThrowCanGetThere(handle, place)) {
         static unsigned long saidAt = 0;  // the log says so at most every few seconds
         if (now - saidAt >= kThrowTeamEveryMs) saidAt = now, Log("squad: %s has no way to throw at the player in slot %u (%.0f m away)", member.name, (unsigned)target, member.lastDistance);
@@ -1606,7 +1612,7 @@ bool ThrowGrenade(void* thread, Member& member, uint32_t handle, const Spot& her
     const float fuse = std::max(kThrowFuse - flight, kThrowFuseLeast);
     // (Until it has gone off the bot stays where it is and keeps the opponent's head down: walking on would take it into its own blast.)
     const unsigned long stays = (unsigned long)((flight + fuse) * 1000.0f) + kThrowStaysMs;
-    const unsigned long byAnim = ToolkitThrowAnim(thread, member, handle, here, place, targetHandle, now);
+    const unsigned long byAnim = ToolkitThrowAnim(thread, member, handle, targetHandle, now);
     member.grenadeLandsAt = now + byAnim + (unsigned long)(flight * 1000.0f);
     member.grenadePlace = place;
     member.grenadeFuse = fuse;
@@ -2387,6 +2393,17 @@ const float kVaultUpLeast = 0.5f, kVaultUp = 1.4f, kVaultReach = 1.6f, kVaultSti
 const unsigned long kVaultAfterMs = 1500, kVaultLiftMs = 450;
 const int kVaultLooksAhead = 3;  // route points looked at, from the one walked to
 
+// A climb or a vault goes the way the body faces. A body that faces elsewhere is first sent straight at the far side
+// for a moment, so that the game turns it at its own pace (never a heading set outright: gun.inc). True while it turns.
+const unsigned long kTurnToClimbMs = 350;
+bool TurnsToClimb(void* thread, Member& member, uint32_t handle, const Spot& here, const Spot& to, unsigned long now) {
+    if (FacingOff(thread, handle, here, to) <= kFaceCone) return false;
+    Call(thread, kTaskGoStraightToCoord, handle, to.x, to.y, to.z, 2, 20000);
+    member.lastOrder = now;
+    member.holdUntil = now + kTurnToClimbMs;
+    return true;
+}
+
 bool Vault(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
     const int walkingTo = WalkingTo(member);
     if (walkingTo < 0) return false;
@@ -2394,9 +2411,7 @@ bool Vault(void* thread, Member& member, uint32_t handle, const Spot& here, unsi
         const Spot to = member.routeAt[i];
         const float up = to.z - here.z;
         if (up < kVaultUpLeast || up > kVaultUp || BetweenFlat(here, to) > kVaultReach) continue;
-        float heading = std::atan2(-(to.x - here.x), to.y - here.y) * 57.29578f;
-        if (heading < 0.0f) heading += 360.0f;
-        Call(thread, kSetPedHeading, handle, heading);
+        if (TurnsToClimb(thread, member, handle, here, to, now)) return true;
         Call(thread, kTaskJump, handle, true);
         Log("squad: %s climbs onto the ledge at (%.1f, %.1f, %.1f), %.1f m up (route point %d of %d)", member.name, to.x, to.y, to.z, up, i,
             member.routeCount);
@@ -2412,7 +2427,7 @@ bool Vault(void* thread, Member& member, uint32_t handle, const Spot& here, unsi
 }
 
 // Over a waist-high wall where its nav data route crosses one (a vault link, bot rework M1): the players' own vault
-// clip, facing the far side, and the body carried over the top while it plays, frame by frame (CarryFrame; the clip
+// clip, once it faces the far side, and the body carried over the top while it plays, frame by frame (CarryFrame; the clip
 // alone does not cross the wall: measured 2026-12-02). Without the clip, the game's climb and the same carry.
 const float kNavVaultFrom = 1.4f;   // it vaults once its body is this near the place the link crosses
 const float kNavVaultLift = 0.6f;   // ... lifted this much at the top of the carry
@@ -2426,8 +2441,8 @@ bool NavVault(void* thread, Member& member, uint32_t handle, const Spot& here, u
     if (NavLinkKind(member.route[i - 1], member.route[i], &via) != kNavVaultLink) return false;
     if (BetweenFlat(here, via) > kNavVaultFrom || std::fabs(here.z - member.routeAt[i - 1].z) > 1.2f) return false;
     const Spot to = member.routeAt[i];
+    if (TurnsToClimb(thread, member, handle, here, to, now)) return true;
     Call(thread, kClearPedTasksImmediately, handle);
-    Call(thread, kSetPedHeading, handle, HeadingTo(here, to));
     const bool sidearm = Sidearm(member);
     const AnimDict dict = sidearm ? kAnimDefaultCore : kAnimRifleCore;
     const bool clip = g.tk.animReady[dict] && PlayAnim(thread, handle, dict, sidearm ? "mped_dflt_vault_thin_medhigh_aimfwd" : "mped_rifle_vault_thin_medhigh_aimfwd");

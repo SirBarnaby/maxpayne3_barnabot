@@ -1,8 +1,11 @@
 #!/bin/bash
 # Builds and runs the tests that need no game on the build machine (Linux g++): settings file, bot chat simulator, network guard rules,
 # walk map, nav data, aim model; then the self tests of the cloud tools (nav data builder, survey reader, trace scorecard), and the
-# check that the lab's switch files never act in the owner's own games (lab_gate_test.py). The others (solo, body, pattern,
-# gamecode, ghost, profileguard) are built by hand as their first lines say.
+# check that the lab's switch files never act in the owner's own games (lab_gate_test.py), that bots fight the way a
+# player's body can (gun_rules_test.py: bullets from the gun the way the body faces, no turns in no time, no sprint in
+# a fight, rolls only when hit) and that the bots' bodies are out of the physics world before a match the player leaves
+# is cleared (quit_rules_test.py). The others (solo, body, pattern, gamecode, ghost, profileguard) are built by hand as
+# their first lines say.
 set -euo pipefail
 cd "$(dirname "$0")"
 OUT="$(mktemp -d)"
@@ -22,6 +25,8 @@ done
 for tool in nav_build survey_map trace_score; do
   if out="$(python3 ../tools/$tool.py --selftest 2>&1)"; then echo "$tool: ${out%%$'\n'*}"; else echo "$tool: FAILED"; echo "$out" | tail -5; failed=1; fi
 done
-if out="$(python3 lab_gate_test.py 2>&1)"; then echo "${out##*$'\n'}"; else echo "$out" | tail -8; failed=1; fi
+for check in lab_gate_test gun_rules_test quit_rules_test; do
+  if out="$(python3 $check.py 2>&1)"; then echo "${out##*$'\n'}"; else echo "$out" | tail -8; failed=1; fi
+done
 rm -rf "$OUT"
 exit $failed

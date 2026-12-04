@@ -424,20 +424,17 @@ bool GoBrain(void* thread, Member& member, uint32_t handle, const Spot& here, in
     return there;
 }
 
-// Aims at a place (where an opponent was last seen, where fights happen). Without the game's aim task: turns there.
-void AimAt(void* thread, Member& member, uint32_t handle, const Spot& here, const Spot& at, unsigned long now) {
+// Aims at a place (where an opponent was last seen, where fights happen), with the game's aim task: it turns the body
+// at the game's own pace. (Never a heading set outright, a turn in no time: gun.inc.)
+void AimAt(void* thread, Member& member, uint32_t handle, const Spot& at, unsigned long now) {
     if (member.br.aimAt && now - member.br.aimAt < 2500) return;
     member.br.aimAt = now;
-    if (!g.br.aimTried || g.br.aimWorks) {
-        const CommandResult done = Call(thread, kTaskAimGunAtCoord, handle, at.x, at.y, at.z + 0.6f, 3000, 0);
-        if (!g.br.aimTried) {
-            g.br.aimTried = true;
-            g.br.aimWorks = done.ok;
-            if (!done.ok) Log("squad: brain: the game has no aim-at-a-place task; holding bots turn to the place instead");
-        }
-        if (done.ok) return;
-    }
-    Call(thread, kSetPedHeading, handle, HeadingTo(here, at));
+    if (g.br.aimTried && !g.br.aimWorks) return;
+    const CommandResult done = Call(thread, kTaskAimGunAtCoord, handle, at.x, at.y, at.z + 0.6f, 3000, 0);
+    if (g.br.aimTried) return;
+    g.br.aimTried = true;
+    g.br.aimWorks = done.ok;
+    if (!done.ok) Log("squad: brain: the game has no aim-at-a-place task; holding bots keep the way they face");
 }
 
 void Crouch(void* thread, Member& member, uint32_t handle) {
@@ -603,7 +600,7 @@ bool HoldsAngle(void* thread, Member& member, uint32_t handle, const Spot& here,
         return !failed;
     }
     Crouch(thread, member, handle);
-    AimAt(thread, member, handle, here, b.watchKnown ? b.watch : there, now);
+    AimAt(thread, member, handle, b.watchKnown ? b.watch : there, now);
     return true;
 }
 
@@ -1142,7 +1139,7 @@ bool BrainRally(void* thread, Member& member, uint32_t handle, const Spot& here,
     if (member.br.play != Play::Gather) GivePlay(member, Play::Gather, kSlots, c.pushUntil, now);
     bool failed = false;
     if (GoBrain(thread, member, handle, here, kGoalRally, "the place its team gathers", c.rally, 5.0f, kSlots, now, &failed)) {
-        AimAt(thread, member, handle, here, territory, now);
+        AimAt(thread, member, handle, territory, now);
         return true;
     }
     if (failed) member.br.play = Play::None;
@@ -1165,13 +1162,13 @@ bool BrainIdle(void* thread, Member& member, uint32_t handle, const Spot& here, 
         case Play::Crossfire:
             if (GoBrain(thread, member, handle, here, kGoalCross, "its crossfire place", b.playSpot, 2.0f, kSlots, now, &failed)) {
                 Crouch(thread, member, handle);
-                AimAt(thread, member, handle, here, g.br.team[team].crossAt, now);
+                AimAt(thread, member, handle, g.br.team[team].crossAt, now);
             }
             if (failed) b.play = Play::None;
             return !failed;
         case Play::Gather:
             if (GoBrain(thread, member, handle, here, kGoalRally, "the place its team gathers", g.br.team[team].rally, 5.0f, kSlots, now, &failed)) {
-                AimAt(thread, member, handle, here, g.br.team[team].pushTo, now);
+                AimAt(thread, member, handle, g.br.team[team].pushTo, now);
             }
             if (failed) b.play = Play::None;
             return !failed;
@@ -1199,7 +1196,7 @@ bool BrainIdle(void* thread, Member& member, uint32_t handle, const Spot& here, 
             member.doing = Doing::Nothing;  // (a new leg from here)
             return false;
         }
-        AimAt(thread, member, handle, here, member.goal, now);
+        AimAt(thread, member, handle, member.goal, now);
         member.legSince = member.progressAt = now, member.progressSpot = here;
         return true;
     }
@@ -1210,7 +1207,7 @@ bool BrainIdle(void* thread, Member& member, uint32_t handle, const Spot& here, 
             ++g.br.playCount[(int)Play::Bound];
             if (Dice(3) == 0) BrainSay(member, "Moving up, cover me.", false, now);
             Call(thread, kClearPedTasks, handle);
-            AimAt(thread, member, handle, here, member.goal, now);
+            AimAt(thread, member, handle, member.goal, now);
             member.legSince = member.progressAt = now, member.progressSpot = here;
             return true;
         }
@@ -1250,7 +1247,7 @@ bool BrainIdle(void* thread, Member& member, uint32_t handle, const Spot& here, 
     }
     // There: its gun on where fights happen; what it sees from here counts for the place.
     Spot hot{};
-    if (HottestNear(here, 60.0f, &hot) || FightPlace(here, now, &hot)) AimAt(thread, member, handle, here, hot, now);
+    if (HottestNear(here, 60.0f, &hot) || FightPlace(here, now, &hot)) AimAt(thread, member, handle, hot, now);
     if (now - b.postLookAt >= 2000) {
         b.postLookAt = now;
         if (member.foesSeen > 0) StrongNote(post.at, 0, 1, 0, false);

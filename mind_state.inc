@@ -110,11 +110,17 @@ struct MindMatch {
     // whether real bullets are fired instead (the game's command fired nothing), reloads; hits each way of fighting
     // landed (the hit bot's attacker was on such a leg).
     uint32_t frame = 0;
-    int shotsDriven = 0, forceTried = 0, forceSeen = 0, bulletsFired = 0, reloads = 0, idleRolls = 0, nowhereCut = 0;
+    int shotsDriven = 0, forceTried = 0, forceSeen = 0, bulletsFired = 0, reloads = 0, nowhereCut = 0;
     bool runBullets = false;
-    // Run and gun's pace (the aiming task's 3 or 4, tried in turn until one is clearly faster): speed looks and sums.
-    int runPace = 0, paceSamples[2] = {};
-    float paceSum[2] = {};
+    // Run and gun's speed (the aiming task's run, pace 3): looks and their sum.
+    int paceSamples = 0;
+    float paceSum = 0;
+    // A bot's own bullets (gun.inc): the shots asked for, by how far the body faced from where they went (within 30,
+    // 60, 90 degrees, more), those held back because the gun was not on the place yet, and those fired.
+    int gunLooks[4] = {}, gunHeld = 0, gunFired = 0;
+    // Rolls out of the line of fire (each one right after a hit by the opponent it fights, facing them), and the rolls,
+    // dives and throws given up because the body did not face the right way (it is never turned at once).
+    int hitRolls = 0, rollsNotFacing = 0, divesNotFacing = 0, throwsNotFacing = 0;
     int hitsBy[kWayCount] = {}, hitsStand = 0, hitsOther = 0;
     // The aiming task's two ways of going (by the game's routes, straight), tried in turn (bot rework M1), with the legs
     // that went nowhere and those cut short because the body stopped; leg places taken from the nav data.

@@ -6,8 +6,9 @@
 // the players' own one shows: the multiplayer bodies' clips (MPED_PSTL_CORE / MPED_RIFLE_CORE: the launch in six
 // directions, the crash onto the back, lying aimed; GETUPS_PSTL / GETUPS_RIFLE: the quick getups), its gun firing on
 // the way, lying on the ground a moment still firing, then up again. Steps:
-//   1. Launch: facing its opponent, the launch clip of the way it dives (left, right, forward, back, back left, back
-//      right; aimed up or down when the opponent is well above or below). Fires from 150 ms on.
+//   1. Launch: from a body that faces its opponent already (gun.inc), the launch clip of the way it dives (left, right,
+//      forward, back, back left, back right; aimed up or down when the opponent is well above or below). Fires from
+//      150 ms on, while its gun is on them.
 //   2. Crash: the landing on the back, aimed forward (its last frame held); it keeps firing.
 //   3. Down: lying on its back aimed over its feet (looped), a stronger bot a little longer, firing, as players do;
 //      up at once when it is hit lying there, or when the dive went nowhere (into a wall).
@@ -16,17 +17,17 @@
 // "fire now" command fires nothing while a clip plays. So:
 //   - A bot is pushed instead (the game's velocity, its clip movement off) only after six dives in a row went
 //     nowhere; when pushing goes nowhere six times too, bots stop diving for that match.
-//   - Its gun fires real bullets from the gun's place at the opponent (the bot owns them).
+//   - Its gun fires real bullets from the gun at the opponent (the bot owns them), by gun.inc's rule.
 // Lab words: nodive (none), diveall (any bot, often: to watch them), divelog (each dive in the log), divepush (push
 // from the first dive), diveforcefire (try the game's fire command again, judged on two dives), divenohold (the clips
 // without holding their last frame), nodivefire (no shots), divestay (lying its time, hit or not).
 
-const uint32_t kSetPedForceFire = 0x7FD3A5E9, kShootSingleBullet = 0xCB7415AC, kSetUseAnimatedVelocity = 0x92FE3DB8, kSetPedVelocity = 0xD34337FB;
+const uint32_t kSetPedForceFire = 0x7FD3A5E9, kSetUseAnimatedVelocity = 0x92FE3DB8, kSetPedVelocity = 0xD34337FB;
 const uint32_t kHasPedAnimFinished = 0xBB6C6A0B, kGetPedAnimTotalTime = 0xB8945721, kGetPedAnimCurrentTime = 0x1BAAE533;
 const int kAnimHoldLast = 64;  // TASK_PLAY_ANIM: keep the clip's last frame (the story's knock-out collapse uses it to stay down)
 const int kAnimLoop = 16;      // TASK_PLAY_ANIM: over and over (lab r250)
 
-// The ways a bot dives, as the clips name them, with the direction in the bot's own frame (facing its opponent):
+// The ways a bot dives, as the clips name them, with the direction in the bot's own frame (it faces its opponent):
 // forward is toward the opponent, side +1 its left (MovePlace's sides).
 struct DiveWay {
     const char* name;
@@ -85,27 +86,27 @@ unsigned long DiveShotEvery(const Member& member) {
 void DiveShot(void* thread, Member& member, uint32_t handle, unsigned long now) {
     Kit& kit = member.tk;
     if (LabOption("nodivefire") || !kit.diveWhom || !Living(thread, kit.diveWhom)) return;
-    ++kit.diveShots;
     if (LabOption("diveforcefire") && !g.tk.diveBullets) {
+        ++kit.diveShots;
         Call(thread, kSetPedForceFire, handle);
         return;
     }
-    // A real bullet from where its gun is, at the opponent's body, as close as its skill shoots; the bot owns it.
+    // A real bullet from its gun at the opponent's body, as close as its skill shoots; the bot owns it. Only while the
+    // gun is on them (gun.inc): a body flying past them, or lying aimed over its feet, holds its fire once they are off
+    // to its side.
     const Spot from = Where(thread, handle), at = Where(thread, kit.diveWhom);
-    float x = at.x - from.x, y = at.y - from.y;
-    const float length = std::sqrt(x * x + y * y);
-    if (length < 0.5f) return;
-    x /= length, y /= length;
+    float heading = 0;
+    if (BetweenFlat(from, at) < 0.5f || !GunOn(thread, handle, from, at, &heading)) return;
     const float spread = 0.7f - 0.1f * (float)(member.skill - kSkills);
     auto scatter = [&]() { return ((float)Dice(1000) / 1000.0f - 0.5f) * 2.0f * spread; };
     const int gun = KitOf(*member.weapon);
     const int damage = gun == kPistol ? 20 : gun == kRifle ? 22 : gun == kShotgun ? 9 : 14;
-    const int pellets = gun == kShotgun ? 6 : 1;
-    const float rise = kit.diveStep == kDiveLaunch ? 0.5f : 0.1f;
-    for (int i = 0; i < pellets; ++i) {
-        Call(thread, kShootSingleBullet, from.x + x * 0.7f, from.y + y * 0.7f, from.z + rise, at.x + scatter(), at.y + scatter(), at.z + 0.3f + scatter() * 0.5f, damage, 1,
-             member.weapon->hash, handle);
-    }
+    const int pellets = gun == kShotgun ? kPellets : 1;
+    Spot aims[kPellets];
+    for (int i = 0; i < pellets; ++i) aims[i] = {at.x + scatter(), at.y + scatter(), at.z + 0.3f + scatter() * 0.5f};
+    // (The gun is held this high over the body's place: launched, half up; lying on its back, just over the ground.)
+    if (!GunShot(thread, member, handle, from, heading, aims, pellets, damage, kit.diveStep == kDiveLaunch ? 0.5f : 0.1f)) return;
+    ++kit.diveShots;
     FiredNow(member.slot, now);
     TraceShot(member.slot);
 }
@@ -180,10 +181,16 @@ bool ToolkitDive(void* thread, Member& member, uint32_t handle, const Spot& here
     }
     if (!forced && Dice(100) >= (uint32_t)chance) return false;
     const Spot there = Where(thread, targetHandle);
-    float towardX = there.x - here.x, towardY = there.y - here.y;
-    const float length = std::sqrt(towardX * towardX + towardY * towardY);
+    const float length = BetweenFlat(here, there);
     if (length < 0.5f) return false;
-    towardX /= length, towardY /= length;
+    // The clips launch the body in its own frame, the way it faces: so only from a body that faces its opponent
+    // already (never a turn at once: the owner saw bots "instantly flicking", 2026-12-04), and the ways are the body's.
+    float heading = 0;
+    if (FacingOff(thread, handle, here, there, &heading) > kFaceCone) {
+        ++g.mi.divesNotFacing;
+        return false;
+    }
+    const float towardX = -std::sin(heading * 0.01745329f), towardY = std::cos(heading * 0.01745329f);
     // Which ways: out of the line of fire most of the time; at a rusher's distance forward into the fight; hit hard
     // up close, back and away.
     int order[kDiveWayCount], count = 0;
@@ -205,7 +212,6 @@ bool ToolkitDive(void* thread, Member& member, uint32_t handle, const Spot& here
     const float rise = there.z - here.z;
     snprintf(clip, sizeof clip, "mped_%s_sd_launch_%s%s", DiveKit(member), kDiveWays[way].name, rise > kDiveHigh ? "_aimup" : rise < -kDiveHigh ? "_aimdown" : "");
     ToolkitStand(thread, member, handle);
-    Call(thread, kSetPedHeading, handle, HeadingTo(here, there));
     if (!PlayDiveClip(thread, handle, core, clip, ClipWay::Hold)) return false;
     // The way it flies, flat: the clip's direction turned into the world (for pushing and the look at how far).
     const DiveWay& w = kDiveWays[way];

@@ -298,10 +298,11 @@ void KeepJoinRule() {
 // True from the moment the game is told to take the player out of the match until the bots are forgotten: no body
 // is made or ordered about any more.
 bool g_leaving = false;
-bool g_quitAsked = false;  // the bodies were taken out for the pause menu's "quit?" question (BridgeWatchSession)
+bool g_quitAsked = false;    // the bodies were taken out for the pause menu's "quit?" question (BridgeWatchSession)
+bool g_keepRagdoll = false;  // lab quit drill: this drill's take-out leaves the ragdolls on, the way before 2026-12-04
 
 void ForgetBots(const char* why) {
-    g_leaving = g_quitAsked = false;
+    g_leaving = g_quitAsked = g_keepRagdoll = false;
     g_coopMode = false;
     g_modeJoinRule = 0;
     g_refusedSince = 0;
@@ -454,22 +455,73 @@ void MarkStuckBody(uint32_t slot, uint32_t handle) {
         !known ? "it could not be found the checked way, left alone" : number ? "it carries a corpse number already" : "marked as a corpse for the game to remove");
 }
 
+// The physics level's table of the pieces in it (32 bytes a number), as the game's own code finds it; 0 when not found.
+// (Layout from the game's own code that clears a body: body +0x17C0 = its ragdoll piece, that +0x64 = the piece's
+// cache entry, that +0xE8 = the piece simulated now, its word +8 = number in the physics level; the level's table at
+// +0x50 has 32 bytes a number, +0x1C the piece, that +4 its shape record, that +0xC the shape.) Only reads.
+const uint32_t kLevelUse = 0x902D84;  // code that holds the physics level's address
+const char kLevelUseBytes[] = "6A 00 8D 4E 20 E8 ?? ?? ?? ?? 8B 0D ?? ?? ?? ?? 85 C9 74 12 8B 86 E8 00 00 00 0F B7";
+uint32_t LevelTable() {
+    const uint8_t* use = CheckedCode(kLevelUse, kLevelUseBytes);
+    const uint8_t* level = nullptr;
+    uint32_t holder = 0, table = 0;
+    if (!use || !ReadMemory(use + 12, &holder) || !ReadMemory((const uint8_t*)(uintptr_t)holder, &level) || !level || !ReadMemory(level + 0x50, &table)) return 0;
+    return table;
+}
+
+// A body's ragdoll as the physics level holds it (only reads): whether it is simulated in the level now, and whether
+// the level's place for it has lost its shape, which is what the game's clear of a match crashes on (face A).
+struct RagdollLook {
+    uint32_t piece = 0, entry = 0, live = 0, shown = 0, shapes = 0, shape = 0;
+    uint16_t own = 0xFFFF, number = 0xFFFF;
+    bool placed = false, bad = false;
+};
+RagdollLook LookAtRagdoll(const uint8_t* ped, uint32_t table) {
+    RagdollLook r;
+    if (!ped || !table || !ReadMemory(ped + 0x17C0, &r.piece) || !r.piece) return r;
+    ReadMemory((const uint8_t*)(uintptr_t)r.piece + 8, &r.own), ReadMemory((const uint8_t*)(uintptr_t)r.piece + 0x64, &r.entry);
+    if (r.entry) ReadMemory((const uint8_t*)(uintptr_t)r.entry + 0xE8, &r.live);
+    if (r.live) ReadMemory((const uint8_t*)(uintptr_t)r.live + 8, &r.number);
+    r.placed = r.live && r.number != 0xFFFF && ReadMemory((const uint8_t*)(uintptr_t)table + r.number * 32u + 0x1C, &r.shown);
+    r.shown &= ~0xFu;
+    if (r.placed && r.shown) ReadMemory((const uint8_t*)(uintptr_t)r.shown + 4, &r.shapes);
+    if (r.shapes) ReadMemory((const uint8_t*)(uintptr_t)r.shapes + 0xC, &r.shape);
+    r.bad = r.placed && (!r.shown || !r.shapes || !r.shape);
+    return r;
+}
+
+// Whether the body of this handle has its ragdoll in the physics level now.
+bool RagdollPlaced(uint32_t handle) { return LookAtRagdoll(PedOfHandle(handle), LevelTable()).placed; }
+
 // Takes a body out of the world the way a dead one is before its bot comes back (MarkStuckBody): it carries its own
-// event id as its corpse number, and the game's "delete corpse" removes it. True when that was done.
-// When the player leaves the match (leaving), a living body first drops what it is doing (a point route holds a place
-// in the game's pool, a roll or a throw plays a clip: a body busy that way was seen kept by the game for seconds at a
-// match's end) and its weapons: a dead body has dropped its weapon before the game deletes it, a living one taken out
-// this way would still hold it. (A guess at the rare fault at a natural match end, seen 4 times, the last on
-// 2026-12-03 although every body was gone: the game ran a destroyed object from one of its world lists. Lab file
-// MP3Kex.keepweapons: the weapons stay, as before.)
-const uint32_t kClearPedTasksNow = 0xBC045625, kRemoveAllPedWeapons = 0xA44CE817;
-bool TakeOut(void* thread, uint32_t handle, bool leaving = false) {
+// event id as its corpse number, and the game's "delete corpse" removes it, a moment later. True when that was done.
+// When the player leaves the match (leaving):
+//   - the body's ragdoll is switched off first. In a network match the game's take-out moves only a body on its feet
+//     out of the physics world: a falling, knocked over or dead body keeps its ragdoll in there until the game gets
+//     round to deleting it (0.75 to 3.8 s, measured). A player who answers the quit question at once has the match
+//     cleared before that, and the clear took such a ragdoll apart after its shape was gone: the game crashed (face A,
+//     2026-12-04: the owner answered in 0.42 s; two bots had died 1 and 2 s before). Switched off, the ragdoll goes
+//     back to the body's animation, out of the physics world, and none starts again before the body is gone. (Lab
+//     word keepragdoll: as before.)
+//   - a living body drops what it is doing (a point route holds a place in the game's pool, a roll or a throw plays a
+//     clip: a body busy that way was seen kept by the game for seconds at a match's end) and its weapons: a dead body
+//     has dropped its weapon before the game deletes it, a living one taken out this way would still hold it. (A
+//     guess at the rare fault at a natural match end, seen 4 times, the last on 2026-12-03 although every body was
+//     gone: the game ran a destroyed object from one of its world lists. Lab file MP3Kex.keepweapons: the weapons
+//     stay, as before.)
+// `falling` counts the bodies that were in their ragdoll.
+const uint32_t kClearPedTasksNow = 0xBC045625, kRemoveAllPedWeapons = 0xA44CE817, kSetPedCanRagdoll = 0xCF1384C4, kIsPedRagdollNow = 0xC833BBE1;
+bool TakeOut(void* thread, uint32_t handle, bool leaving = false, int* falling = nullptr) {
     uint8_t* ped = PedOfHandle(handle);
     uint32_t number = 0;
     if (!ped || !Call(thread, kDoesPedExist, handle).Bool() || !ReadMemory(ped + kPedCorpseNumber, &number)) return false;
-    if (leaving && !Call(thread, kIsPedDead, handle).Bool()) {
-        Call(thread, kClearPedTasksNow, handle);
-        if (!LabFile(L"MP3Kex.keepweapons")) Call(thread, kRemoveAllPedWeapons, handle);
+    if (leaving) {
+        if (falling && Call(thread, kIsPedRagdollNow, handle, 0).Bool()) ++*falling;
+        if (!g_keepRagdoll && !LabOption("keepragdoll")) Call(thread, kSetPedCanRagdoll, handle, 0);
+        if (!Call(thread, kIsPedDead, handle).Bool()) {
+            Call(thread, kClearPedTasksNow, handle);
+            if (!LabFile(L"MP3Kex.keepweapons")) Call(thread, kRemoveAllPedWeapons, handle);
+        }
     }
     if (!number) WriteMemory(ped + kPedCorpseNumber, handle & 0x7FFFFFFFu);
     Call(thread, kDeletePedCorpse, handle);
@@ -715,47 +767,33 @@ void KEX_NATIVE_CALL OnTimerHandler(NativeCall* call) {
     if (game) game(call);
 }
 
-// Lab diagnostic: the ragdoll part of every slot's body, as the game will take it apart when the match is cleared.
-// (Layout from the game's own code that clears a body: body +0x17C0 = its ragdoll piece, that +0x64 = the piece's
-// cache entry, that +0xE8 = the piece simulated now, its word +8 = number in the physics level; the level's table at
-// +0x50 has 32 bytes a number, +0x1C the piece, that +4 its shape record, that +0xC the shape.) Only reads.
-const uint32_t kLevelUse = 0x902D84;  // code that holds the physics level's address
-const char kLevelUseBytes[] = "6A 00 8D 4E 20 E8 ?? ?? ?? ?? 8B 0D ?? ?? ?? ?? 85 C9 74 12 8B 86 E8 00 00 00 0F B7";
-// The game's pool of bodies (from its own lookup, kPedOfHandle): +0 the bodies, +4 one byte each (0x80: free), +8 how
-// many, +0xC bytes a body.
+// Lab diagnostic: the ragdoll part of every body in the game's pool (LookAtRagdoll), as the game will take it apart
+// when the match is cleared. The game's pool of bodies (from its own lookup, kPedOfHandle): +0 the bodies, +4 one
+// byte each (0x80: free), +8 how many, +0xC bytes a body. Only reads.
 int LogRagdolls(const char* when, bool all) {
-    const uint8_t* use = CheckedCode(kLevelUse, kLevelUseBytes);
     const uint8_t* find = CheckedCode(kPedOfHandle, kPedOfHandleBytes);
-    const uint8_t *level = nullptr, *pool = nullptr;
-    uint32_t holder = 0, table = 0, bodies = 0, marks = 0, each = 0;  // (addresses in the code are the ones the game uses)
+    const uint8_t* pool = nullptr;
+    uint32_t holder = 0, bodies = 0, marks = 0, each = 0;  // (addresses in the code are the ones the game uses)
     int32_t size = 0;
-    if (!use || !ReadMemory(use + 12, &holder) || !ReadMemory((const uint8_t*)(uintptr_t)holder, &level) || !level || !ReadMemory(level + 0x50, &table)) return -1;
+    const uint32_t table = LevelTable();
+    if (!table) return -1;
     if (!find || !ReadMemory(find + 12, &holder) || !ReadMemory((const uint8_t*)(uintptr_t)holder, &pool) || !pool) return -1;
     if (!ReadMemory(pool, &bodies) || !ReadMemory(pool + 4, &marks) || !ReadMemory(pool + 8, &size) || !ReadMemory(pool + 12, &each) || size <= 0 || size > 4096) return -1;
     int odd = 0, used = 0, simulated = 0;
     for (int i = 0; i < size; ++i) {
         uint8_t mark = 0x80;
         const uint8_t* ped = (const uint8_t*)(uintptr_t)(bodies + (uint32_t)i * each);
-        if (!ReadMemory((const uint8_t*)(uintptr_t)marks + i, &mark) || (mark & 0x80)) continue;
-        uint32_t piece = 0, entry = 0, live = 0, shown = 0, shapes = 0, shape = 0, corpse = 0, id = 0, flags = 0;
-        uint16_t own = 0xFFFF, number = 0xFFFF;
-        if (!ReadMemory(ped + 0x17C0, &piece)) continue;
+        uint32_t piece = 0, corpse = 0, id = 0, flags = 0;
+        if (!ReadMemory((const uint8_t*)(uintptr_t)marks + i, &mark) || (mark & 0x80) || !ReadMemory(ped + 0x17C0, &piece)) continue;
         ++used;
         ReadMemory(ped + kPedCorpseNumber, &corpse), ReadMemory(ped + kPedEventId, &id), ReadMemory(ped + 0x24, &flags);
-        if (piece) ReadMemory((const uint8_t*)(uintptr_t)piece + 8, &own), ReadMemory((const uint8_t*)(uintptr_t)piece + 0x64, &entry);
-        if (entry) ReadMemory((const uint8_t*)(uintptr_t)entry + 0xE8, &live);
-        if (live) ReadMemory((const uint8_t*)(uintptr_t)live + 8, &number);
-        const bool placed = live && number != 0xFFFF && ReadMemory((const uint8_t*)(uintptr_t)table + number * 32u + 0x1C, &shown);
-        shown &= ~0xFu;
-        if (placed) ++simulated;
-        if (placed && shown) ReadMemory((const uint8_t*)(uintptr_t)shown + 4, &shapes);
-        if (shapes) ReadMemory((const uint8_t*)(uintptr_t)shapes + 0xC, &shape);
-        const bool bad = placed && (!shown || !shapes || !shape);
-        if (bad) ++odd;
-        if (bad || all) {
+        const RagdollLook r = LookAtRagdoll(ped, table);
+        if (r.placed) ++simulated;
+        if (r.bad) ++odd;
+        if (r.bad || all) {
             Log("bridge: ragdoll check (%s): body %d at %p event id %X flags %08X corpse number %X piece %08X (%X) cache entry %08X simulated %08X (%X); the level has %08X there, shapes %08X, shape %08X%s",
-                when, i, (const void*)ped, (unsigned)id, (unsigned)flags, (unsigned)corpse, (unsigned)piece, (unsigned)own, (unsigned)entry, (unsigned)live, (unsigned)number,
-                (unsigned)shown, (unsigned)shapes, (unsigned)shape, bad ? "  <-- BAD" : placed && shown != live ? "  (another piece)" : "");
+                when, i, (const void*)ped, (unsigned)id, (unsigned)flags, (unsigned)corpse, (unsigned)r.piece, (unsigned)r.own, (unsigned)r.entry, (unsigned)r.live,
+                (unsigned)r.number, (unsigned)r.shown, (unsigned)r.shapes, (unsigned)r.shape, r.bad ? "  <-- BAD" : r.placed && r.shown != r.live ? "  (another piece)" : "");
         }
     }
     static int lastUsed = -1;
@@ -769,16 +807,25 @@ int LogRagdolls(const char* when, bool all) {
 // body is made of, and taking it apart then crashed the game (seen with 15 bots, minutes into a match). So the bots'
 // bodies are taken out first, the way a dead one is before its bot comes back (MarkStuckBody): out of the physics
 // world and off the game's list, left for the game to delete.
+void TakeOutBotBodies(void* thread, const char* why) {
+    g_leaving = true;
+    int cleared = 0, falling = 0, placed = 0;
+    for (uint32_t slot = 1; slot < kSlots; ++slot) {
+        if (!g_bots[slot].in) continue;
+        const uint32_t handle = SlotHandle(slot);
+        if (!TakeOut(thread, handle, true, &falling)) continue;
+        ++cleared;
+        if (RagdollPlaced(handle)) ++placed;
+    }
+    const bool keep = g_keepRagdoll || LabOption("keepragdoll");
+    Log("bridge: %s: %d bot body(ies) taken out of the world first; %d of them in their ragdoll (%s), %d with a ragdoll in the physics world now", why,
+        cleared, falling, keep ? "left on, lab" : "switched off", placed);
+}
+
 void ClearBotBodies(void* thread) {
     CareerLeaving();  // (the game saves the player's stats on its way out: its own experience goes back first)
     if (LabFile(L"MP3Kex.noclear")) return;  // (lab: to see the old behaviour)
-    g_leaving = true;
-    int cleared = 0;
-    for (uint32_t slot = 1; slot < kSlots; ++slot) {
-        if (!g_bots[slot].in) continue;
-        if (TakeOut(thread, SlotHandle(slot), true)) ++cleared;
-    }
-    Log("bridge: the player leaves the match: %d bot body(ies) taken out of the world first", cleared);
+    TakeOutBotBodies(thread, "the player leaves the match");
 }
 
 // The mode script sends the player out of a match by itself in a few cases (its "Idle_Checker" does so for a player
@@ -948,12 +995,75 @@ void BridgeClockFor(int factor) {
 
 bool LabFileThere(const wchar_t* name) { return LabFile(name); }
 
+int BodiesLeft(void* thread, bool takeOutAgain, char* which = nullptr, size_t whichSize = 0, int* placed = nullptr);
+
+// While the quit question is up, the bodies taken out are looked at every kQuitLookMs until the game has deleted them
+// all (those still held are handed over again every kLobbyAgainMs, as at a match's end), and the log says when they
+// were gone, or how many were held and how many of them had a ragdoll in the physics world: should the player leave
+// first, the last of these lines tells what the game's clear of the match met.
+struct QuitWatch {
+    unsigned long since = 0, lookAt = 0, againAt = 0;
+    int left = -1, placed = -1;
+    bool gone = false;
+};
+QuitWatch g_quitWatch;
+const unsigned long kQuitLookMs = 250;
+
+void QuitWatchStep(void* thread, unsigned long now) {
+    QuitWatch& w = g_quitWatch;
+    if (w.gone || now - w.lookAt < kQuitLookMs) return;
+    w.lookAt = now;
+    const bool again = now - w.againAt >= kLobbyAgainMs;
+    if (again) w.againAt = now;
+    char which[160];
+    int placed = 0;
+    const int left = BodiesLeft(thread, again, which, sizeof which, &placed);
+    if (!left) {
+        w.gone = true;
+        Log("bridge: every bot body gone %lu ms after the quit question came up", now - w.since);
+    } else if (left != w.left || placed != w.placed) {
+        Log("bridge: %d bot body(ies) still held %lu ms after the quit question came up (%s), %d with a ragdoll in the physics world%s", left, now - w.since,
+            which, placed, again ? "; handed over again" : "");
+    }
+    w.left = left, w.placed = placed;
+}
+
+// The bots' bodies are taken out for the quit question (or a lab drill of it, which is no leave for the career), and
+// watched from now on.
+void TakeOutForQuestion(void* thread, bool drill) {
+    const unsigned long now = GetTickCount();
+    g_quitAsked = true;
+    g_quitWatch = QuitWatch{};
+    g_quitWatch.since = g_quitWatch.lookAt = g_quitWatch.againAt = now;
+    if (drill) TakeOutBotBodies(thread, "lab quit drill");
+    else ClearBotBodies(thread);
+}
+
+// Lab word quitdrill: every kDrillEveryMs of a match the bots' bodies are taken out as for the quit question (the
+// player then "stays" and they come back a few seconds later), with the ragdoll step and without it in turn: how long
+// the game takes to delete them and whether a ragdoll stays in the physics world, measured without leaving the match.
+const unsigned long kDrillEveryMs = 45000;
+bool QuitDrillDue(int32_t state, int32_t inMatch) {
+    static unsigned long drillAt = 0;
+    static int drills = 0;
+    if (state != inMatch || g_leaving || !LabOption("quitdrill")) return false;
+    const unsigned long now = GetTickCount();
+    if (!drillAt) drillAt = now;
+    if (now - drillAt < kDrillEveryMs) return false;
+    drillAt = now;
+    g_keepRagdoll = ++drills % 2 == 0;
+    Log("bridge: lab: quit drill %d: the bodies are taken out as for the quit question (ragdolls %s)", drills, g_keepRagdoll ? "left on" : "switched off");
+    return true;
+}
+
 // Leaving through the pause menu does not pass the mode script's own leave commands: the menu's own code takes the
 // player out, the mode script stops in that same moment, and no script runs again before the game clears the match
 // (seen 2026-11-29: no WAIT of any script between the session's 9 and 0). The last moment a script still runs is while
-// the pause menu shows its "quit?" question, which the game holds for half a second at least before it takes the
-// answer. So the bots' bodies are taken out when the question comes up. Should the player say no, the bots get
-// bodies again a few seconds later (the bridge's step for a bot that is alive without a body).
+// the pause menu shows its "quit?" question, which the game holds for about half a second before it takes the answer
+// (the owner answered 0.42 s after the plugin saw it, 2026-12-04). So the bots' bodies are taken out when the question
+// comes up, their ragdolls off (TakeOut), and watched until the game has deleted them (QuitWatchStep). Should the
+// player say no, the bots get bodies again a few seconds later (the bridge's step for a bot that is alive without a
+// body).
 //
 // The session's own number is watched as well (7 in a match; 8, 9, 10 within a second while the player is taken out;
 // a match that ends by itself goes 8 and then 5), for any way out that still lets a script run.
@@ -1010,17 +1120,20 @@ void BridgeWatchSession(void* thread) {
     PerfScope tail(PerfPart::SessionTail);
     if (asked && !g_leaving) {
         Log("bridge: the game asks the player whether to quit the match (its warning screen is up)");
-        g_quitAsked = true;
         calmSince = 0;
-        ClearBotBodies(thread);
+        TakeOutForQuestion(thread, false);
+    } else if (QuitDrillDue(state, kSessionInMatch)) {
+        calmSince = 0;
+        TakeOutForQuestion(thread, true);
     } else if (g_quitAsked && g_leaving) {
         const unsigned long now = GetTickCount();
+        QuitWatchStep(thread, now);
         if (asked || state != kSessionInMatch) {
             calmSince = 0;
         } else if (!calmSince) {
             calmSince = now ? now : 1;
         } else if (now - calmSince >= kStaysAfterMs) {
-            g_quitAsked = g_leaving = false;
+            g_quitAsked = g_leaving = g_keepRagdoll = false;
             Log("bridge: the player stays in the match; the bots get their bodies back");
         }
     }
@@ -1100,8 +1213,9 @@ void BridgeSwapStep(void* thread, uint32_t slot) {
 }
 
 // How many of the bots' bodies the game still holds (by the bots' event ids).
-// With which, the held ones are listed there ("slot 3 dead, slot 7 alive ...").
-int BodiesLeft(void* thread, bool takeOutAgain, char* which = nullptr, size_t whichSize = 0) {
+// With which, the held ones are listed there ("slot 3 dead, slot 7 alive ..."); `placed` counts those with a ragdoll
+// in the physics world.
+int BodiesLeft(void* thread, bool takeOutAgain, char* which, size_t whichSize, int* placed) {
     int left = 0;
     size_t used = 0;
     if (which && whichSize) which[0] = 0;
@@ -1110,6 +1224,7 @@ int BodiesLeft(void* thread, bool takeOutAgain, char* which = nullptr, size_t wh
         const uint32_t handle = SlotHandle(slot);
         if (!PedOfHandle(handle) && !Call(thread, kDoesPedExist, handle).Bool()) continue;
         ++left;
+        if (placed && RagdollPlaced(handle)) ++*placed;
         if (which && used + 32 < whichSize) {
             const bool exists = Call(thread, kDoesPedExist, handle).Bool();
             const int n = snprintf(which + used, whichSize - used, "%sslot %u %s", used ? ", " : "", (unsigned)slot,

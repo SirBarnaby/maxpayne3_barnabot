@@ -23,7 +23,6 @@ const uint32_t kSetAmmoInClip = 0xA54B0B10, kGetAmmoInPedWeapon = 0x0C755733;  /
 const uint32_t kTaskDodge = 0xE1931B3A, kSetCanRollDodge = 0xBD808BA0, kSetPedGlobalPercentDodgeChance = 0xE4641DD3;
 const uint32_t kSetAiProjectileThrowEnabled = 0xEB576EAB, kSetAiProjectileThrowUseActionTree = 0x9E17D62C;
 const uint32_t kAddArmourToPed = 0xF686B26E, kGetPedArmour = 0x2CE311A7;     // (body, amount), (body)
-const uint32_t kTaskCombatRoll = 0x8BB401CE;                                  // (body, 0): a roll the way it faces
 const uint32_t kRequestAnimDict = 0xDCA96950, kHasAnimDictLoaded = 0x05E6763C;  // (text, 0): streams a dictionary of animations / is it there
 const uint32_t kTaskMeleeGrapple = 0x51B6927F, kIsPedFacingPed = 0x0B775838;  // (body, opponent, 1), (body, other, degrees)
 
@@ -739,11 +738,14 @@ uint32_t GrenadeFor(const Member& member) {
 
 // ---- Rolls, the grab finisher, firing from a crouch ---------------------------------------------------------
 
-// A bot of the third skill up that is hit from some way off sometimes rolls to a side, out of the line of fire.
-const int kRollChance[] = {10, 15, 25, 35, 40, 45};  // in a hundred, each thought just after a hit
+// A bot of the second skill up that is hit from some way off by the opponent it fights, while it faces them, sometimes
+// rolls to a side out of their line of fire: now and then, as a player caught in the open does, and never on a whim.
+// (Before 2026-12-04 a bot also rolled unprompted, by dice, and after every hit with up to 45 in a hundred, as often as
+// every 4 s: "they roll a bit too often", the owner. A roll is the answer to being shot at now, and costs its shots.)
+const int kRollChance[] = {0, 8, 12, 16, 20, 24};  // in a hundred, each thought just after such a hit
 static_assert(sizeof kRollChance / sizeof kRollChance[0] == kSkillCount, "roll chance per skill");
 const float kRollFrom = 6.0f, kRollTo = 25.0f, kRollStep = 2.5f, kRollMoved = 1.2f;
-const unsigned long kRollEveryMs = 4000, kRollTakesMs = 1100, kRollLookMs = 1200;
+const unsigned long kRollEveryMs = 10000, kRollTakesMs = 1100, kRollLookMs = 1200;
 const int kRollsToJudge = 4;
 
 void ToolkitStand(void* thread, Member& member, uint32_t handle) {
@@ -811,15 +813,14 @@ bool Sidearm(const Member& member) {
     return kit == kPistol || kit == kSmg;
 }
 
-// The players' own throw: the multiplayer bodies' grenade animations played on the bot, facing the place, gun still
-// in hand for a pistol or a small gun (the "sidearm" throws). The grenade is made where it lands once the arm has
-// come down and the flight is over. Gives how long until the grenade leaves the hand, 0 when the animation could not
+// The players' own throw: the multiplayer bodies' grenade animations played on the bot, which faces the place already
+// (ThrowGrenade waits for that: never a turn at once), gun still in hand for a pistol or a small gun (the "sidearm"
+// throws). The grenade is made where it lands once the arm has come down and the flight is over. Gives how long until the grenade leaves the hand, 0 when the animation could not
 // play (the bot then throws the plugin's old way). Tried in the lab (r250): the short throw takes about 1.35 s.
 const unsigned long kThrowAnimMs = 1350, kThrowReleaseMs = 650;
 const float kThrowLongFrom = 18.0f;
-unsigned long ToolkitThrowAnim(void* thread, Member& member, uint32_t handle, const Spot& here, const Spot& to, uint32_t targetHandle, unsigned long now) {
+unsigned long ToolkitThrowAnim(void* thread, Member& member, uint32_t handle, uint32_t targetHandle, unsigned long now) {
     if (!g.tk.animReady[kAnimThrow] || LabOption("nothrowanim") || member.special || member.tk.grenade == kBetty) return 0;
-    Call(thread, kSetPedHeading, handle, HeadingTo(here, to));
     char clip[56];
     snprintf(clip, sizeof clip, "mped_grenade_fwd_throw_%s%s", member.lastDistance >= kThrowLongFrom ? "long" : "short", Sidearm(member) ? "_sidearm" : "");
     if (!PlayAnim(thread, handle, kAnimThrow, clip)) return 0;
@@ -831,22 +832,27 @@ unsigned long ToolkitThrowAnim(void* thread, Member& member, uint32_t handle, co
 
 bool ToolkitRoll(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t targetHandle, unsigned long now) {
     Kit& kit = member.tk;
-    // With the gunmen's animation when the game has it for the bot's gun, else the game's roll command.
+    // With the gunmen's animation when the game has it for the bot's gun (the game's roll command only rolls the way the
+    // body faces, toward its opponent, so it is no way out of their line).
     const AnimDict rollDict = Sidearm(member) ? kAnimPistolRoll : kAnimRifleRoll;
     // (Lab word "taskdodge": the game's own dodge command instead, judged the same way, to see whether it moves a bot.)
     const bool taskDodge = LabOption("taskdodge");
     const bool byAnim = !g.tk.rollAnimOff && g.tk.animReady[rollDict] && !LabOption("nododgeanim") && !taskDodge;
-    const bool idle = kit.drop < 5;  // (not hit just now: an unprompted roll, mind.inc)
-    if ((idle && !MindIdleRoll(member)) || (!byAnim && !taskDodge && (g.tk.rollOff || (g_rollsNeverMoved && !LabOption("rolllog")))) || LabOption("noroll") || member.special ||
-        g.runAndStun) {
-        return false;
-    }
+    if ((!byAnim && !taskDodge) || LabOption("noroll") || member.special || g.runAndStun) return false;
     if ((kit.rollAt && now - kit.rollAt < kRollEveryMs) || member.hideUntil || member.coverUntil || member.moveUntil) return false;
-    if (member.lastDistance < kRollFrom || member.lastDistance > kRollTo || (!idle && Dice(100) >= (uint32_t)kRollChance[member.skill - kSkills])) return false;
+    // Only just hit, and by the opponent it fights.
+    const Mind& mi = member.mi;
+    if (kit.drop < 5 || mi.whoHit >= kSlots || now >= mi.whoHitUntil || BridgeSlotHandle(mi.whoHit) != targetHandle) return false;
+    if (member.lastDistance < kRollFrom || member.lastDistance > kRollTo || Dice(100) >= (uint32_t)kRollChance[member.skill - kSkills]) return false;
     const Spot there = Where(thread, targetHandle);
     float towardX = there.x - here.x, towardY = there.y - here.y;
     const float length = std::sqrt(towardX * towardX + towardY * towardY);
     if (length < 0.5f) return false;
+    // The clip rolls to the body's own left or right: so only from a body that faces its opponent (never turned at once).
+    if (byAnim && FacingOff(thread, handle, here, there) > kFaceCone) {
+        ++g.mi.rollsNotFacing;
+        return false;
+    }
     towardX /= length, towardY /= length;
     const int first = Dice(2) ? 1 : -1;
     Spot to{};
@@ -860,23 +866,19 @@ bool ToolkitRoll(void* thread, Member& member, uint32_t handle, const Spot& here
     if (!side) return false;
     ToolkitStand(thread, member, handle);
     if (byAnim) {
-        // Facing the opponent: the clip moves it to its own left or right (MovePlace's side +1 is the left).
-        Call(thread, kSetPedHeading, handle, HeadingTo(here, there));
+        // (MovePlace's side +1 is the body's left, as it faces its opponent.)
         char clip[48];
         snprintf(clip, sizeof clip, "plge_%s_roll_evasion_%s", kRollKit[rollDict], side > 0 ? "left" : "right");
         if (!PlayAnim(thread, handle, rollDict, clip)) return false;
         ++g.tk.animRolls;
-        if (LabOption("rolllog")) Log("squad: %s rolls (%s), %.0f m from its opponent", member.name, clip, length);
-    } else if (taskDodge) {
+        if (LabOption("rolllog")) Log("squad: %s rolls (%s), %.0f m from its opponent, hit by them just now", member.name, clip, length);
+    } else {
         Call(thread, kSetCanRollDodge, handle, 1);
         Call(thread, kTaskDodge, handle);
         if (LabOption("rolllog")) Log("squad: %s is given the game's dodge command, %.0f m from its opponent", member.name, length);
-    } else {
-        Call(thread, kSetPedHeading, handle, HeadingTo(here, to));
-        Call(thread, kTaskCombatRoll, handle, 0);
     }
     kit.rollAt = now;
-    if (idle) ++g.mi.idleRolls;
+    ++g.mi.hitRolls;
     kit.rollCheckAt = now + (byAnim ? kAnimRollLookMs : kRollLookMs);
     kit.rollFrom = here;
     kit.rollByAnim = byAnim;
