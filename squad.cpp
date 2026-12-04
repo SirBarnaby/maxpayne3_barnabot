@@ -840,9 +840,10 @@ struct Squad {
     bool parade = false;  // lab aid: no fighting, the bots line up in front of the human (to look at them)
     bool bulletClock = false;  // lab aid: the bots' bullets timed against the game's own fire (mind.inc BulletClockFrame)
     // The factors the game's fire multiplies a gun's bullet speed by (MatchBulletSpeed): the human's body's, and the
-    // one the game gives a bot's new body; -1 until read. Said in the log once a match.
+    // one the game gives a bot's new body; -1 until read. Said in the log once a match, and once that one could not
+    // be read.
     float humanBulletFactor = -1.0f, botBulletFactor = -1.0f;
-    bool bulletSpeedSaid = false;
+    bool bulletSpeedSaid = false, bulletSpeedUnread = false;
     bool classic = false;  // the setting brain = classic, as it was when the match started (Classic)
     // The score at the last look (Tally).
     bool tallied[kSlots] = {};
@@ -1461,15 +1462,25 @@ void ArmForRunAndStun(void* thread, Member& member, uint32_t handle, bool stunne
 // (BridgeBulletSpeedFactor), and a body the plugin makes has the game's own value for it, which need not be the one the
 // human's body has: on 2026-12-04 the owner saw the bots' bullets "move very slowly, very easy to dodge". A bot's new
 // body gets the human's factor where theirs is higher (lab word ownbulletspeed: the game's own, as before), and the
-// match's log says both once.
+// match's log says both once. The human's body is read by the event id the mode script gives it, BridgeSlotHandle(0):
+// the handle GET_PLAYER_PED gives (g.player) is of another kind, which the plugin does not look up, and so the
+// human's factor was never read in the first build of this (the lab's match of 2026-12-04 said nothing).
 const uint32_t kSetBulletVelocityModifier = 0x4A55C2DF;  // SET_BULLET_VELOCITY_MODIFIER (body, factor)
 void MatchBulletSpeed(void* thread, uint32_t handle) {
     const float own = BridgeBulletSpeedFactor(handle);
-    if (g.humanBulletFactor < 0.0f && g.player) g.humanBulletFactor = BridgeBulletSpeedFactor(g.player);
+    if (g.humanBulletFactor < 0.0f) g.humanBulletFactor = BridgeBulletSpeedFactor(BridgeSlotHandle(0));
     if (g.botBulletFactor < 0.0f) g.botBulletFactor = own;
     const bool higher = own >= 0.0f && g.humanBulletFactor > own + 0.01f, raise = higher && !LabOption("ownbulletspeed");
     if (raise) Call(thread, kSetBulletVelocityModifier, handle, g.humanBulletFactor);
-    if (g.bulletSpeedSaid || own < 0.0f || g.humanBulletFactor < 0.0f) return;
+    if (own < 0.0f || g.humanBulletFactor < 0.0f) {
+        if (!g.bulletSpeedUnread) {
+            Log("squad: bullet speed: %s could not be read (handle 0x%X); this bot's body keeps the game's own", own < 0.0f ? "a bot's new body" : "the human's body",
+                (unsigned)(own < 0.0f ? handle : BridgeSlotHandle(0)));
+        }
+        g.bulletSpeedUnread = true;
+        return;
+    }
+    if (g.bulletSpeedSaid) return;
     g.bulletSpeedSaid = true;
     Log("squad: bullet speed: the human's body fires at %.2f times a gun's bullet speed, a bot's new body at %.2f%s", g.humanBulletFactor, own,
         raise ? "; the bots' bodies now fire at the human's" : higher ? " (lab word ownbulletspeed: left so)" : "");

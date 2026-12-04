@@ -456,8 +456,12 @@ const int kPedEventId = 0x394, kPedCorpseNumber = 0x12AC;
 const int kOtherBodyTries = 24;  // tries (about 6 s) before a body that was asked for (BridgeSetBody) is given up
 
 // The game's object of the body with this handle, or null: the game's own lookup, and the object must carry the
-// handle's event id.
+// handle's event id. Only a handle with an event id is looked up (top bit set): a bot's, or SlotHandle(slot) for a
+// player's body, which the mode script gives that id (SEV_MAP_PLAYER_PED writes it into the body). The game's lookup
+// of any other handle, a place in its pool of bodies (the kind GET_PLAYER_PED gives), goes through the part of its code
+// that it protects, and the plugin never calls into that.
 uint8_t* PedOfHandle(uint32_t handle) {
+    if (!(handle & 0x80000000u)) return nullptr;
     typedef uint8_t*(__cdecl * PedOfHandleFn)(uint32_t);
     const uint8_t* find = CheckedCode(kPedOfHandle, kPedOfHandleBytes);
     uint8_t* ped = find ? ((PedOfHandleFn)find)(handle) : nullptr;

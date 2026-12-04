@@ -96,8 +96,9 @@ struct BulletClock {
     uint32_t slot = 0, handle = 0;
     int kind = 1;  // the kind this round times; the plugin's bullet first
     int picks = 0;  // rounds begun (whose turn among the bots it is)
+    int moves = 0;  // times the lab human was moved for a clear line (ClockMoveHuman)
     float far = 0;
-    unsigned long nextAt = 0, phaseAt = 0;
+    unsigned long nextAt = 0, phaseAt = 0, idleSince = 0;  // (the last: since when no bot has fit)
     uint64_t shotAt = 0;  // (PerfNow)
     int rounds[kClockKindCount] = {}, hits[kClockKindCount] = {};
     double msSum[kClockKindCount] = {}, speedSum[kClockKindCount] = {};

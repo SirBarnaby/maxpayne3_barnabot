@@ -684,6 +684,31 @@ void ClockHumanShot(void* thread, const Member& member, const Spot& from, const 
          member.weapon->hash, g.player);
 }
 
+// The lab human stands where the game put them, often where no bot looks in: in the lab's match of 2026-12-04 no bot
+// was 8 to 40 m from them with a clear line in 12 minutes, and the clock timed nothing. After kClockMoveAfterMs
+// without one, the lab human is moved onto a place where bodies appear (out in the open) that lies kClockMoveFrom to
+// kClockMoveTo m from a living bot, the bots in turn (MoveLabPlayer: in a game the lab started only). True when moved.
+const unsigned long kClockMoveAfterMs = 20000;
+const float kClockMoveFrom = 12.0f, kClockMoveTo = 30.0f;
+bool ClockMoveHuman(void* thread, BulletClock& c, const Spot& at, unsigned long now) {
+    for (int i = 0; i < g.count; ++i) {
+        const Member& member = g.members[(i + c.moves) % g.count];
+        const uint32_t handle = BridgeSlotHandle(member.slot);
+        if (!handle || !Living(thread, handle)) continue;
+        const Spot bot = Where(thread, handle);
+        for (int p = 0; p < g.placeCount; ++p) {
+            const Spot& place = g.places[(p + c.moves) % g.placeCount];
+            const float far = Between(place, bot);
+            if (far < kClockMoveFrom || far > kClockMoveTo || BetweenFlat(place, at) < kSamePlace || !MoveLabPlayer(thread, place)) continue;
+            ++c.moves;
+            Log("squad: lab: bulletclock: no bot had a clear line to the human for %lu s; the lab human is moved to (%.1f, %.1f, %.1f), %.0f m from %s",
+                (now - c.idleSince) / 1000, place.x, place.y, place.z, far, member.name);
+            return true;
+        }
+    }
+    return false;
+}
+
 void BulletClockFrame(void* thread, unsigned long now) {
     BulletClock& c = g.mi.clock;
     if (c.phase == BulletClock::kIdle && now < c.nextAt) return;
@@ -709,9 +734,12 @@ void BulletClockFrame(void* thread, unsigned long now) {
             member.lastOrder = now;
             c.slot = member.slot, c.handle = handle, c.far = far;
             c.phase = BulletClock::kTurning, c.phaseAt = now;
+            c.idleSince = 0;
             ++c.picks;
             return;
         }
+        if (!c.idleSince) c.idleSince = now;
+        else if (now - c.idleSince >= kClockMoveAfterMs && ClockMoveHuman(thread, c, at, now)) c.idleSince = now;
         return;
     }
     if (!Living(thread, c.handle)) {

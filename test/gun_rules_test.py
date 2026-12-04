@@ -22,6 +22,10 @@ bot body is armed with the human's factor where theirs is higher (squad.cpp Matc
 bot's factor is set nowhere else but for one shot of the lab's bullet clock, and the game's instant fire, which would
 change the human's own bullets too, is forced only around one such shot and set off right after it. The clock's
 bullet of the human's body (ClockHumanShot) is the one bullet allowed outside GunShot, and its owner is the human.
+The human's factor is read by the event id the mode script gives their body (BridgeSlotHandle(0)): the handle
+GET_PLAYER_PED gives (g.player) is a place in the game's pool of bodies, which the plugin does not look up
+(bridge.cpp PedOfHandle turns such a handle away before the game's lookup, whose way for it goes through the code the
+game protects), and with g.player the first build never read the human's factor at all.
 
 This reads the code and fails when any of that is broken.
 
@@ -137,8 +141,18 @@ def check_bullet_speed(texts: dict[str, str]) -> list[str]:
     squad = texts.get("squad.cpp", "")
     if "MatchBulletSpeed(thread, handle);" not in body_of(squad, "void Arm("):
         problems.append("squad.cpp: Arm no longer gives a bot's new body the human's bullet speed (MatchBulletSpeed)")
-    if "Call(thread, kSetBulletVelocityModifier, handle, g.humanBulletFactor)" not in body_of(squad, "void MatchBulletSpeed("):
+    match = body_of(squad, "void MatchBulletSpeed(")
+    if "Call(thread, kSetBulletVelocityModifier, handle, g.humanBulletFactor)" not in match:
         problems.append("squad.cpp: MatchBulletSpeed no longer sets a bot body's factor to the human's")
+    if "BridgeBulletSpeedFactor(BridgeSlotHandle(0))" not in match:
+        problems.append("squad.cpp: MatchBulletSpeed does not read the human's factor by their body's event id (BridgeSlotHandle(0))")
+    for name, text in texts.items():
+        if re.search(r"BridgeBulletSpeedFactor\(\s*(g\.)?player\s*\)", text):
+            problems.append(f"{name}: a bullet speed factor read by GET_PLAYER_PED's handle, which the plugin does not look up")
+    ped = body_of(texts.get("bridge.cpp", ""), "uint8_t* PedOfHandle(")
+    refuse, lookup = ped.find("if (!(handle & 0x80000000u)) return nullptr;"), ped.find("CheckedCode(kPedOfHandle")
+    if refuse < 0 or lookup < 0 or refuse > lookup:
+        problems.append("bridge.cpp: PedOfHandle hands the game's lookup a handle without an event id (its way goes through the protected code)")
     shot = body_of(texts.get("mind.inc", ""), "bool ClockShot(")
     on, off = shot.find("Call(thread, kSetInstantFireForced, 1)"), shot.find("Call(thread, kSetInstantFireForced, 0)")
     if on >= 0 and (off < 0 or off < on or shot.find("GunShot(", on) > off or shot.find("GunShot(", on) < 0):
