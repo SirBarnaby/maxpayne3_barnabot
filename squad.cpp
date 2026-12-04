@@ -839,6 +839,10 @@ struct Squad {
     int deadEndCount = 0;
     bool parade = false;  // lab aid: no fighting, the bots line up in front of the human (to look at them)
     bool bulletClock = false;  // lab aid: the bots' bullets timed against the game's own fire (mind.inc BulletClockFrame)
+    // The factors the game's fire multiplies a gun's bullet speed by (MatchBulletSpeed): the human's body's, and the
+    // one the game gives a bot's new body; -1 until read. Said in the log once a match.
+    float humanBulletFactor = -1.0f, botBulletFactor = -1.0f;
+    bool bulletSpeedSaid = false;
     bool classic = false;  // the setting brain = classic, as it was when the match started (Classic)
     // The score at the last look (Tally).
     bool tallied[kSlots] = {};
@@ -1453,6 +1457,24 @@ void ArmForRunAndStun(void* thread, Member& member, uint32_t handle, bool stunne
         held ? (unsigned)Call(thread, kGetWeaponType, held).Int() : 0u);
 }
 
+// How fast a bot's bullets fly. The game's fire multiplies a gun's bullet speed by a factor each body carries
+// (BridgeBulletSpeedFactor), and a body the plugin makes has the game's own value for it, which need not be the one the
+// human's body has: on 2026-12-04 the owner saw the bots' bullets "move very slowly, very easy to dodge". A bot's new
+// body gets the human's factor where theirs is higher (lab word ownbulletspeed: the game's own, as before), and the
+// match's log says both once.
+const uint32_t kSetBulletVelocityModifier = 0x4A55C2DF;  // SET_BULLET_VELOCITY_MODIFIER (body, factor)
+void MatchBulletSpeed(void* thread, uint32_t handle) {
+    const float own = BridgeBulletSpeedFactor(handle);
+    if (g.humanBulletFactor < 0.0f && g.player) g.humanBulletFactor = BridgeBulletSpeedFactor(g.player);
+    if (g.botBulletFactor < 0.0f) g.botBulletFactor = own;
+    const bool higher = own >= 0.0f && g.humanBulletFactor > own + 0.01f, raise = higher && !LabOption("ownbulletspeed");
+    if (raise) Call(thread, kSetBulletVelocityModifier, handle, g.humanBulletFactor);
+    if (g.bulletSpeedSaid || own < 0.0f || g.humanBulletFactor < 0.0f) return;
+    g.bulletSpeedSaid = true;
+    Log("squad: bullet speed: the human's body fires at %.2f times a gun's bullet speed, a bot's new body at %.2f%s", g.humanBulletFactor, own,
+        raise ? "; the bots' bodies now fire at the human's" : higher ? " (lab word ownbulletspeed: left so)" : "");
+}
+
 // A new body's settings, once it has had a moment in the world: its side, how the game's fight AI handles it (as
 // the game's own bot script sets its bot), and its weapon.
 bool NoNavMesh();
@@ -1494,6 +1516,7 @@ void Arm(void* thread, Member& member, uint32_t handle, const Spot& here) {
         Call(thread, kSetPedEnableSpawnInaccuracy, handle, 0);
     }
     LooksOnNewBody(thread, member.slot, handle);
+    MatchBulletSpeed(thread, handle);
     // The game's own reactions to what the body sees and hears are switched off; it only does as ordered. Without
     // this, unarmed bots of a learning run go for each other and the human with their fists and stand about, and
     // on a level without a nav mesh an armed bot that notices an opponent drops its walk order and stands: the

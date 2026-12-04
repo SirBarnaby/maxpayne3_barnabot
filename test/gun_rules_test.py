@@ -16,6 +16,13 @@ and bots rolled on a dice as well as when hit. Since then (gun.inc):
   - a roll, a dive and a throw go only from a body that faces the right way already (FacesFor, kFaceCone; a climb asks
     FacingOff itself), and rolls come only after a hit, at most kRollMost in a hundred and kRollEveryLeastMs apart.
 
+The owner also saw the bots' bullets "move very slowly, very easy to dodge": the game's fire multiplies a gun's bullet
+speed by a factor each body carries, and a body the plugin makes has the game's own value for it. Since then every
+bot body is armed with the human's factor where theirs is higher (squad.cpp MatchBulletSpeed, called from Arm), a
+bot's factor is set nowhere else but for one shot of the lab's bullet clock, and the game's instant fire, which would
+change the human's own bullets too, is forced only around one such shot and set off right after it. The clock's
+bullet of the human's body (ClockHumanShot) is the one bullet allowed outside GunShot, and its owner is the human.
+
 This reads the code and fails when any of that is broken.
 
 Usage:  gun_rules_test.py   (from anywhere; exit status 0 when all is well)
@@ -27,14 +34,17 @@ import sys
 
 from code_reading import all_sources, body_of, calls, constants, function_at, functions, joaat, number
 
-SET_HEADING = joaat("SET_PED_HEADING")
-SHOOT_BULLET = joaat("SHOOT_SINGLE_BULLET_BETWEEN_COORDS")
 # Where a heading may be set outright: (file, function) and why.
 HEADING_ALLOWED = {
     ("body.cpp", "Create"): "the human's own fighter as it is made",
     ("bridge.cpp", "ResurrectHandler"): "a living bot's body put at the spawn point the mode script chose",
     ("squad.cpp", "Watch"): "the lab's watch, which moves the human's fighter (lab games only)",
 }
+# Bullets fired outside GunShot: (file, function), the owner they must have, and why.
+BULLET_ALLOWED = {("mind.inc", "ClockHumanShot"): ("g.player", "the lab clock's bullet of the human's body, the yardstick for the bots'")}
+# Where a body's bullet speed factor may be set, and where the game's instant fire may be forced.
+SPEED_ALLOWED = {("squad.cpp", "MatchBulletSpeed"), ("mind.inc", "ClockShot")}
+INSTANT_ALLOWED = {("mind.inc", "ClockShot")}
 # The tasks that move a body while it aims or shoots, and where their pace is among a call's arguments (thread and
 # command first).
 FIGHT_MOVES = {"kTaskGoToCoordWhileAimingAtPed": 7, "kTaskGoToCoordWhileShooting": 6}
@@ -53,21 +63,33 @@ def pace_below_sprint(arg: str, texts: dict[str, str], sprint: float) -> bool:
     return bool(values) and all(v < sprint for v in values)
 
 
+def named(texts: dict[str, str], command: str) -> set[str]:
+    """The names the code gives this script command's hash."""
+    return set().union(*(constants(t, joaat(command)) for t in texts.values()))
+
+
 def check_calls(texts: dict[str, str], sprint: float) -> list[str]:
     problems: list[str] = []
-    shoot_names = set().union(*(constants(t, SHOOT_BULLET) for t in texts.values()))
-    heading_names = set().union(*(constants(t, SET_HEADING) for t in texts.values()))
+    shoot_names, heading_names = named(texts, "SHOOT_SINGLE_BULLET_BETWEEN_COORDS"), named(texts, "SET_PED_HEADING")
+    speed_names, instant_names = named(texts, "SET_BULLET_VELOCITY_MODIFIER"), named(texts, "SET_INSTANT_FIRE_FORCED")
     for name, text in texts.items():
         funcs = functions(text)
         for line, args in calls(text):
             if len(args) < 2:
                 continue
             where, func = f"{name}:{line + 1}", function_at(funcs, line)
-            if args[1] in shoot_names:
+            allowed = BULLET_ALLOWED.get((name, func))
+            if args[1] in shoot_names and allowed and args[-1] != allowed[0]:
+                problems.append(f"{where}: {func} fires a bullet owned by {args[-1]} (only {allowed[0]}: {allowed[1]})")
+            elif args[1] in shoot_names and not allowed:
                 if not (name == "gun.inc" and func == "GunShot"):
                     problems.append(f"{where}: a bullet fired in {func or 'code'} outside gun.inc's GunShot (its rule: the gun on the place)")
                 elif args[2:5] != ["muzzle.x", "muzzle.y", "muzzle.z"]:
                     problems.append(f"{where}: GunShot fires from {', '.join(args[2:5])}, not from the gun's muzzle")
+            if args[1] in speed_names and (name, func) not in SPEED_ALLOWED:
+                problems.append(f"{where}: a body's bullet speed factor set in {func or 'code'} (only MatchBulletSpeed, and one clock shot)")
+            if args[1] in instant_names and (name, func) not in INSTANT_ALLOWED:
+                problems.append(f"{where}: the game's instant fire forced in {func or 'code'} (only around one clock shot: it changes the human's bullets too)")
             if args[1] in heading_names and (name, func) not in HEADING_ALLOWED:
                 problems.append(f"{where}: a body's heading set outright in {func or 'code'} (a turn in no time); turn it with the game's tasks")
             at = FIGHT_MOVES.get(args[1])
@@ -110,6 +132,20 @@ def check_gun(gun: str) -> list[str]:
     return problems
 
 
+def check_bullet_speed(texts: dict[str, str]) -> list[str]:
+    problems: list[str] = []
+    squad = texts.get("squad.cpp", "")
+    if "MatchBulletSpeed(thread, handle);" not in body_of(squad, "void Arm("):
+        problems.append("squad.cpp: Arm no longer gives a bot's new body the human's bullet speed (MatchBulletSpeed)")
+    if "Call(thread, kSetBulletVelocityModifier, handle, g.humanBulletFactor)" not in body_of(squad, "void MatchBulletSpeed("):
+        problems.append("squad.cpp: MatchBulletSpeed no longer sets a bot body's factor to the human's")
+    shot = body_of(texts.get("mind.inc", ""), "bool ClockShot(")
+    on, off = shot.find("Call(thread, kSetInstantFireForced, 1)"), shot.find("Call(thread, kSetInstantFireForced, 0)")
+    if on >= 0 and (off < 0 or off < on or shot.find("GunShot(", on) > off or shot.find("GunShot(", on) < 0):
+        problems.append("mind.inc: ClockShot forces the game's instant fire without setting it off right after its shot")
+    return problems
+
+
 def check_moves(texts: dict[str, str]) -> list[str]:
     problems: list[str] = []
     for name, moves in FACING_MOVES.items():
@@ -139,7 +175,7 @@ def check() -> list[str]:
     mind = texts.get("mind.inc", "")
     run, sprint = number(mind, "kRunGunPace"), number(mind, "kSprintPace")
     problems = [] if run is not None and sprint is not None and run < sprint else [f"mind.inc: kRunGunPace ({run}) is not below the sprint ({sprint})"]
-    return problems + check_calls(texts, sprint if sprint is not None else 4.0) + check_gun(texts.get("gun.inc", "")) + check_moves(texts)
+    return problems + check_calls(texts, sprint if sprint is not None else 4.0) + check_gun(texts.get("gun.inc", "")) + check_moves(texts) + check_bullet_speed(texts)
 
 
 def main() -> int:

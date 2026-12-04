@@ -89,17 +89,18 @@ struct LegTrial {
 };
 
 // Lab word bulletclock (mind.inc BulletClockFrame): the bot whose bullet is timed now and the phase of that round, and
-// for each kind (0 the game's own fire, 1 the plugin's bullet) the rounds, the hits, and the sums of their times and
-// speeds.
+// for each kind (mind.inc kClockKinds) the rounds, the hits, and the sums of their times and speeds.
+const int kClockKindCount = 5;
 struct BulletClock {
     enum Phase { kIdle, kTurning, kFiring, kFlying } phase = kIdle;
     uint32_t slot = 0, handle = 0;
     int kind = 1;  // the kind this round times; the plugin's bullet first
+    int picks = 0;  // rounds begun (whose turn among the bots it is)
     float far = 0;
     unsigned long nextAt = 0, phaseAt = 0;
     uint64_t shotAt = 0;  // (PerfNow)
-    int rounds[2] = {}, hits[2] = {};
-    double msSum[2] = {}, speedSum[2] = {};
+    int rounds[kClockKindCount] = {}, hits[kClockKindCount] = {};
+    double msSum[kClockKindCount] = {}, speedSum[kClockKindCount] = {};
 };
 
 struct MindMatch {

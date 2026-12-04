@@ -636,22 +636,52 @@ void MindLapse(void* thread, Member& member, uint32_t handle, unsigned long now)
 
 // Every frame in a match (from the scripts' WAIT, once a frame): what each fighting bot's body does, frame by frame
 // (is it firing: the measure of the ways), and the trigger of each running gun.
-// Lab word "bulletclock": how long a bot's bullet takes to reach the human, the plugin's own (GunShot) and the game's
-// own fire (its shooting task, sure to hit) in turn. The owner saw bot bullets "move very slowly, very easy to dodge"
-// (2026-12-04). A bot 8 to 40 m from the human with a clear line is held, turns its gun on them with the game's aim
-// task, waits a moment (its earlier bullets land), and fires; the human (lab word humanlive) is hit for 1. Measured
-// from the frame the bullet leaves (ours: the call; the game's: the first frame the body is seen shooting) to the
-// first frame the game says the human was hurt by that bot, so both kinds carry the same frame's delay.
+// Lab word "bulletclock": how long a bot's bullet takes to reach the human, in turn: the game's own fire (its shooting
+// task, sure to hit), the plugin's own bullet (GunShot), the plugin's bullet at the bullet speed factor the game gives a
+// bot's body (when MatchBulletSpeed raised it to the human's), the plugin's bullet with the game's instant fire forced
+// for that shot (SET_INSTANT_FIRE_FORCED: the game's "delayed hit" bullets become instant ones), and the other way, a
+// bullet of the human's body at the bot (the speed a player's bullets fly at, to measure the others by). The owner saw
+// bot bullets "move very slowly, very easy to dodge" (2026-12-04). A bot 8 to 40 m from the human with a clear line is
+// held, turns its gun on them with the game's aim task, waits a moment (its earlier bullets land), and the shot is
+// fired; whoever is hit is hit for 1 (the human: lab word humanlive). Measured from the frame the bullet leaves (ours:
+// the call; the game's: the first frame the body is seen shooting) to the first frame the game says the one aimed at
+// was hurt by the other, so every kind carries the same frame's delay.
 const unsigned long kClockEveryMs = 6000, kClockSettleMs = 1500, kClockTurnMs = 3000, kClockWaitMs = 2000;
 const float kClockFrom = 8.0f, kClockTo = 40.0f;
-const char* const kClockKinds[] = {"the game's own fire", "the plugin's bullet"};  // (BulletClock::kind)
+enum ClockKind { kClockGameFire, kClockOwnBullet, kClockBotFactor, kClockInstant, kClockHumanBullet };
+const char* const kClockKinds[] = {"the game's own fire", "the plugin's bullet", "the plugin's bullet at a bot body's own speed factor",
+                                   "the plugin's bullet, instant fire forced", "the human's bullet at the bot"};
+static_assert(sizeof kClockKinds / sizeof *kClockKinds == kClockKindCount, "a name for each kind the clock times");
+const uint32_t kSetInstantFireForced = 0x9BBE36A1;  // SET_INSTANT_FIRE_FORCED (on): for every body's fire, until set off
 
 void BulletClockEnd(void* thread, BulletClock& c, unsigned long now, const char* why) {
-    if (c.kind == 0) Call(thread, kSetPedPerfectAccuracyOverride, c.handle, 0);
+    if (c.kind == kClockGameFire) Call(thread, kSetPedPerfectAccuracyOverride, c.handle, 0);
     Log("squad: lab: bulletclock: %s from slot %u (%.0f m): %s", kClockKinds[c.kind], (unsigned)c.slot, c.far, why);
     c.phase = BulletClock::kIdle;
     c.nextAt = now + kClockEveryMs;
-    c.kind ^= 1;
+    c.kind = (c.kind + 1) % kClockKindCount;
+    // (The bot's own factor is the one it fires at unless MatchBulletSpeed raised it: no round of its own then.)
+    if (c.kind == kClockBotFactor && !(g.humanBulletFactor > g.botBulletFactor + 0.01f)) c.kind = kClockInstant;
+}
+
+// The clock's shot of the plugin's own (kinds kClockOwnBullet to kClockInstant): false when it was not fired.
+bool ClockShot(void* thread, const BulletClock& c, Member& member, const GunAim& gunAim, const Spot& at, unsigned long now) {
+    const Spot aim = AimPoint(thread, g.player, at, false);
+    const float factor = c.kind == kClockBotFactor ? BridgeBulletSpeedFactor(c.handle) : -1.0f;
+    if (factor >= 0.0f) Call(thread, kSetBulletVelocityModifier, c.handle, g.botBulletFactor);
+    if (c.kind == kClockInstant) Call(thread, kSetInstantFireForced, 1);
+    const bool fired = GunShot(thread, member, gunAim, &aim, 1, 1, 0.0f, now);
+    if (c.kind == kClockInstant) Call(thread, kSetInstantFireForced, 0);
+    if (factor >= 0.0f) Call(thread, kSetBulletVelocityModifier, c.handle, factor);
+    return fired;
+}
+
+// The clock's shot of the human's body at the bot (kind kClockHumanBullet), with the bot's gun, from a little in front
+// of the human's chest: a lab measure only, never a bot's bullet (test/gun_rules_test.py allows it here alone).
+void ClockHumanShot(void* thread, const Member& member, const Spot& from, const Spot& to) {
+    const float far = std::max(0.5f, BetweenFlat(from, to)), ahead = 0.6f / far;
+    Call(thread, kShootSingleBullet, from.x + (to.x - from.x) * ahead, from.y + (to.y - from.y) * ahead, from.z + 0.5f, to.x, to.y, to.z + 0.4f, 1, 1,
+         member.weapon->hash, g.player);
 }
 
 void BulletClockFrame(void* thread, unsigned long now) {
@@ -667,7 +697,7 @@ void BulletClockFrame(void* thread, unsigned long now) {
         const Spot at = Where(thread, player);
         const unsigned long holdMs = kClockSettleMs + kClockTurnMs + kClockWaitMs;
         for (int i = 0; i < g.count; ++i) {
-            Member& member = g.members[(i + c.rounds[0] + c.rounds[1]) % g.count];
+            Member& member = g.members[(i + c.picks) % g.count];
             const uint32_t handle = BridgeSlotHandle(member.slot);
             if (!handle || member.special || member.hurt || member.tk.diveStep != kDiveNone || !Living(thread, handle)) continue;
             const Spot here = Where(thread, handle);
@@ -679,6 +709,7 @@ void BulletClockFrame(void* thread, unsigned long now) {
             member.lastOrder = now;
             c.slot = member.slot, c.handle = handle, c.far = far;
             c.phase = BulletClock::kTurning, c.phaseAt = now;
+            ++c.picks;
             return;
         }
         return;
@@ -702,10 +733,17 @@ void BulletClockFrame(void* thread, unsigned long now) {
             return;
         }
         c.far = Between(here, at);
-        Call(thread, kClearPedLastDamageEntity, player);
-        if (c.kind == 1) {
-            const Spot aim = AimPoint(thread, player, at, false);
-            if (!GunShot(thread, *member, gunAim, &aim, 1, 1, 0.0f, now)) {
+        Call(thread, kClearPedLastDamageEntity, c.kind == kClockHumanBullet ? c.handle : player);
+        if (c.kind == kClockHumanBullet) {
+            if (!member->weapon) {
+                BulletClockEnd(thread, c, now, "the bot has no gun to lend");
+                return;
+            }
+            ClockHumanShot(thread, *member, at, here);
+            c.shotAt = clock;
+            c.phase = BulletClock::kFlying;
+        } else if (c.kind != kClockGameFire) {
+            if (!ClockShot(thread, c, *member, gunAim, at, now)) {
                 BulletClockEnd(thread, c, now, "the shot was not fired");
                 return;
             }
@@ -729,13 +767,14 @@ void BulletClockFrame(void* thread, unsigned long now) {
         }
         return;
     }
-    if (Call(thread, kHasPedBeenDamagedByPed, player, c.handle, 0).Bool()) {
+    const bool hit = c.kind == kClockHumanBullet ? Call(thread, kHasPedBeenDamagedByPed, c.handle, player, 0).Bool() : Call(thread, kHasPedBeenDamagedByPed, player, c.handle, 0).Bool();
+    if (hit) {
         const double ms = PerfMs(clock - c.shotAt), speed = ms > 0.5 ? c.far / (ms / 1000.0) : 0.0;
         ++c.rounds[c.kind], ++c.hits[c.kind];
         c.msSum[c.kind] += ms;
         c.speedSum[c.kind] += speed;
         char line[96];
-        snprintf(line, sizeof line, "reached the human in %.0f ms (%.0f m/s)", ms, speed);
+        snprintf(line, sizeof line, "reached %s in %.0f ms (%.0f m/s)", c.kind == kClockHumanBullet ? "the bot" : "the human", ms, speed);
         BulletClockEnd(thread, c, now, line);
     } else if (now - c.phaseAt >= kClockWaitMs) {
         ++c.rounds[c.kind];
@@ -745,9 +784,10 @@ void BulletClockFrame(void* thread, unsigned long now) {
 
 void BulletClockSummary() {
     const BulletClock& c = g.mi.clock;
-    for (int kind = 0; kind < 2; ++kind) {
+    for (int kind = 0; kind < kClockKindCount; ++kind) {
         if (!c.rounds[kind]) continue;
-        Log("squad: lab: bulletclock: %s: %d of %d reached the human, %.0f ms on average, %.0f m/s on average", kClockKinds[kind], c.hits[kind], c.rounds[kind],
+        Log("squad: lab: bulletclock: %s: %d of %d reached %s, %.0f ms on average, %.0f m/s on average", kClockKinds[kind], c.hits[kind], c.rounds[kind],
+            kind == kClockHumanBullet ? "the bot" : "the human",
             c.hits[kind] ? c.msSum[kind] / c.hits[kind] : 0.0, c.hits[kind] ? c.speedSum[kind] / c.hits[kind] : 0.0);
     }
 }

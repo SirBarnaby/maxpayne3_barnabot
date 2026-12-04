@@ -85,6 +85,10 @@ bool BridgeSlot(uint32_t slot, SlotInfo* out);
 // The handle the game's commands take for the fighter of the player in `slot`.
 uint32_t BridgeSlotHandle(uint32_t slot);
 
+// The factor the game's fire multiplies a gun's bullet speed by for the bullets of the body with this handle (one field
+// of the body, which the game's command SET_BULLET_VELOCITY_MODIFIER sets), or -1 when the body is not found.
+float BridgeBulletSpeedFactor(uint32_t handle);
+
 // For the time the mode script waits inside one of its events (Payne Killer does when the specials change): the
 // regular work does not run then. Called from the scripts' WAIT command. A bot whose "is the place loaded?" the
 // script waits for gets its answer here, and the rows are logged once per wait.

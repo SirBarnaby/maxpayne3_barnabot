@@ -5,6 +5,7 @@
 
 #include <algorithm>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -1616,6 +1617,15 @@ bool BridgeSlot(uint32_t slot, SlotInfo* out) {
 }
 
 uint32_t BridgeSlotHandle(uint32_t slot) { return SlotHandle(slot); }
+
+// (The field SET_BULLET_VELOCITY_MODIFIER writes, found through the same lookup as PedOfHandle's; the game's fire reads
+// it for every bullet a body fires, both its own way and the network way of a player's bullets.)
+const int kPedBulletSpeedFactor = 0x534;
+float BridgeBulletSpeedFactor(uint32_t handle) {
+    const uint8_t* ped = PedOfHandle(handle);
+    float factor = -1.0f;
+    return ped && ReadMemory(ped + kPedBulletSpeedFactor, &factor) && std::isfinite(factor) ? factor : -1.0f;
+}
 
 bool BridgeTableKnown() { return Row(0) != nullptr; }
 
