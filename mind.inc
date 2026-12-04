@@ -638,10 +638,10 @@ void MindLapse(void* thread, Member& member, uint32_t handle, unsigned long now)
 // (is it firing: the measure of the ways), and the trigger of each running gun.
 // Lab word "bulletclock": how long a bot's bullet takes to reach the human, in turn: the game's own fire (its shooting
 // task, sure to hit), the plugin's own bullet (GunShot), the plugin's bullet at the bullet speed factor the game gives a
-// bot's body (when MatchBulletSpeed raised it to the human's), the plugin's bullet with the game's instant fire forced
-// for that shot (SET_INSTANT_FIRE_FORCED: the game's "delayed hit" bullets become instant ones), and the other way, a
-// bullet of the human's body at the bot (the speed a player's bullets fly at, to measure the others by). The owner saw
-// bot bullets "move very slowly, very easy to dodge" (2026-12-04). A bot 8 to 40 m from the human with a clear line is
+// bot's body (as before MatchBulletSpeed raised it), the plugin's bullet with the game's instant fire forced for that
+// shot (SET_INSTANT_FIRE_FORCED: the game's "delayed hit" bullets become instant ones), and the other way, a bullet of
+// the human's body at the bot (the speed a player's bullets fly at, to measure the others by). The owner saw bot
+// bullets "move very slowly, very easy to dodge" (2026-12-04). A bot 8 to 40 m from the human with a clear line is
 // held, turns its gun on them with the game's aim task, waits a moment (its earlier bullets land), and the shot is
 // fired; whoever is hit is hit for 1 (the human: lab word humanlive). Measured from the frame the bullet leaves (ours:
 // the call; the game's: the first frame the body is seen shooting) to the first frame the game says the one aimed at
@@ -649,7 +649,7 @@ void MindLapse(void* thread, Member& member, uint32_t handle, unsigned long now)
 const unsigned long kClockEveryMs = 6000, kClockSettleMs = 1500, kClockTurnMs = 3000, kClockWaitMs = 2000;
 const float kClockFrom = 8.0f, kClockTo = 40.0f;
 enum ClockKind { kClockGameFire, kClockOwnBullet, kClockBotFactor, kClockInstant, kClockHumanBullet };
-const char* const kClockKinds[] = {"the game's own fire", "the plugin's bullet", "the plugin's bullet at a bot body's own speed factor",
+const char* const kClockKinds[] = {"the game's own fire", "the plugin's bullet", "the plugin's bullet at the game's own speed factor",
                                    "the plugin's bullet, instant fire forced", "the human's bullet at the bot"};
 static_assert(sizeof kClockKinds / sizeof *kClockKinds == kClockKindCount, "a name for each kind the clock times");
 const uint32_t kSetInstantFireForced = 0x9BBE36A1;  // SET_INSTANT_FIRE_FORCED (on): for every body's fire, until set off
@@ -660,8 +660,8 @@ void BulletClockEnd(void* thread, BulletClock& c, unsigned long now, const char*
     c.phase = BulletClock::kIdle;
     c.nextAt = now + kClockEveryMs;
     c.kind = (c.kind + 1) % kClockKindCount;
-    // (The bot's own factor is the one it fires at unless MatchBulletSpeed raised it: no round of its own then.)
-    if (c.kind == kClockBotFactor && !(g.humanBulletFactor > g.botBulletFactor + 0.01f)) c.kind = kClockInstant;
+    // (The game's own factor is the one a bot fires at unless MatchBulletSpeed raised it: no round of its own then.)
+    if (c.kind == kClockBotFactor && (!BotBulletsRaised() || g.botBulletFactor < 0.0f)) c.kind = kClockInstant;
 }
 
 // The clock's shot of the plugin's own (kinds kClockOwnBullet to kClockInstant): false when it was not fired.

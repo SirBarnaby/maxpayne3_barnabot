@@ -16,16 +16,17 @@ and bots rolled on a dice as well as when hit. Since then (gun.inc):
   - a roll, a dive and a throw go only from a body that faces the right way already (FacesFor, kFaceCone; a climb asks
     FacingOff itself), and rolls come only after a hit, at most kRollMost in a hundred and kRollEveryLeastMs apart.
 
-The owner also saw the bots' bullets "move very slowly, very easy to dodge": the game's fire multiplies a gun's bullet
-speed by a factor each body carries, and a body the plugin makes has the game's own value for it. Since then every
-bot body is armed with the human's factor where theirs is higher (squad.cpp MatchBulletSpeed, called from Arm), a
-bot's factor is set nowhere else but for one shot of the lab's bullet clock, and the game's instant fire, which would
-change the human's own bullets too, is forced only around one such shot and set off right after it. The clock's
-bullet of the human's body (ClockHumanShot) is the one bullet allowed outside GunShot, and its owner is the human.
-The human's factor is read by the event id the mode script gives their body (BridgeSlotHandle(0)): the handle
-GET_PLAYER_PED gives (g.player) is a place in the game's pool of bodies, which the plugin does not look up
-(bridge.cpp PedOfHandle turns such a handle away before the game's lookup, whose way for it goes through the code the
-game protects), and with g.player the first build never read the human's factor at all.
+The owner also saw the bots' bullets "move very slowly, very easy to dodge": the game's fire sends the bullet of a body
+that is not a player's along at its gun's own speed times a factor the body carries (1 for every body), 20 to 26 m/s
+in the lab's bullet clock, while a bullet of the human's body arrived within the frame. Since then every bot body is
+armed with kBotBulletFactor (squad.cpp MatchBulletSpeed, called from Arm), at least BOT_BULLET_FACTOR_LEAST, so that
+its bullets arrive at once as a player's do; a bot's factor is set nowhere else but for one shot of the lab's bullet
+clock, and the game's instant fire, which would change the human's own bullets too, is forced only around one such
+shot and set off right after it. The clock's bullet of the human's body (ClockHumanShot) is the one bullet allowed
+outside GunShot, and its owner is the human. The human's factor (for the log) is read by the event id the mode script
+gives their body (BridgeSlotHandle(0)): the handle GET_PLAYER_PED gives (g.player) is a place in the game's pool of
+bodies, which the plugin does not look up (bridge.cpp PedOfHandle turns such a handle away before the game's lookup,
+whose way for it goes through the code the game protects).
 
 This reads the code and fails when any of that is broken.
 
@@ -49,6 +50,9 @@ BULLET_ALLOWED = {("mind.inc", "ClockHumanShot"): ("g.player", "the lab clock's 
 # Where a body's bullet speed factor may be set, and where the game's instant fire may be forced.
 SPEED_ALLOWED = {("squad.cpp", "MatchBulletSpeed"), ("mind.inc", "ClockShot")}
 INSTANT_ALLOWED = {("mind.inc", "ClockShot")}
+# A bot body's bullet speed factor: a gun's bullet flies at about 11 m/s for a body that is not a player's (the lab's
+# clock at twice the game's pace: 20 to 26 m/s), so under this it is slower than about a kilometre a second.
+BOT_BULLET_FACTOR_LEAST = 100
 # The tasks that move a body while it aims or shoots, and where their pace is among a call's arguments (thread and
 # command first).
 FIGHT_MOVES = {"kTaskGoToCoordWhileAimingAtPed": 7, "kTaskGoToCoordWhileShooting": 6}
@@ -142,8 +146,11 @@ def check_bullet_speed(texts: dict[str, str]) -> list[str]:
     if "MatchBulletSpeed(thread, handle);" not in body_of(squad, "void Arm("):
         problems.append("squad.cpp: Arm no longer gives a bot's new body the human's bullet speed (MatchBulletSpeed)")
     match = body_of(squad, "void MatchBulletSpeed(")
-    if "Call(thread, kSetBulletVelocityModifier, handle, g.humanBulletFactor)" not in match:
-        problems.append("squad.cpp: MatchBulletSpeed no longer sets a bot body's factor to the human's")
+    if "Call(thread, kSetBulletVelocityModifier, handle, kBotBulletFactor)" not in match:
+        problems.append("squad.cpp: MatchBulletSpeed no longer sets a bot body's factor to kBotBulletFactor")
+    factor = number(squad, "kBotBulletFactor")
+    if factor is None or factor < BOT_BULLET_FACTOR_LEAST:
+        problems.append(f"squad.cpp: kBotBulletFactor is {factor} (at least {BOT_BULLET_FACTOR_LEAST}: a bot's bullets would fly slowly)")
     if "BridgeBulletSpeedFactor(BridgeSlotHandle(0))" not in match:
         problems.append("squad.cpp: MatchBulletSpeed does not read the human's factor by their body's event id (BridgeSlotHandle(0))")
     for name, text in texts.items():
