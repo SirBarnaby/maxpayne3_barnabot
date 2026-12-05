@@ -554,7 +554,9 @@ bool RunBullet(void* thread, Member& member, uint32_t handle, uint32_t targetHan
     const bool head = old ? member.skill->mindsRange && Dice(100) < (uint32_t)(ms.tapPct + 5)
                           : AimMayHead(length, mi.aimCross, settled) && Dice(100) < (uint32_t)kHeadPct[s];
     const int gun = KitOf(*member.weapon);
-    const int damage = gun == kPistol ? 30 : gun == kRifle ? 32 : gun == kShotgun ? 11 : 24;
+    int damage = gun == kPistol ? 30 : gun == kRifle ? 32 : gun == kShotgun ? 11 : 24;
+    // (Hollow points: a sixth more on an opponent without armour.)
+    if ((member.tk.items & kItemHollowPoints) && Call(thread, kGetPedArmour, targetHandle).Int() <= 0) damage += damage / 6;
     const int pellets = gun == kShotgun ? kPellets : 1;
     const Spot point = old ? Spot{at.x, at.y, at.z + (head ? kHeadUp : kChestUp)} : AimPoint(thread, targetHandle, at, head);
     const float wide = kPelletSpread * std::max(0.6f, length / 10.0f);

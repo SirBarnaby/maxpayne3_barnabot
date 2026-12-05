@@ -160,6 +160,7 @@ struct Item {
     const char* name;
     int rank;
 };
+const uint32_t kSetPedDamagedByTearGas = 0x8C2C034A;  // (body, yes/no)
 const Item kItems[] = {
     {kItemSutures, "sutures", 1},                  // health starts coming back 1.5 s sooner
     {kItemPills, "pill bottle", 5},                // holds three painkillers instead of one (Loot)
@@ -169,19 +170,22 @@ const Item kItems[] = {
     {kItemWatch, "pocket watch", 18},              // others' bullet time does not slow it
     {kItemIdCard, "ID card", 22},                  // sees through Sneaky, Paranoia does not take it
     {kItemListener, "listening device", 28},       // hears shots from half as far again
+    {kItemHelmet, "helmet", 4},                    // a hit to the head costs less than a third of the extra (DamageWatch)
+    {kItemGasMask, "gas mask", 4},                 // tear gas does not hurt it (the game's own SET_PED_DAMAGED_BY_TEAR_GAS)
+    {kItemHollowPoints, "hollow points", 40},      // its rounds hurt an opponent without armour a sixth more (MindShoot)
 };
 const uint32_t kItemLikes[][3] = {
     {kItemSutures, kItemPills, kItemFirstAid},     // plain
     {kItemFirstAid, kItemSutures, kItemInjector},  // rusher
-    {kItemPills, kItemFirstAid, kItemListener},    // anchor
+    {kItemHelmet, kItemPills, kItemFirstAid},      // anchor
     {kItemIdCard, kItemListener, kItemSutures},    // flanker
-    {kItemWatch, kItemListener, kItemPills},       // marksman
+    {kItemWatch, kItemHollowPoints, kItemListener}, // marksman
     {kItemSutures, kItemFirstAid, kItemWalkie},    // objective
     {kItemWalkie, kItemFirstAid, kItemPills},      // team player
-    {kItemWatch, kItemInjector, kItemSutures},     // duelist
+    {kItemHollowPoints, kItemWatch, kItemInjector}, // duelist
     {kItemPills, kItemInjector, kItemSutures},     // scavenger
-    {kItemSutures, kItemFirstAid, kItemPills},     // grenadier
-    {kItemFirstAid, kItemSutures, kItemInjector},  // brawler
+    {kItemGasMask, kItemSutures, kItemFirstAid},   // grenadier
+    {kItemHelmet, kItemFirstAid, kItemSutures},    // brawler
     {kItemPills, kItemSutures, kItemFirstAid},     // newcomer
     {kItemInjector, kItemListener, kItemSutures},  // avenger
     {kItemIdCard, kItemWatch, kItemInjector},      // wildcard
@@ -395,6 +399,7 @@ uint32_t ToolkitGive(void* thread, Member& member, uint32_t handle) {
             }
         }
     }
+    Call(thread, kSetPedDamagedByTearGas, handle, kit.items & kItemGasMask ? 0 : 1);
     const float squares = weapon.squares + (kit.left ? kit.left->squares : 0.0f) + (kit.side ? kit.side->squares : 0.0f);
     const int load = (squares <= 3.0f ? 0 : squares <= 6.0f ? 1 : squares <= 9.0f ? 2 : 3) + kArmours[armour].weight;
     kit.weight = load <= 1 ? 0 : load <= 3 ? 1 : load <= 5 ? 2 : 3;

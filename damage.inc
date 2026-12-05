@@ -22,6 +22,7 @@ const int kHeadBones[] = {65488};
 // A player hit in the head loses this much more than the game's plain damage (the multiplayer rule: a head hit hurts
 // more, a helmet takes some of that away; a single round from most guns does not kill a healthy player).
 const float kHeadExtra = 0.8f;
+const float kHelmetKeeps = 0.3f;  // of that extra, what a head hit still costs a bot wearing a helmet
 const unsigned long kHurtWindowMs = 3000;
 const int kPlayerHealth = 200;
 const unsigned long kSpawnHealMs = 10000;  // how far back "lost a lot lately" looks
@@ -80,7 +81,8 @@ bool DamageWatch(void* thread, Member& member, uint32_t handle, unsigned long no
         const bool head = IsHeadBone(bone);
         int extra = 0;
         if (head && health > kHealthNone && !LabOption("noheadextra")) {
-            extra = std::min((int)((float)lost * kHeadExtra + 0.5f), health - kHealthNone);
+            const float times = member.tk.items & kItemHelmet ? kHeadExtra * kHelmetKeeps : kHeadExtra;
+            extra = std::min((int)((float)lost * times + 0.5f), health - kHealthNone);
             if (extra > 0) {
                 Call(thread, kApplyDamageToPed, handle, extra, 0);
                 ++g.dm.headExtras;

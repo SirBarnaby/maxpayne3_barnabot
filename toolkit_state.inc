@@ -13,7 +13,8 @@ const uint32_t kFlashGrenade = 0xB5028882, kFireGrenade = 0x169E41B2, kSmokeGren
 // Items a player takes into a match besides the weapons, as a bot's bits (Kit::items); what each does is with
 // kItems in toolkit.inc.
 enum : uint32_t {
-    kItemSutures = 1, kItemPills = 2, kItemWalkie = 4, kItemFirstAid = 8, kItemInjector = 16, kItemWatch = 32, kItemIdCard = 64, kItemListener = 128
+    kItemSutures = 1, kItemPills = 2, kItemWalkie = 4, kItemFirstAid = 8, kItemInjector = 16, kItemWatch = 32, kItemIdCard = 64, kItemListener = 128,
+    kItemHelmet = 256, kItemGasMask = 512, kItemHollowPoints = 1024
 };
 
 // A bot's toolkit. Loadout and effects are for the present life; the adrenaline and the Burst it plays with stay
