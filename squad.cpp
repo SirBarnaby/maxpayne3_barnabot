@@ -3630,7 +3630,7 @@ bool FightPlace(const Spot& here, unsigned long now, Spot* where) {
 // it is in cover, for kCoverMs at most, or until it is well again; then it fights on in the open. Whether that task
 // finds cover for a bot on a multiplayer map is learned per match: after kCoversToJudge bots that never got into
 // cover it is no longer tried there. True while the bot is in the game's hands.
-const float kCoverBelow = 0.55f;
+const float kCoverBelow = 0.55f, kCoverTrialBelow = 0.95f;  // (the trial: any hurt bot)
 const unsigned long kCoverMs = 7000, kCoverReachMs = 3000, kCoverAgainMs = 12000;
 const int kCoversToJudge = 4;
 // ---- Native trials (lab words) --------------------------------------------------------------------------------
@@ -3731,7 +3731,8 @@ bool TakeCover(void* thread, Member& member, uint32_t handle, const Spot& here, 
             if (++g.coversTaken <= 5) Log("squad: %s is in cover %lu ms after it was sent (health %d)", member.name, now - member.coverSince, member.health);
         }
         const bool reaching = !member.coverIn && now - member.coverSince < kCoverReachMs;
-        if (now < member.coverUntil && (in || reaching) && Well(member.health) < kBackOffWell) return true;
+        const bool trial = LabOption("nativecover");  // (the trial keeps it there its whole time, hurt or not: to see the game's cover at work)
+        if (now < member.coverUntil && (in || reaching) && (trial || Well(member.health) < kBackOffWell)) return true;
         if (!member.coverIn && g.coversTried >= kCoversToJudge && !g.coversTaken && !g.coverOff && !LabOption("nativecover")) {
             g.coverOff = true;
             Log("squad: the game's cover task put none of %d bots into cover on this map; it is not tried again in this match", g.coversTried);
@@ -3743,7 +3744,7 @@ bool TakeCover(void* thread, Member& member, uint32_t handle, const Spot& here, 
     }
     // (A co-op partner takes cover whatever its skill: Dead Men Walking's enemies fight from cover too.)
     if (g.coverOff || LabOption("nocover") || (member.skill - kSkills < 3 && !g.md.coop) || member.special || now < member.coverNotBefore) return false;
-    if (!member.lastClear || !member.health || Well(member.health) >= kCoverBelow) return false;
+    if (!member.lastClear || !member.health || Well(member.health) >= (LabOption("nativecover") ? kCoverTrialBelow : kCoverBelow)) return false;
     if (LabOption("nativecover")) {
         Call(thread, kSetPedCoverTargetPed, handle, targetHandle);
         member.coverTaskSeen = member.blindAsked = member.blindSeen = false;
