@@ -2437,6 +2437,7 @@ bool FollowTrail(void* thread, Member& member, uint32_t handle, const Spot& here
 const float kAsideLook = 1.5f, kAsideStep = 0.8f, kAsideHeight = 0.9f, kAsideLeast = 1.0f;
 const unsigned long kAsideForgetMs = 15000;
 bool StepAside(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now);
+float RoomToward(const Spot& here, float angle, float look);
 
 // The bot got nowhere on its route: the link it was on is taken out of the walk map (on the nav data: out of routes for
 // a while), and the route is planned again.
@@ -2609,6 +2610,18 @@ void CarryFrame(void* thread, unsigned long now) {
 // slant ahead and back, and a short walk toward the one with the most room (sides first). The game's own probe sees the
 // level's walls; a prop it does not see stops the bot again, and the link is left out then (DropLink). False when the
 // probe cannot be used or every way is shut.
+// How far a body can go from here, at a heading (radians, the game's way: 0 north), up to `look` metres: a level line at
+// knee-to-waist height (kAsideHeight). -1 when the probe cannot run.
+float RoomToward(const Spot& here, float angle, float look) {
+    const float dx = -std::sin(angle), dy = std::cos(angle);
+    const float from[3] = {here.x, here.y, here.z - kNavBody + kAsideHeight};
+    const float to[3] = {from[0] + dx * look, from[1] + dy * look, from[2]};
+    LineHit hit;
+    const int met = LineProbe(from, to, kProbeLevel, &hit);
+    if (met < 0) return -1.0f;
+    return met ? std::sqrt((hit.x - from[0]) * (hit.x - from[0]) + (hit.y - from[1]) * (hit.y - from[1])) : look;
+}
+
 bool StepAside(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
     if (LabOption("noaside")) return false;
     // The way it was going: to its next route point, else the way it faces.
@@ -2621,13 +2634,8 @@ bool StepAside(void* thread, Member& member, uint32_t handle, const Spot& here, 
     float bestRoom = 0, bestAngle = 0;
     for (const float turn : turns) {
         const float angle = way + turn;
-        const float dx = -std::sin(angle), dy = std::cos(angle);
-        const float from[3] = {here.x, here.y, here.z - kNavBody + kAsideHeight};
-        const float to[3] = {from[0] + dx * kAsideLook, from[1] + dy * kAsideLook, from[2]};
-        LineHit hit;
-        const int met = LineProbe(from, to, kProbeLevel, &hit);
-        if (met < 0) return false;
-        const float room = met ? std::sqrt((hit.x - from[0]) * (hit.x - from[0]) + (hit.y - from[1]) * (hit.y - from[1])) : kAsideLook;
+        const float room = RoomToward(here, angle, kAsideLook);
+        if (room < 0) return false;
         if (room > bestRoom + 0.2f) bestRoom = room, bestAngle = angle;  // (the first, the sides, wins a near tie)
     }
     if (bestRoom < kAsideLeast) return false;

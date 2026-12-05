@@ -41,6 +41,20 @@ bool RolesFor(const Member& member) {
     return !LabOption("noroles") && Teamwork(member) && StepOf(member) >= 3 && TeamGame(TeamOf(member.slot));
 }
 
+bool CarriesSniper(const Member& member) {
+    return member.weapon && !strncmp(member.weapon->name, "SNIPER", 6);
+}
+
+// Where nobody plays in teams (Deathmatch, Payne Killer's open season) a sniper or a marksman keeps to the high, long
+// places and an anchor to the strong ones near the fights, as an overwatch and an anchor do in a team: they no longer
+// roam the map with a rifle meant for one place.
+Role FreeHoldRole(const Member& member) {
+    if (LabOption("noroles") || TeamGame(TeamOf(member.slot)) || StepOf(member) < 2) return Role::None;
+    if (CarriesSniper(member) || Acts(member, Persona::Marksman)) return Role::Overwatch;
+    if (Acts(member, Persona::Anchor)) return Role::Anchor;
+    return Role::None;
+}
+
 bool PlaysFor(const Member& member) {
     return !LabOption("noplays") && Teamwork(member) && StepOf(member) >= 4 && TeamGame(TeamOf(member.slot));
 }
@@ -523,7 +537,7 @@ Judged Judge(void* thread, Member& member, uint32_t handle, const Spot& here, ui
     const float sees = advantage + (1.0f - caution) * 0.3f + tilt;
     b.advantage = advantage;
     const bool bold = Acts(member, Persona::Rusher) || Acts(member, Persona::Brawler) || Acts(member, Persona::Duelist);
-    const bool holder = Acts(member, Persona::Marksman) || Acts(member, Persona::Anchor) || b.role == Role::Overwatch || b.role == Role::Anchor;
+    const bool holder = Acts(member, Persona::Marksman) || Acts(member, Persona::Anchor) || CarriesSniper(member) || b.role == Role::Overwatch || b.role == Role::Anchor;
     const bool flanker = Acts(member, Persona::Flanker) || b.role == Role::Flanker;
     bool mateOnIt = false;
     for (int i = 0; i < g.count && !mateOnIt; ++i) {
@@ -579,8 +593,55 @@ Judged Judge(void* thread, Member& member, uint32_t handle, const Spot& here, ui
 // reach. Hit after the hold began, or seen by the opponent with a clear line between them, it fights at once: held on
 // crouched, bots stood under fire 22 s a match on level 59 (a fifth of all their standing under fire). Lab word
 // holdstill: they hold on, as before.
-bool HoldsAngle(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t target, const Spot& there, float standsWithin, bool seesUs,
-                unsigned long now) {
+// Peeking from a held angle, as players do with A and D at a corner: out to the side, gun on the opponent, a moment
+// there, back behind the corner, again a few seconds later, the other side first when both sides have room. The
+// opponent showing in a peek springs the hold like any sight of them (HoldsAngle). True while a peek has the body.
+const float kPeekStep = 1.3f, kPeekRoom = 1.8f;
+const unsigned long kPeekOutMs = 1100, kPeekBackMs = 900;
+const unsigned long kPeekGapMs[] = {0, 0, 4500, 3500, 2800, 2200};  // (by skill: the weaker two never peek)
+static_assert(sizeof kPeekGapMs / sizeof kPeekGapMs[0] == kSkillCount, "peek gap per skill");
+
+bool PeeksOut(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t targetHandle, const Spot& watch, unsigned long now) {
+    Brain& b = member.br;
+    if (b.peekPhase == 1 && now >= b.peekUntil) {
+        Call(thread, kTaskGoToCoordWhileAimingAtPed, handle, b.holdAt.x, b.holdAt.y, b.holdAt.z, targetHandle, kSlowPace, 0, 0.4f, 0, 1, 0);
+        b.peekPhase = 2, b.peekUntil = now + kPeekBackMs;
+        member.lastOrder = now;
+    }
+    if (b.peekPhase == 2 && now >= b.peekUntil) {
+        b.peekPhase = 0, b.peekNext = now + kPeekGapMs[StepOf(member)] + Dice(1500);
+        return false;
+    }
+    if (b.peekPhase) {
+        member.legSince = member.progressAt = now, member.progressSpot = here;  // (not stuck: it means to stand about here)
+        return true;
+    }
+    const unsigned long gap = kPeekGapMs[StepOf(member)];
+    if (!gap || LabOption("nopeek") || BetweenFlat(here, b.holdAt) > 1.0f) return false;
+    if (!b.peekNext) b.peekNext = now + gap / 2 + Dice(1000);  // (a moment's look first, from where it got to)
+    if (now < b.peekNext) return false;
+    // The side to the opponent's left or right that has room; the other side first now and then.
+    const float toWatch = std::atan2(-(watch.x - here.x), watch.y - here.y);
+    int side = Dice(3) == 0 ? -b.peekSide : b.peekSide;
+    float room = RoomToward(here, toWatch + side * 1.5708f, kPeekRoom);
+    if (room < kPeekStep) side = -side, room = RoomToward(here, toWatch + side * 1.5708f, kPeekRoom);
+    if (room < kPeekStep) {
+        b.peekNext = now + gap * 2;  // (no room either side: it holds as it is)
+        return false;
+    }
+    const float angle = toWatch + side * 1.5708f;
+    const Spot out{here.x - std::sin(angle) * kPeekStep, here.y + std::cos(angle) * kPeekStep, here.z};
+    Call(thread, kTaskGoToCoordWhileAimingAtPed, handle, out.x, out.y, out.z, targetHandle, kSlowPace, 0, 0.4f, 0, 1, 0);
+    b.peekSide = -side;  // (next time the other side, as a player alternates)
+    b.peekPhase = 1, b.peekUntil = now + kPeekOutMs + Dice(500);
+    member.lastOrder = now;
+    ++g.br.peeks;
+    if (LabOption("peeklog")) Log("squad: %s peeks %s from (%.1f, %.1f), %.1f m of room", member.name, side > 0 ? "left" : "right", here.x, here.y, room);
+    return true;
+}
+
+bool HoldsAngle(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t target, uint32_t targetHandle, const Spot& there,
+                float standsWithin, bool seesUs, unsigned long now) {
     Brain& b = member.br;
     const bool still = LabOption("holdstill");
     const bool hit = member.dm.hitAt > b.judgedAt && !still;
@@ -588,11 +649,15 @@ bool HoldsAngle(void* thread, Member& member, uint32_t handle, const Spot& here,
         if (b.judgedAt && b.judgedAt != b.sprungAt) {
             b.sprungAt = b.judgedAt;
             ++(hit ? g.br.holdsHit : g.br.holdsSeen);
+            if (b.peekPhase == 1) ++g.br.peeksFound;
         }
+        b.peekPhase = 0, b.peekNext = 0;
         Uncrouch(thread, member, handle);
         if (hit) SetJudged(member, Judged::Commit, now);
         return false;
     }
+    const Spot watch = b.watchKnown ? b.watch : there;
+    if (b.judged == Judged::HoldAngle && PeeksOut(thread, member, handle, here, targetHandle, watch, now)) return true;
     bool failed = false;
     if (!GoBrain(thread, member, handle, here, kGoalAngle, b.judged == Judged::ThirdParty ? "a place to wait from" : "a place to hold an angle from", b.holdAt, 2.0f,
                  target, now, &failed)) {
@@ -600,7 +665,7 @@ bool HoldsAngle(void* thread, Member& member, uint32_t handle, const Spot& here,
         return !failed;
     }
     Crouch(thread, member, handle);
-    AimAt(thread, member, handle, b.watchKnown ? b.watch : there, now);
+    AimAt(thread, member, handle, watch, now);
     return true;
 }
 
@@ -726,6 +791,7 @@ bool BrainFight(void* thread, Member& member, uint32_t handle, const Spot& here,
         b.judgedAt = now ? now : 1;
         b.judgedHealth = member.health;
         b.holdAt = here;
+        b.peekPhase = 0, b.peekNext = 0;
         if (judged == Judged::HoldAngle) {
             const int strong = ChooseStrong(member, here, &there, 15.0f, true, now);
             if (strong >= 0) b.holdAt = g.br.strong[strong].at, Claim(member, strong, now + 9000);
@@ -748,7 +814,7 @@ bool BrainFight(void* thread, Member& member, uint32_t handle, const Spot& here,
     b.lastTargetDistance = member.lastDistance;
     const float standsWithin = member.weapon->shootWithin * member.traits->stands * member.tk.rangeTimes;
     switch (b.judged) {
-        case Judged::HoldAngle: return HoldsAngle(thread, member, handle, here, target, there, standsWithin, seesUs, now);
+        case Judged::HoldAngle: return HoldsAngle(thread, member, handle, here, target, targetHandle, there, standsWithin, seesUs, now);
         case Judged::ThirdParty: {
             // The fight of the others has gone far enough (one of them is hurt), or the opponent turns this way.
             const int theirs = Call(thread, kGetPedHealth, targetHandle).Int();
@@ -758,7 +824,7 @@ bool BrainFight(void* thread, Member& member, uint32_t handle, const Spot& here,
                 SetJudged(member, Judged::Commit, now);
                 return false;
             }
-            return HoldsAngle(thread, member, handle, here, target, there, 0.0f, seesUs, now);
+            return HoldsAngle(thread, member, handle, here, target, targetHandle, there, 0.0f, seesUs, now);
         }
         case Judged::BreakContact: return BreaksOff(thread, member, handle, here, target, now);
         case Judged::Ambush: return LiesInWait(thread, member, handle, target, targetHandle, seesUs, standsWithin, now);
@@ -815,7 +881,7 @@ void AssignRoles(int team) {
         }
         Role role = Role::Support;
         if (Acts(member, Persona::Rusher) || Acts(member, Persona::Duelist) || Acts(member, Persona::Brawler)) role = Role::Point;
-        else if (Acts(member, Persona::Marksman)) role = Role::Overwatch;
+        else if (Acts(member, Persona::Marksman) || CarriesSniper(member)) role = Role::Overwatch;
         else if (Acts(member, Persona::Anchor)) role = Role::Anchor;
         else if (Acts(member, Persona::Flanker) || Acts(member, Persona::Wildcard)) role = Role::Flanker;
         else if (Acts(member, Persona::TeamPlayer) || Acts(member, Persona::Grenadier) || Acts(member, Persona::Scavenger)) role = Role::Support;
@@ -1215,8 +1281,14 @@ bool BrainIdle(void* thread, Member& member, uint32_t handle, const Spot& here, 
     // Anchor and overwatch hold a strong position when nobody is about. With the rework's senses any bot now and then
     // takes a vantage point near by and holds it a while (situation 1: be in the right place first), then moves on;
     // the stronger, the more often.
-    const bool holder = (b.role == Role::Overwatch || b.role == Role::Anchor) && RolesFor(member);
+    const Role holds = (b.role == Role::Overwatch || b.role == Role::Anchor) && RolesFor(member) ? b.role : FreeHoldRole(member);
+    const bool holder = holds != Role::None;
     if (!holder && (!HonestSenses() || !NavReady())) return false;
+    // Hit since it got there (in the fight that followed, too): the place is known now, so it takes another.
+    if (holder && b.post >= 0 && b.postAt && member.hurtAt > b.postAt && !LabOption("staypost")) {
+        b.postUntil = now, b.postBurnt = b.post;
+        ++g.br.postsLeftHit;
+    }
     if (b.post < 0 || now >= b.postUntil) {
         if (b.post >= 0) {
             b.lastPost = b.post;
@@ -1229,16 +1301,19 @@ bool BrainIdle(void* thread, Member& member, uint32_t handle, const Spot& here, 
             b.postNotBefore = now + kVantageAgainMs;
             return false;
         }
-        const int index = ChooseStrong(member, here, nullptr, holder ? 60.0f : kVantageWithin, holder && b.role == Role::Overwatch, now, holder ? -1 : b.lastPost);
+        const int index = ChooseStrong(member, here, nullptr, holder ? 60.0f : kVantageWithin, holds == Role::Overwatch, now, holder ? b.postBurnt : b.lastPost);
         if (index < 0) {
+            b.postBurnt = -1;  // (no other place near: in a while the known one will do again)
             b.postNotBefore = now + kVantageAgainMs;  // (none free near by: no new search, and its floor probes, at every thought)
             return false;
         }
         b.post = index;
-        b.postUntil = now + (holder ? (b.role == Role::Overwatch ? 45000 : 35000) : kVantageHoldMs + Dice(kVantageHoldMs * 3 / 2));
+        b.postAt = 0, b.postBurnt = -1;
+        b.postUntil = now + (holder ? (holds == Role::Overwatch ? 45000 : 35000) : kVantageHoldMs + Dice(kVantageHoldMs * 3 / 2));
         Claim(member, index, b.postUntil);
         ++g.br.claims;
         if (!holder) ++g.br.vantages;
+        else if (!TeamGame(TeamOf(member.slot))) ++g.br.freeHolds;
     }
     const Strong& post = g.br.strong[b.post];
     if (!GoBrain(thread, member, handle, here, kGoalPost, "a strong position to hold", post.at, 2.0f, kSlots, now, &failed)) {
@@ -1246,6 +1321,7 @@ bool BrainIdle(void* thread, Member& member, uint32_t handle, const Spot& here, 
         return !failed;
     }
     // There: its gun on where fights happen; what it sees from here counts for the place.
+    if (!b.postAt) b.postAt = now;
     Spot hot{};
     if (HottestNear(here, 60.0f, &hot) || FightPlace(here, now, &hot)) AimAt(thread, member, handle, hot, now);
     if (now - b.postLookAt >= 2000) {
@@ -1309,10 +1385,11 @@ void BrainSummary() {
     for (int n : b.playCount) plays += n;
     Log("squad: team brain in that match: %d fight(s) judged (commit %d, hold an angle %d (the opponent showed %d, hit there %d), flank %d, break off %d (got there %d), "
         "third party %d, lie in wait %d (sprung %d)); %d play(s) (pin %d, flank %d, collapse %d, crossfire %d, bounds %d, gather %d, push %d, fall back %d, "
-        "escort %d, your target %d); %d strong position(s) known (%d vantage point(s) of the nav data), %d claimed, %d vantage hold(s) with nobody about; "
+        "escort %d, your target %d); %d strong position(s) known (%d vantage point(s) of the nav data), %d claimed, %d vantage hold(s) with nobody about, %d hold(s) by snipers, marksmen and anchors "
+        "outside teams, %d place(s) left after a hit there; %d peek(s) from held angles (%d found the opponent); "
         "%d heat square(s); %d team callout(s); aim-at-a-place task %s",
         judged, b.judgedCount[1], b.judgedCount[2], b.holdsSeen, b.holdsHit, b.judgedCount[3], b.judgedCount[4], b.breaksThere, b.judgedCount[5], b.judgedCount[6],
         b.ambushesSprung, plays, b.playCount[1], b.playCount[2], b.playCount[3], b.playCount[4], b.playCount[5], b.playCount[6], b.playCount[7],
-        b.playCount[8], b.playCount[9], b.playCount[10], b.strongCount, b.vantagePoints, b.claims, b.vantages, b.heatCount, b.callouts,
+        b.playCount[8], b.playCount[9], b.playCount[10], b.strongCount, b.vantagePoints, b.claims, b.vantages, b.freeHolds, b.postsLeftHit, b.peeks, b.peeksFound, b.heatCount, b.callouts,
         !b.aimTried ? "not used" : b.aimWorks ? "works" : "missing (bots keep the way they face)");
 }

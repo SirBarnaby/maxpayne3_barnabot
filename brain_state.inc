@@ -28,6 +28,8 @@ struct Brain {
     Spot holdAt;                      // where it holds an angle, waits or lies in wait
     Spot watch;                       // where the opponent was last seen (it aims there)
     bool watchKnown = false;
+    int peekPhase = 0, peekSide = 1;  // peeking from a held angle: 0 waits, 1 steps out, 2 steps back (PeeksOut)
+    unsigned long peekUntil = 0, peekNext = 0;
     Spot breakTo;                     // where it breaks off to
     const char* breakWhat = "";
     unsigned long aimAt = 0;          // its last aiming order
@@ -45,7 +47,8 @@ struct Brain {
     unsigned long boundHoldUntil = 0, boundNotBefore = 0;  // moving by bounds: the lead holds until then
     // The strong position it holds (index into Squad::br.strong, -1 none) and until when.
     int post = -1, lastPost = -1;     // (the one it held last: a roaming bot moves on to another)
-    unsigned long postUntil = 0, postNotBefore = 0, postLookAt = 0;
+    unsigned long postUntil = 0, postNotBefore = 0, postLookAt = 0, postAt = 0;  // (postAt: when it got there)
+    int postBurnt = -1;               // (the one it was hit at: a holder takes another)
     unsigned long lastCallout = 0;
 };
 
@@ -102,6 +105,6 @@ struct BrainMatch {
     bool matchMeLogged = false;
     // For the summary.
     int judgedCount[kJudgedKinds] = {}, playCount[kPlayKinds] = {};
-    int ambushesSprung = 0, holdsSeen = 0, holdsHit = 0, breaksThere = 0, callouts = 0, claims = 0, aimOff = 0, vantagePoints = 0, vantages = 0;
+    int ambushesSprung = 0, holdsSeen = 0, holdsHit = 0, breaksThere = 0, callouts = 0, claims = 0, aimOff = 0, vantagePoints = 0, vantages = 0, freeHolds = 0, postsLeftHit = 0, peeks = 0, peeksFound = 0;
     bool aimTried = false, aimWorks = false;
 };
