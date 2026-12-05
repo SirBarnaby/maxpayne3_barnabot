@@ -60,7 +60,9 @@ GUN_CONE_MOST = 45.0         # degrees: the gun rule may not be loosened beyond 
 FACE_CONE_MOST = 45.0
 ROLL_MOST = 25               # in a hundred, for the strongest bot
 ROLL_EVERY_LEAST_MS = 8000
-FACING_MOVES = {"toolkit.inc": ["ToolkitRoll"], "dive.inc": ["ToolkitDive"], "squad.cpp": ["ThrowGrenade"]}
+FACING_MOVES = {"toolkit.inc": ["RollFrom", "ToolkitKillRoll"], "dive.inc": ["ToolkitDive"], "squad.cpp": ["ThrowGrenade"]}
+# Rolls start only here: just after a hit by the opponent, or just after a kill (never unprompted).
+ROLL_STARTERS = {"ToolkitRoll", "ToolkitKillRoll"}
 
 
 def pace_below_sprint(arg: str, texts: dict[str, str], sprint: float) -> bool:
@@ -171,7 +173,7 @@ def check_moves(texts: dict[str, str]) -> list[str]:
     problems: list[str] = []
     for name, moves in FACING_MOVES.items():
         for move in moves:
-            body = re.search(r"^\w[\w ]*\b" + move + r"\([^\n;]*\{\n.*?^\}", texts.get(name, ""), re.S | re.M)
+            body = re.search(r"^\w[\w ]*\b" + move + r"\([^;{]*\)\s*\{\n.*?^\}", texts.get(name, ""), re.S | re.M)
             if not body or "FacesFor(" not in body.group(0):
                 problems.append(f"{name}: {move} does not wait for a body that faces the right way (FacesFor)")
     climb = body_of(texts.get("squad.cpp", ""), "bool TurnsToClimb(")
@@ -186,6 +188,15 @@ def check_moves(texts: dict[str, str]) -> list[str]:
         problems.append(f"toolkit.inc: kRollEveryMs is {every} (at least {ROLL_EVERY_LEAST_MS})")
     if "mi.whoHit" not in body_of(toolkit, "bool ToolkitRoll("):
         problems.append("toolkit.inc: ToolkitRoll rolls without being hit by its opponent (mi.whoHit)")
+    if "killRollDue" not in body_of(toolkit, "bool ToolkitKillRoll("):
+        problems.append("toolkit.inc: ToolkitKillRoll rolls without a kill owing it (killRollDue)")
+    for name, text in texts.items():
+        for start in re.finditer(r"\bRollFrom\(", text):
+            if re.match(r"[^;{]*\)\s*[;{]", text[start.end():]) and re.search(r"\bbool\s+$", text[max(0, start.start() - 8):start.start()]):
+                continue  # (its own declaration and definition)
+            owner = [m.group(1) for m in re.finditer(r"^\w[\w ]*?\b(\w+)\([^;{]*\)\s*\{\n", text[:start.start()], re.M)]
+            if not owner or owner[-1] not in ROLL_STARTERS:
+                problems.append(f"{name}: RollFrom is called from {owner[-1] if owner else '?'}, not only after a hit or a kill ({', '.join(sorted(ROLL_STARTERS))})")
     if re.search(r"\bMindIdleRoll\b|\bkIdleRollPerMille\b", "\n".join(texts.values())):
         problems.append("the unprompted roll (MindIdleRoll) is back")
     return problems

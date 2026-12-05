@@ -51,6 +51,8 @@ struct Kit {
     bool stripped = false;         // someone's Weapon Double-Dealer took its attachments for this life
     // A roll out of the line of fire (ToolkitRoll), and the look at how far it got.
     unsigned long rollAt = 0, rollCheckAt = 0;
+    unsigned long killRollDue = 0;    // a roll owed after a kill (ToolkitKillRoll), off the line to where its opponent fell
+    Spot killRollFrom;
     Spot rollFrom;
     bool rollByAnim = false;
     // A shootdodge (dive.inc): its step (DiveStep) and since when, which way (kDiveWays), at whom, the clip playing,
@@ -95,7 +97,7 @@ struct KitMatch {
     bool grappleOff = false, crouchOff = false, speechOff = false;
     // Rolls, and of those looked at how many moved the bot: [0] by the game's dodge command (lab word taskdodge), [1] by
     // the gunmen's roll.
-    int rolls = 0, rollsJudged[2] = {}, rollsMoved[2] = {};
+    int rolls = 0, killRolls = 0, rollsJudged[2] = {}, rollsMoved[2] = {};
     // The animation dictionaries (AnimDict): asked for until there or until the asks are over; the gunmen's roll is
     // given up for the match when it moves nobody (rollAnimOff).
     bool animReady[kAnimDictCount] = {};

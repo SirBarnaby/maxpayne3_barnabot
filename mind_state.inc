@@ -158,7 +158,8 @@ struct MindMatch {
     // surprised.
     int aimShots = 0, aimHeads = 0, aimJukes = 0, aimFlinches = 0, aimBlind = 0, reactions = 0, surprises = 0;
     float aimTimesSum = 0, aimCrossSum = 0, aimOwnSum = 0;
-    unsigned long reactionMs = 0;
+    unsigned long reactionMs = 0, reactionPlannedMs = 0;
+    int reactionsLate = 0;
     // Sight-line answers asked this tick and the ones served from the cache (perf).
     int losAsked = 0, losCached = 0;
     BulletClock clock;  // (lab word bulletclock)

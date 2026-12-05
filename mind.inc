@@ -1170,9 +1170,9 @@ void MindSummary() {
             m.gunWaited ? m.gunWaitMs / (unsigned long)m.gunWaited : 0ul, m.gunFired);
     }
     if (g.tk.rolls || m.rollsNotFacing || m.divesNotFacing || m.throwsNotFacing) {
-        Log("squad: mind: %d roll(s) out of the line of fire, each just after a hit; given up because the body did not face the right way: %d roll(s), "
-            "%d dive(s), %d throw(s) (%d time(s) turned to its opponent to throw)", g.tk.rolls, m.rollsNotFacing, m.divesNotFacing, m.throwsNotFacing,
-            m.throwTurns);
+        Log("squad: mind: %d roll(s) out of the line of fire, %d of them right after a kill, the rest just after a hit; given up because the body did "
+            "not face the right way: %d roll(s), %d dive(s), %d throw(s) (%d time(s) turned to its opponent to throw)", g.tk.rolls, g.tk.killRolls,
+            m.rollsNotFacing, m.divesNotFacing, m.throwsNotFacing, m.throwTurns);
     }
     if (m.aimShots) {
         Log("squad: mind: aim model: %d bullet(s), off by %.2f times a steady shot at a still opponent on average; opponents crossed the line of fire at "
@@ -1181,8 +1181,9 @@ void MindSummary() {
             m.aimHeads, m.aimJukes, m.aimFlinches, m.aimBlind, Classic("oldaim") ? " (1.2.0's aim)" : "");
     }
     if (m.reactions) {
-        Log("squad: mind: reactions: %d first shot(s) at a new opponent, %lu ms on average after it could shoot; %d time(s) surprised%s", m.reactions,
-            m.reactionMs / (unsigned long)m.reactions, m.surprises, Classic("oldreact") ? " (1.2.0's reactions)" : "");
+        Log("squad: mind: reactions: %d first shot(s) at a new opponent, %lu ms on average after it could shoot (%lu ms meant, %d late); %d time(s) surprised%s",
+            m.reactions, m.reactionMs / (unsigned long)m.reactions, m.reactionPlannedMs / (unsigned long)m.reactions, m.reactionsLate, m.surprises,
+            Classic("oldreact") ? " (1.2.0's reactions)" : "");
     }
     if (m.unnoticedLegs || m.evadesOwed || m.urgentSwitches || m.pushLegs) {
         Log("squad: mind: situations: %d crouched aimed leg(s) at an opponent that had not noticed the bot (%d cut short when it did); %d way(s) out of "

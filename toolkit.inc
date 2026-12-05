@@ -950,6 +950,9 @@ unsigned long ToolkitThrowAnim(void* thread, Member& member, uint32_t handle, ui
     return kThrowReleaseMs;
 }
 
+bool RollFrom(void* thread, Member& member, uint32_t handle, const Spot& here, const Spot& there, bool byAnim, AnimDict rollDict, const char* why,
+              unsigned long now);
+
 bool ToolkitRoll(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t targetHandle, unsigned long now) {
     Kit& kit = member.tk;
     // With the gunmen's animation when the game has it for the bot's gun (the game's roll command only rolls the way the
@@ -964,7 +967,14 @@ bool ToolkitRoll(void* thread, Member& member, uint32_t handle, const Spot& here
     const Mind& mi = member.mi;
     if (kit.drop < 5 || mi.whoHit >= kSlots || now >= mi.whoHitUntil || BridgeSlotHandle(mi.whoHit) != targetHandle) return false;
     if (member.lastDistance < kRollFrom || member.lastDistance > kRollTo || Dice(100) >= (uint32_t)kRollChance[member.skill - kSkills]) return false;
-    const Spot there = Where(thread, targetHandle);
+    return RollFrom(thread, member, handle, here, Where(thread, targetHandle), byAnim, rollDict, "hit by them just now", now);
+}
+
+// A roll to the side of the line to `there` (the opponent, or where its last one fell), with the clip or the game's
+// dodge command.
+bool RollFrom(void* thread, Member& member, uint32_t handle, const Spot& here, const Spot& there, bool byAnim, AnimDict rollDict, const char* why,
+              unsigned long now) {
+    Kit& kit = member.tk;
     float towardX = there.x - here.x, towardY = there.y - here.y;
     const float length = std::sqrt(towardX * towardX + towardY * towardY);
     if (length < 0.5f) return false;
@@ -988,7 +998,7 @@ bool ToolkitRoll(void* thread, Member& member, uint32_t handle, const Spot& here
         snprintf(clip, sizeof clip, "plge_%s_roll_evasion_%s", kRollKit[rollDict], side > 0 ? "left" : "right");
         if (!PlayAnim(thread, handle, rollDict, clip)) return false;
         ++g.tk.animRolls;
-        if (LabOption("rolllog")) Log("squad: %s rolls (%s), %.0f m from its opponent, hit by them just now", member.name, clip, length);
+        if (LabOption("rolllog")) Log("squad: %s rolls (%s), %.0f m from its opponent, %s", member.name, clip, length, why);
     } else {
         Call(thread, kSetCanRollDodge, handle, 1);
         Call(thread, kTaskDodge, handle);
@@ -1115,9 +1125,34 @@ void Speak(void* thread, Member& member, uint32_t handle, const char* context, u
     if (LabOption("voicelog")) Log("squad: %s says %s (way %d)", member.name, context, g.tk.voiceVariant);
 }
 
+// After a kill, as players do: a roll off the spot it fired from (the fallen one's friends saw where the shots came
+// from), now and then; the stronger, the more often. Then it looks round (MindLookRound) before it goes on.
+const int kKillRollChance[] = {0, 15, 25, 35, 40, 45};  // in a hundred kills
+static_assert(sizeof kKillRollChance / sizeof kKillRollChance[0] == kSkillCount, "roll after a kill per skill");
+const unsigned long kKillRollAfterMs = 250, kKillRollLateMs = 1500;
+
+bool ToolkitKillRoll(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
+    Kit& kit = member.tk;
+    if (!kit.killRollDue || now < kit.killRollDue) return false;
+    const bool late = now - kit.killRollDue > kKillRollLateMs;
+    kit.killRollDue = 0;
+    const AnimDict rollDict = Sidearm(member) ? kAnimPistolRoll : kAnimRifleRoll;
+    const bool byAnim = !g.tk.rollAnimOff && g.tk.animReady[rollDict] && !LabOption("nododgeanim");
+    if (late || !byAnim || member.special || g.runAndStun || member.hurt || member.hideUntil || member.coverUntil || member.tk.crouched || member.ducked) return false;
+    if (!FacesFor(thread, handle, here, kit.killRollFrom, g.mi.rollsNotFacing)) return false;
+    if (!RollFrom(thread, member, handle, here, kit.killRollFrom, byAnim, rollDict, "after its kill", now)) return false;
+    ++g.tk.killRolls;
+    return true;
+}
+
 // After a kill: adrenaline, and a word.
 void ToolkitKill(void* thread, Member& winner, const Spot* fell, unsigned long now) {
     ToolkitAdrenaline(winner, kAdrenalineKill);
+    if (fell && !LabOption("nokillroll") && winner.step == Step::Fighting && !winner.hurt && (!winner.tk.rollAt || now - winner.tk.rollAt >= kRollEveryMs / 2)) {
+        const float far = Between(*fell, winner.at);
+        if (far >= kRollFrom / 2 && far <= kRollTo + 10.0f && Dice(100) < (uint32_t)kKillRollChance[winner.skill - kSkills])
+            winner.tk.killRollDue = winner.thinkAt = now + kKillRollAfterMs + Dice(300), winner.tk.killRollFrom = *fell;
+    }
     if (winner.step != Step::Fighting || winner.hurt || winner.foesSeen > 1) return;
     const bool salty = Salty();
     const int team = TeamOf(winner.slot);

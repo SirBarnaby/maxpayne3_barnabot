@@ -4139,9 +4139,13 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         return;
     }
     member.upSince = 0;
-    if (now < member.holdUntil) return;
+    if (now < member.holdUntil) {
+        if (member.couldShootMs) member.thinkAt = member.holdUntil;  // (its reaction is due: thought at once after the move)
+        return;
+    }
     const Spot here = Where(thread, handle);
     member.at = here;
+    if (ToolkitKillRoll(thread, member, handle, here, now)) return;
     if (member.jumpAt) {
         Log("squad: %s tried a %s at (%.1f, %.1f, %.1f): %.1f m on, %.1f m up", member.name, member.jumpClimbs ? "climb" : "jump", member.jumpFrom.x,
             member.jumpFrom.y, member.jumpFrom.z, BetweenFlat(here, member.jumpFrom), here.z - member.jumpFrom.z);
@@ -4394,7 +4398,12 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
             if (!Classic("oldreact")) member.thinkAt = member.couldShootSince + member.couldShootMs;
             return;
         }
-        if (member.couldShootMs) ++g.mi.reactions, g.mi.reactionMs += now - member.couldShootSince, member.couldShootMs = 0;  // (counted once)
+        if (member.couldShootMs) {  // (counted once; late: the thought owed at its reaction's end came later than meant)
+            const unsigned long took = now - member.couldShootSince;
+            ++g.mi.reactions, g.mi.reactionMs += took, g.mi.reactionPlannedMs += member.couldShootMs;
+            if (took > member.couldShootMs + 150) ++g.mi.reactionsLate;
+            member.couldShootMs = 0;
+        }
     }
 
     PerfSlowMark("the reaction");
