@@ -172,6 +172,18 @@ void DeathRecordHit(void* thread, uint32_t player, int lost, int bone) {
     }
 }
 
+// A lab picture (the plugin's own picture file, MP3Kex.shot: frameshot.cpp takes it at the next frame). Only lab words
+// in a game the lab started call this (deathshot here, coverdrill in cover.inc); never in the owner's game.
+void LabShot(const char* name) {
+    if (!LabGame()) return;
+    wchar_t path[260];
+    LogicFile(L"MP3Kex.shot", path);
+    if (FILE* f = _wfopen(path, L"wb")) {
+        fputs(name, f);
+        fclose(f);
+    }
+}
+
 // The human's hits, for the game's record; lab word dmglog: also their log and the human's top speed.
 void DamageWatchHuman(void* thread, uint32_t player, unsigned long now) {
     if (!player) return;
@@ -195,12 +207,9 @@ void DamageWatchHuman(void* thread, uint32_t player, unsigned long now) {
     if (g.dm.deathShotAt && now >= g.dm.deathShotAt) {
         // (Lab: a picture of the dead screen, by the plugin's own picture file; never in the owner's game.)
         g.dm.deathShotAt = 0;
-        wchar_t path[260];
-        LogicFile(L"MP3Kex.shot", path);
-        if (FILE* f = _wfopen(path, L"wb")) {
-            fprintf(f, "death%02d", g.dm.humanDeaths);
-            fclose(f);
-        }
+        char name[16];
+        snprintf(name, sizeof name, "death%02d", g.dm.humanDeaths);
+        LabShot(name);
     }
     g.dm.humanHealth = health;
     if (!log) return;

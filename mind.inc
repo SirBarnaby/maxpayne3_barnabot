@@ -547,7 +547,10 @@ bool RunBullet(void* thread, Member& member, uint32_t handle, uint32_t targetHan
     const float settled = tracked >= ms.settleMs ? 1.0f : (float)tracked / (float)ms.settleMs;
     const float stance = mi.leg == kLegStand ? kStandSpread * (member.tk.crouched ? kCrouchSpread : 1.0f) : mi.leg == kLegSpray ? kSpraySpread : 1.0f;
     const bool justHit = now - member.hurtAt < kFlinchMs, blind = !member.lastClear;
-    const float times = old ? 1.0f : AimTimes(s, mi.aimCross, mi.aimOwn, now - mi.jukeAt < kJukeMs, justHit, blind);
+    // (Blindfire from cover, cover.inc: the gun held over or round the cover without a look, far wider, and from over
+    // a low wall's top.)
+    const bool blindfire = member.tk.blindUntil && now < member.tk.blindUntil;
+    const float times = (old ? 1.0f : AimTimes(s, mi.aimCross, mi.aimOwn, now - mi.jukeAt < kJukeMs, justHit, blind)) * (blindfire ? kBlindSpread : 1.0f);
     const float spread = AimSpreadAt(s, old, stance, times, settled, length);
     mi.aimErrSide = old ? AimDice() : AimDrift(mi.aimErrSide, AimDice());
     mi.aimErrUp = old ? AimDice() : AimDrift(mi.aimErrUp, AimDice());
@@ -567,7 +570,7 @@ bool RunBullet(void* thread, Member& member, uint32_t handle, uint32_t targetHan
         aims[i] = Spot{point.x - y * across, point.y + x * across, point.z + up};
     }
     // (The gun on the opponent may still be off the place aimed at, near and wide: then nothing is fired or counted.)
-    if (!GunShot(thread, member, gunAim, aims, pellets, damage, 0.0f, now)) return false;
+    if (!GunShot(thread, member, gunAim, aims, pellets, damage, blindfire ? CoverGunUp(member) : 0.0f, now)) return false;
     mi.aimTimes = times;
     ++g.mi.aimShots;
     g.mi.aimTimesSum += times;

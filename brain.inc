@@ -48,11 +48,28 @@ bool CarriesSniper(const Member& member) {
 // Where nobody plays in teams (Deathmatch, Payne Killer's open season) a sniper or a marksman keeps to the high, long
 // places and an anchor to the strong ones near the fights, as an overwatch and an anchor do in a team: they no longer
 // roam the map with a rifle meant for one place.
+// And every match has its corridor holders, whatever the bots' kinds: about one bot in three (by player slot, so a
+// match of seven has two) keeps to the strong places where the fighting is thickest (ChooseStrong weighs the heat for
+// them), as an anchor, and keeps to cover there (CoverLover: it hides after any real hit and fires blind most). In a
+// team game a bot that has a role of its team's already keeps that. The owner, 2026-12-05: "Often I see everyone running
+// around. But each match should have SOME bots who try to hold the most contested corridors, and perhaps THEY could be the
+// ones who use cover a bit more than others." Lab word noholders.
+const uint32_t kHolderEvery = 3, kHolderSlot = 2;
+bool CorridorHolder(const Member& member) {
+    return !LabOption("noholders") && !member.special && member.slot % kHolderEvery == kHolderSlot && StepOf(member) >= 1;
+}
+
 Role FreeHoldRole(const Member& member) {
-    if (LabOption("noroles") || TeamGame(TeamOf(member.slot)) || StepOf(member) < 2) return Role::None;
-    if (CarriesSniper(member) || Acts(member, Persona::Marksman)) return Role::Overwatch;
-    if (Acts(member, Persona::Anchor)) return Role::Anchor;
+    if (LabOption("noroles") || StepOf(member) < 1) return Role::None;
+    if (TeamGame(TeamOf(member.slot))) return CorridorHolder(member) && !RolesFor(member) ? Role::Anchor : Role::None;
+    if (StepOf(member) >= 2 && (CarriesSniper(member) || Acts(member, Persona::Marksman))) return Role::Overwatch;
+    if ((StepOf(member) >= 2 && Acts(member, Persona::Anchor)) || CorridorHolder(member)) return Role::Anchor;
     return Role::None;
+}
+
+// A bot that keeps to cover: a corridor holder, an anchor by kind or by its team's role.
+bool CoverLover(const Member& member) {
+    return CorridorHolder(member) || Acts(member, Persona::Anchor) || (member.br.role == Role::Anchor && RolesFor(member));
 }
 
 bool PlaysFor(const Member& member) {
@@ -279,6 +296,7 @@ const unsigned long kVantageHoldMs = 10000, kVantageRestMs = 20000, kVantageAgai
 const float kVantageWithin = 40.0f;
 
 // The best free strong position within `within` (not one that lies toward `away`, not `skip`); -1: none.
+const float kHeatCounts = 6.0f, kHeatWeight = 0.5f;  // heat over this counts no more; each of it adds this to a place's score
 int ChooseStrong(const Member& member, const Spot& here, const Spot* away, float within, bool high, unsigned long now, int skip = -1) {
     int best = -1;
     float bestScore = -1e9f;
@@ -288,7 +306,8 @@ int ChooseStrong(const Member& member, const Spot& here, const Spot* away, float
         const float apart = Between(here, one.at);
         if (apart > within) continue;
         if (away && Between(one.at, *away) < Between(here, *away) - 2.0f) continue;
-        const float score = one.score + (high ? (one.at.z - here.z) * 0.1f : 0.0f) - apart * 0.02f;
+        // (A place low down is for an anchor or a corridor holder: where the fighting is thickest counts most.)
+        const float score = one.score + (high ? (one.at.z - here.z) * 0.1f : std::min(kHeatCounts, HeatNear(one.at)) * kHeatWeight) - apart * 0.02f;
         if (score > bestScore && HasFloor(one.at)) bestScore = score, best = i;
     }
     return best;
@@ -537,7 +556,8 @@ Judged Judge(void* thread, Member& member, uint32_t handle, const Spot& here, ui
     const float sees = advantage + (1.0f - caution) * 0.3f + tilt;
     b.advantage = advantage;
     const bool bold = Acts(member, Persona::Rusher) || Acts(member, Persona::Brawler) || Acts(member, Persona::Duelist);
-    const bool holder = Acts(member, Persona::Marksman) || Acts(member, Persona::Anchor) || CarriesSniper(member) || b.role == Role::Overwatch || b.role == Role::Anchor;
+    const bool holder = Acts(member, Persona::Marksman) || Acts(member, Persona::Anchor) || CarriesSniper(member) || b.role == Role::Overwatch || b.role == Role::Anchor ||
+                        CorridorHolder(member);
     const bool flanker = Acts(member, Persona::Flanker) || b.role == Role::Flanker;
     bool mateOnIt = false;
     for (int i = 0; i < g.count && !mateOnIt; ++i) {

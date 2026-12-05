@@ -84,13 +84,20 @@ struct Kit {
     unsigned long voiceAt = 0, voiceCheckAt = 0, swearAt = 0;
     int duckTaunt = 0;
     unsigned long duckTauntAt = 0;
+    // Cover the players' way (cover.inc): the pose its hiding place calls for (CoverPose), whether the clip is on, and a
+    // blindfire burst over or round the cover: until when, its next shot, and when the next may start.
+    int coverWanted = 0, coverPose = 0;
+    unsigned long blindUntil = 0, blindShotAt = 0, blindNotBefore = 0;
 };
 
 // The animation dictionaries the plugin streams itself (toolkit.inc kAnimDicts): the story gunmen's dodges with a
 // pistol or small gun and with a long gun (their rolls), and the multiplayer bodies' grenade throws.
 // And the multiplayer bodies' own core and getup dictionaries, for the shootdodge (dive.inc).
 // And the bodies' default core (its vault clips, for a pistol or a small gun: squad.cpp NavVault).
-enum AnimDict { kAnimPistolRoll, kAnimRifleRoll, kAnimThrow, kAnimPistolCore, kAnimRifleCore, kAnimPistolGetup, kAnimRifleGetup, kAnimDefaultCore, kAnimDictCount };
+// And the players' own cover poses, hide, blindfire (cover.inc): the default set for a pistol or a small gun, the
+// long guns' set.
+enum AnimDict { kAnimPistolRoll, kAnimRifleRoll, kAnimThrow, kAnimPistolCore, kAnimRifleCore, kAnimPistolGetup, kAnimRifleGetup, kAnimDefaultCore,
+                kAnimDefaultCover, kAnimRifleCover, kAnimDictCount };
 
 // The toolkit's side of a match.
 struct KitMatch {
@@ -129,6 +136,11 @@ struct KitMatch {
     bool voiceKnown = false;
     int bursts[kBurstKinds] = {};
     int gameBursts = 0;  // Bursts the mode script played too (BridgeUseStreak)
+    // Cover the players' way (cover.inc): poses taken by kind (low left, low right, high left, high right), times the
+    // pose waited for the body to turn, blindfire bursts and their bullets, climbs onto ledges with the players' clip.
+    int coverPoses[4] = {}, coverTurns = 0, coverClipFailed = 0, blindfires = 0, blindShots = 0, blindByHolders = 0, climbClips = 0;
+    int coverDrill = 0, coverDrillShots = 0;  // lab word coverdrill: the clip shown next, the pictures of the last one taken
+    unsigned long coverDrillAt = 0;
     int attachAsked = 0, attachTaken = 0, armourLogged = 0;
     int smokes = 0, duckTaunts = 0;
     int notLoaded[32] = {};        // per weapon of kWeapons: how often it was not loaded when a body was armed

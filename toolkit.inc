@@ -918,7 +918,7 @@ void ToolkitStand(void* thread, Member& member, uint32_t handle) {
 // (flag 32), takes about 3 s and carries the bot about 1.6 m, most of it in the first 1.5 s; the dictionaries' other
 // clips (the aimed evade steps, the flinches) barely move a bot, so they are not used.
 const char* const kAnimDicts[kAnimDictCount] = {"NPC_PSTL_DODGE", "NPC_RIFLE_DODGE", "MPED_GRENADE_CORE", "MPED_PSTL_CORE", "MPED_RIFLE_CORE", "GETUPS_PSTL", "GETUPS_RIFLE",
-                                                "MPED_DFLT_CORE"};
+                                                "MPED_DFLT_CORE", "MPED_DFLT_COVER", "MPED_RIFLE_COVER"};
 const char* const kRollKit[] = {"pstl", "rifle"};  // (in the roll clips' names, for kAnimPistolRoll and kAnimRifleRoll)
 const unsigned long kAnimAskEveryMs = 1000, kAnimRollTakesMs = 2200, kAnimRollLookMs = 2300;
 const int kAnimAsksMost = 30;
@@ -945,7 +945,7 @@ void AnimDicts(void* thread, unsigned long now) {
     ++tk.animAsks;
     if (all) {
         tk.animAsksOver = true;
-        Log("squad: the gunmen's roll and the players' throw and shootdodge animations are loaded (asked %d time(s)); bots roll, throw and dive with them", tk.animAsks);
+        Log("squad: the gunmen's roll and the players' throw, shootdodge, vault and cover animations are loaded (asked %d time(s)); bots roll, throw, dive, vault and take cover with them", tk.animAsks);
     } else if (tk.animAsks >= kAnimAsksMost) {
         tk.animAsksOver = true;
         char missing[160] = "";

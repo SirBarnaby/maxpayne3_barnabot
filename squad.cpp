@@ -2520,6 +2520,7 @@ void DropLink(Member& member, const Spot& here, unsigned long now) {
 // that lies that much higher, a step away, does what the player's climb does: it hops (the game's jump) and is set
 // on the point while in the air. Bomb sites on raised parts were out of reach without this.
 const float kVaultUpLeast = 0.5f, kVaultUp = 1.4f, kVaultReach = 1.6f, kVaultStill = 0.4f;
+const float kVaultMedFrom = 0.95f;  // a ledge this high or more takes the players' waist-high climb, a lower one the low climb
 const unsigned long kVaultAfterMs = 1500, kVaultLiftMs = 450;
 const int kVaultLooksAhead = 3;  // route points looked at, from the one walked to
 
@@ -2534,6 +2535,8 @@ bool TurnsToClimb(void* thread, Member& member, uint32_t handle, const Spot& her
     return true;
 }
 
+bool PlayAnim(void* thread, uint32_t handle, AnimDict dict, const char* clip);  // (toolkit.inc)
+bool Sidearm(const Member& member);
 bool Vault(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
     const int walkingTo = WalkingTo(member);
     if (walkingTo < 0) return false;
@@ -2542,9 +2545,21 @@ bool Vault(void* thread, Member& member, uint32_t handle, const Spot& here, unsi
         const float up = to.z - here.z;
         if (up < kVaultUpLeast || up > kVaultUp || BetweenFlat(here, to) > kVaultReach) continue;
         if (TurnsToClimb(thread, member, handle, here, to, now)) return true;
-        Call(thread, kTaskJump, handle, true);
-        Log("squad: %s climbs onto the ledge at (%.1f, %.1f, %.1f), %.1f m up (route point %d of %d)", member.name, to.x, to.y, to.z, up, i,
-            member.routeCount);
+        // The players' own climb clip (MPED_PSTL_CORE or MPED_RIFLE_CORE: a low ledge, a waist-high one) while it is
+        // lifted on; without it the game's hop.
+        const bool sidearm = Sidearm(member);
+        const AnimDict core = sidearm ? kAnimPistolCore : kAnimRifleCore;
+        char clip[56];
+        snprintf(clip, sizeof clip, "mped_%s_climb_%s_start_fwd", sidearm ? "pstl" : "rifle", up < kVaultMedFrom ? "low_75cm_l" : "med_75cm");
+        bool byClip = g.tk.animReady[core] && !LabOption("noclimbclip");
+        if (byClip) {
+            Call(thread, kClearPedTasksImmediately, handle);
+            byClip = PlayAnim(thread, handle, core, clip);
+        }
+        if (byClip) ++g.tk.climbClips;
+        else Call(thread, kTaskJump, handle, true);
+        Log("squad: %s climbs onto the ledge at (%.1f, %.1f, %.1f), %.1f m up (route point %d of %d)%s", member.name, to.x, to.y, to.z, up, i,
+            member.routeCount, byClip ? ", the players' climb" : "");
         member.vaultAt = now + kVaultLiftMs;
         member.vaultTo = to;
         member.routeNext = member.routeLeg = i;
@@ -2562,8 +2577,6 @@ bool Vault(void* thread, Member& member, uint32_t handle, const Spot& here, unsi
 const float kNavVaultFrom = 1.4f;   // it vaults once its body is this near the place the link crosses
 const float kNavVaultLift = 0.6f;   // ... lifted this much at the top of the carry
 const unsigned long kNavVaultCarryFromMs = 120, kNavVaultCarryMs = 520, kNavVaultTakesMs = 900;
-bool PlayAnim(void* thread, uint32_t handle, AnimDict dict, const char* clip);  // (toolkit.inc)
-bool Sidearm(const Member& member);
 bool NavVault(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
     if (!member.routeNav || member.routeNext < 1 || member.routeNext >= member.routeCount || member.carryUntil) return false;
     const int i = member.routeNext;
@@ -3778,6 +3791,8 @@ const unsigned long kMoveTakesMs = 1500;
 const float kMoveThere = 0.8f, kMovedAtLeast = 0.7f, kMoveBias = 0.6f;
 const float kRangeNear = 0.3f, kRangeFar = 0.75f;  // the distance that suits a weapon, as parts of its shooting distance
 const float kHurtHides = 0.6f;  // health, as a part of full, below which a bot that has learned to breaks the line of sight
+const float kHolderHides = 0.9f;  // ... and a corridor holder (CoverLover) below this
+const int kHolderHidesStep = 3;   // a corridor holder waits out of sight at least as long as a bot of this skill step
 const int kHitTurns = 10;       // health lost on the move that makes it turn round
 const int kMovesToJudge = 4;
 
@@ -3949,7 +3964,17 @@ const unsigned long kHideKnownMs = 30000;  // the place it hid in last is tried 
 const int kHideReach = 24, kHideSights = 14;  // per search: walk map points looked at, looks from the opponent's eyes
 const unsigned long kDuckTakesMs = 700;    // after this long a body told to duck is down
 
+// Cover the players' way (cover.inc, included after mind.inc): the pose a hiding place calls for, held once there,
+// blindfire from it, let go when it leaves.
+const float kBlindSpread = 2.5f;  // a blindfire shot's spread, times an aimed one's (mind.inc RunBullet)
+float CoverGunUp(const Member& member);
+void CoverArrive(void* thread, Member& member, uint32_t targetHandle, const Spot& here);
+bool CoverHold(void* thread, Member& member, uint32_t handle, uint32_t target, uint32_t targetHandle, const Spot& here, unsigned long now);
+void CoverLeave(void* thread, Member& member, uint32_t handle);
+bool CoverLover(const Member& member);  // (brain.inc: a corridor holder, an anchor)
+
 void StandUp(void* thread, Member& member, uint32_t handle) {
+    CoverLeave(thread, member, handle);
     if (member.ducked) Call(thread, kSetPedDucking, handle, 0);
     member.ducked = false;
     member.hideUntil = 0;
@@ -3967,14 +3992,17 @@ bool OutOfSight(void* thread, uint32_t targetHandle, const Spot& there, float ap
 // its way (Hides takes it from there).
 bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t target, uint32_t targetHandle, unsigned long now) {
     PerfScope perfScope(PerfPart::Hide);
-    unsigned long waits = kHideMs[member.skill - kSkills];
+    // (A corridor holder, brain.inc CoverLover, keeps to cover: it goes there after any real hit, and waits there as
+    // long as a bot of the middle skill at least.)
+    const bool holder = CoverLover(member);
+    unsigned long waits = holder ? std::max(kHideMs[member.skill - kSkills], kHideMs[kHolderHidesStep]) : kHideMs[member.skill - kSkills];
     if (!waits || member.hideUntil || member.special || now < member.hideNotBefore || LabOption("nohide")) return false;
     // Situation 3 of the rework (mind.inc MindHit): hit by someone it does not see, it gets out of their line to cover
     // whatever its health (after the flick round, when one gives the shooter away it fights instead), and not for long.
     Mind& mi = member.mi;
     const bool unseen = now < mi.evadeOwedUntil && target == mi.whoHit && !member.lastClear && member.lastDistance >= kHideBreak + 1.0f &&
                         !(mi.leg == kLegSpray && now < mi.fireUntil);
-    if (!unseen && (!member.lastClear || !member.health || Well(member.health) >= kHurtHides || member.lastDistance < kHideBreak + 1.0f)) return false;
+    if (!unseen && (!member.lastClear || !member.health || Well(member.health) >= (holder ? kHolderHides : kHurtHides) || member.lastDistance < kHideBreak + 1.0f)) return false;
     if (unseen) mi.evadeOwedUntil = 0, ++g.mi.evadesOwed, waits = std::min(waits, kEvadeWaitsMs);
     member.hideNotBefore = now + kHideSoughtMs;
     const Spot there = Where(thread, targetHandle);
@@ -4137,6 +4165,7 @@ bool Hides(void* thread, Member& member, uint32_t handle, const Spot& here, uint
         return true;
     }
     if (arrived && !member.ducked) {
+        CoverArrive(thread, member, targetHandle, here);
         member.moveUntil = 0;
         member.ducked = true;
         member.duckedAt = now;
@@ -4149,9 +4178,12 @@ bool Hides(void* thread, Member& member, uint32_t handle, const Spot& here, uint
             Log("squad: %s (health %d) waits out of the sight of the player in slot %u (at most %lu s)", member.name, member.health, (unsigned)target,
                 (member.hideUntil - now) / 1000);
         }
-    } else if (member.ducked && member.duckAskAt && now >= member.duckAskAt) {
-        member.duckAskAt = 0;
-        if (Call(thread, kIsPedDucking, handle).Bool()) ++g.ducksSeen;
+    } else if (member.ducked) {
+        if (member.duckAskAt && now >= member.duckAskAt) {
+            member.duckAskAt = 0;
+            if (Call(thread, kIsPedDucking, handle).Bool()) ++g.ducksSeen;
+        }
+        CoverHold(thread, member, handle, target, targetHandle, here, now);
     }
     return true;
 }
@@ -4163,6 +4195,7 @@ bool Hides(void* thread, Member& member, uint32_t handle, const Spot& here, uint
 #include "brain.inc"
 #include "modes.inc"
 #include "mind.inc"
+#include "cover.inc"
 #include "trace.inc"
 
 const double kSlowThinkMs = 15.0;  // a think that takes this long is told of in the log (most take 1 to 6 ms)
@@ -5275,7 +5308,7 @@ void Summary() {
             g.xpAwards, g.xpAsked, g.xpGiven, kXpWords[(int)SettingsNow().xp], g.vendettasDeclared, g.vendettasWon, g.vendettasLost, g.vendettasOnBots,
             g.quits, g.replaced, g.vendettaMode || g.vendettasDeclared ? "" : " (no Vendettas in this mode)");
     }
-    if (g.count) ToolkitSummary(), DiveSummary(), FlightSummary(), MindSummary();
+    if (g.count) ToolkitSummary(), DiveSummary(), FlightSummary(), MindSummary(), CoverSummary();
     if (g.count) BrainSummary(), ModesSummary();
     if (g.routeOrders) {
         Log("squad: in that match bots got %d point route order(s); of those looked at again %d moved the bot and %d left it standing%s", g.routeOrders,
@@ -5503,6 +5536,7 @@ void SquadWork(void* thread, unsigned long now) {
     ToolkitMatchTick(thread, player, now);
     ToolkitDiveTick(thread, now);
     ToolkitFlightTick(thread, now);
+    CoverDrillTick(thread, player, now);
     if (!g.md.coop) BrainTick(thread, now);  // (no teams of bots and opponents in co-op)
     ModesTick(thread, now);
     LooksWork(thread, now);
