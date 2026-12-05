@@ -140,5 +140,7 @@ struct KitMatch {
     } still[16];                   // where each player has stood since when (campers get gas)
     unsigned long lastLook = 0, humanDodgeUntil = 0;
     bool humanSlow = false;        // the human's bullet time was on at the last look
+    unsigned long slowMotionUntil = 0;  // a bot's Bullet Time slows the human's game until then (0: it does not)
+    int slowMotions = 0;
     bool probesSet = false;        // the lab's probes were set up for this match
 };

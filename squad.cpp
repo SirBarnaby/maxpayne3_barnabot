@@ -5347,10 +5347,19 @@ void SquadWork(void* thread, unsigned long now) {
     BridgeWatchSession(thread);
     BridgeLobbyStep(thread);
     g.lastWork = now;
-    if (BridgeLeaving()) return;
+    if (BridgeLeaving()) {
+        ToolkitSlowMotionOff(thread, false, "the player leaves");
+        return;
+    }
     LabFollow(thread, now);
     if (!g.match) {
         g.match = true;
+        // (A match that ended inside a bot's Bullet Time left the game's time slowed: back to normal before anything.)
+        const CommandResult scale = Call(thread, kGetTimeScale);
+        if (scale.ok && std::isfinite(scale.Float()) && std::fabs(scale.Float() - 1.0f) > 0.01f) {
+            Log("squad: the game's time ran at %.2f as the match began", scale.Float());
+            ToolkitSlowMotionOff(thread, true, "a new match");
+        }
         TraceMatchStart();
         g.lobbyVisits = LobbyVisits();
         g.wanted = SquadWanted();

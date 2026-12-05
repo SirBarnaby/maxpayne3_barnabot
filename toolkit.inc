@@ -28,6 +28,13 @@ const uint32_t kTaskMeleeGrapple = 0x51B6927F, kIsPedFacingPed = 0x0B775838;  //
 
 const uint32_t kPlayPedAmbientSpeech = 0xB4EB114E, kIsAmbientSpeechPlaying = 0x1972E8AA;
 const uint32_t kGetIsPlayerInBulletTime = 0x8E5084AD, kGetIsPlayerShootDodging = 0x1E8970C1;  // (player)
+// A bot's Bullet Time as the human sees it (lab word btslow while it is tried): in multiplayer a Bullet Time slows
+// whoever the one who set it off can see, so a human in the bot's sight gets the slow motion for the Burst's time
+// (the game's own time scale, at most kSlowMotionMostMs; the bot itself is slowed with them, as in the game). Put back
+// at its end, when the human goes down, when the player leaves, and at the start of every match whatever it was.
+const uint32_t kSetTimeScale = 0xA7F84694, kGetTimeScale = 0x8CFD581F;
+const float kSlowMotionScale = 0.45f;
+const unsigned long kSlowMotionMostMs = 3500;
 const uint32_t kSetCurrentPedWeapon = 0xB8278882;  // (body, weapon, 1)
 const uint32_t kIsPedDualWielding = 0x03418403;    // (body)
 
@@ -567,6 +574,16 @@ void StartBurst(void* thread, Member& member, uint32_t handle, const Spot& here,
     switch (kit.burst) {
         case Burst::BulletTime:
             kit.sureUntil = until;
+            if (LabOption("btslow") && !LabOption("nobtslow") && g.player && Living(thread, g.player) && Against(member, 0) &&
+                Between(Where(thread, g.player), here) <= kBulletTimeReach && Call(thread, kHasPedClearLosToPed, handle, g.player).Bool()) {
+                if (Call(thread, kSetTimeScale, kSlowMotionScale).ok) {
+                    g.tk.slowMotionUntil = std::min(until, now + kSlowMotionMostMs);
+                    ++g.tk.slowMotions;
+                    ++touched;
+                    Log("squad: %s's Bullet Time has the human in its sight: the game runs at %.2f for %lu ms", member.name, kSlowMotionScale,
+                        g.tk.slowMotionUntil - now);
+                }
+            }
             for (int i = 0; i < g.count; ++i) {
                 Member& other = g.members[i];
                 if (&other == &member || other.step != Step::Fighting || other.hurt || !Against(member, other.slot)) continue;
@@ -1296,7 +1313,16 @@ void ToolkitEarly(void* thread, Member& member, uint32_t handle, unsigned long n
 
 // Every 250 ms in a match: the human's bullet time and shootdodge, and where each player has stood since when.
 const unsigned long kToolkitLookMs = 250, kHumanSlowsMs = 400, kHumanDodgeMs = 600;
+// The game's time scale back to normal after a bot's Bullet Time on the human (or always, `force`).
+void ToolkitSlowMotionOff(void* thread, bool force, const char* why) {
+    if (!g.tk.slowMotionUntil && !force) return;
+    g.tk.slowMotionUntil = 0;
+    Call(thread, kSetTimeScale, 1.0f);
+    if (LabOption("burstlog") || force) Log("squad: the game's time back to normal (%s)", why);
+}
+
 void ToolkitMatchTick(void* thread, uint32_t player, unsigned long now) {
+    if (g.tk.slowMotionUntil && (now >= g.tk.slowMotionUntil || !player || !Living(thread, player))) ToolkitSlowMotionOff(thread, false, "the Bullet Time is over");
     if (now - g.tk.lastLook < kToolkitLookMs) return;
     g.tk.lastLook = now;
     if (!g.tk.probesSet) {
