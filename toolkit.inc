@@ -303,13 +303,16 @@ void ChooseSidearms(Member& member, int level, Persona taste, bool full) {
         }
         return;
     }
-    // A two-handed gun: a pistol in the right slot (the best its level has for the stronger bots, any for the others).
+    // A two-handed gun: a pistol in the right slot, drawn by how much players favour it (the stronger bots lean harder
+    // toward the favourites), so sidearms vary from bot to bot.
     const Weapon* best = nullptr;
     const int skill = (int)(member.skill - kSkills);
+    uint32_t total = 0;
     for (const Weapon& one : kWeapons) {
         if (one.hands != 1 || strncmp(one.name, "PISTOL", 6) || one.squares > room || !WeaponCarried(member, one)) continue;
-        const int favour = kMeta[&one - kWeapons] + (skill <= 1 ? (int)Dice(6) : 0);
-        if (!best || favour > kMeta[best - kWeapons] || (favour == kMeta[best - kWeapons] && Dice(2))) best = &one;
+        const uint32_t favour = (uint32_t)std::max(1, kMeta[&one - kWeapons]), weight = skill >= 2 ? favour * favour : favour;
+        total += weight;
+        if (Dice(total) < weight) best = &one;  // (one pass: each pistol kept with its share of the weights so far)
     }
     if (best) kit.side = best, kit.sideLevel = WeaponLevelFor(level, *best, false);
 }

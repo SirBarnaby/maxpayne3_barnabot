@@ -900,7 +900,9 @@ struct Squad {
     int coversTried = 0, coversTaken = 0;  // TakeCover in this match: bots sent into cover, and those the game then said were in cover
     bool coverOff = false;                 // ... the game's cover task does nothing for bots here
     bool regenerates = false;  // the match's rule: a player's health comes back (so no painkillers at the start)
-    bool specialsLooked = false;
+    bool specialsLooked = false;  // found, or given up (the table is looked for again for a while: the mode script fills it after the match starts)
+    int specialsTries = 0;
+    std::chrono::steady_clock::time_point specialsTriedAt{};
     KitMatch tk;               // the toolkit's side of the match (toolkit.inc)
     BrainMatch br;             // the team brain's side of the match (brain.inc)
     ModesMatch md;             // the modes' side of the match (modes.inc)
@@ -1369,9 +1371,15 @@ bool LooksLikeSpecials(const uint8_t* at, uint32_t looks[kSpecialCount]) {
     return looks[0] != looks[1];
 }
 
+const int kSpecialsTries = 30;
 const uint8_t* Specials() {
     if (g.specialsLooked) return g.specials;
-    g.specialsLooked = true;
+    // (Asked every work round: looked for at most every 2 s, for a minute, until the mode script has filled it. The one
+    // look at the match start came before that, and no hero look was ever asked for: owner 2026-12-05, lab r324.)
+    const auto tick = std::chrono::steady_clock::now();
+    if (g.specialsTries > 0 && tick - g.specialsTriedAt < std::chrono::seconds(2)) return nullptr;
+    g.specialsTriedAt = tick;
+    const bool last = ++g.specialsTries >= kSpecialsTries;
     uint32_t looks[kSpecialCount] = {};
     int number = kSpecialsGlobal;
     const uint8_t* at = BridgeGlobal(number);
@@ -1381,11 +1389,17 @@ const uint8_t* Specials() {
         if (!at) break;
     }
     if (!LooksLikeSpecials(at, looks)) {
-        Log("squad: Payne Killer: the mode script's table of specials was not found; a special bot keeps its own weapons");
+        if (last) {
+            g.specialsLooked = true;
+            Log("squad: Payne Killer: the mode script's table of specials was not found in %d looks; a special bot keeps its own weapons and look",
+                g.specialsTries);
+        }
         return nullptr;
     }
+    g.specialsLooked = true;
     g.specials = at;
-    Log("squad: Payne Killer: the mode script's table of specials is its global %d (looks 0x%08X and 0x%08X)", number, (unsigned)looks[0], (unsigned)looks[1]);
+    Log("squad: Payne Killer: the mode script's table of specials is its global %d (looks 0x%08X and 0x%08X; look %d)", number, (unsigned)looks[0],
+        (unsigned)looks[1], g.specialsTries);
     return at;
 }
 

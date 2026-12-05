@@ -234,9 +234,14 @@ uint32_t LookForBot(void* thread, uint32_t botSlot, int number, LookSide side, u
         // wore story characters such as Nicole Horne instead of the map's side).
         const int gang = GangSlotOfModel(manager, humanModel);
         if (gang >= 0) {
+            // (Only a sex the game can dress: a fixed outfit or one saved for it, else the body comes bare.)
+            auto dressable = [&](int one) {
+                const uint8_t* record = Record(manager, gang, one);
+                return record && (At<uint8_t>(record + kRecordFixed) || HasEntry(manager, SlotHash(gang), one));
+            };
             int sex = number % 2;
-            if (!Record(manager, gang, sex)) sex = 1 - sex;
-            if (Record(manager, gang, sex) && LookAsk(thread, botSlot, SlotHash(gang), sex)) {
+            if (!dressable(sex)) sex = 1 - sex;
+            if (dressable(sex) && LookAsk(thread, botSlot, SlotHash(gang), sex)) {
                 g_looks[botSlot].watched = false;
                 return g_looks[botSlot].model;
             }
