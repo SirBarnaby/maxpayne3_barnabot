@@ -758,9 +758,10 @@ void KEX_NATIVE_CALL CreatePedHandler(NativeCall* call) {
 // did after a marked body. The game's corpse is made as always; a bot's body is then deleted at once, its ragdoll
 // switched off first (TakeOut, as a leaving body). (Lab word deadwait: the body waits for the game, as before.)
 void KEX_NATIVE_CALL CorpseHandler(NativeCall* call) {
+    // (The body is read before the game's handler runs: a command's result goes where its first argument was.)
+    const uint32_t handle = call->argCount >= 1 ? call->args[0] : 0;
     NativeFn game = g_gameCorpse.load();
     if (game) game(call);
-    const uint32_t handle = call->argCount >= 1 ? call->args[0] : 0;
     const uint32_t slot = SlotOfHandle(handle);
     if (!(handle & 0x80000000u) || !IsBot(slot) || g_leaving || LabOption("deadwait")) return;
     if (!Call(call->thread, kDoesPedExist, handle).Bool()) return;
@@ -779,9 +780,10 @@ void KEX_NATIVE_CALL CorpseHandler(NativeCall* call) {
 // announcer for everyone, the Burst's own effects, its time and its end. A bot sets nothing off in the game, so the
 // event bound for its body is noted here, and BridgeUseStreak raises it.
 void KEX_NATIVE_CALL UseStreakHandler(NativeCall* call) {
+    // (The body is read before the game's handler runs: the event it gives back is written where the body was, lab r359.)
+    const uint32_t handle = call->argCount >= 1 ? call->args[0] : 0;
     NativeFn game = g_gameUseStreak.load();
     if (game) game(call);
-    const uint32_t handle = call->argCount >= 1 ? call->args[0] : 0;
     const uint32_t slot = SlotOfHandle(handle);
     static int seen = 0;
     const bool bot = (handle & 0x80000000u) && IsBot(slot) && call->results[0];
