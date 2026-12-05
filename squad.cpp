@@ -3733,7 +3733,12 @@ bool TakeCover(void* thread, Member& member, uint32_t handle, const Spot& here, 
         const bool reaching = !member.coverIn && now - member.coverSince < kCoverReachMs;
         const bool trial = LabOption("nativecover");  // (the trial keeps it there its whole time, hurt or not: to see the game's cover at work)
         if (now < member.coverUntil && (in || reaching) && (trial || Well(member.health) < kBackOffWell)) return true;
-        if (!member.coverIn && g.coversTried >= kCoversToJudge && !g.coversTaken && !g.coverOff && !LabOption("nativecover")) {
+        if (trial) {
+            Log("squad: native cover: %s leaves after %lu ms: in cover %s, the game's cover task %s, blindfire %s (health %d)", member.name, now - member.coverSince,
+                member.coverIn ? "yes" : "no", member.coverTaskSeen ? "seen running" : "never seen", member.blindSeen ? "seen" : member.blindAsked ? "asked, not seen" : "not asked",
+                member.health);
+        }
+        if (!member.coverIn && g.coversTried >= kCoversToJudge && !g.coversTaken && !g.coverOff && !trial) {
             g.coverOff = true;
             Log("squad: the game's cover task put none of %d bots into cover on this map; it is not tried again in this match", g.coversTried);
         }
@@ -3748,6 +3753,8 @@ bool TakeCover(void* thread, Member& member, uint32_t handle, const Spot& here, 
     if (LabOption("nativecover")) {
         Call(thread, kSetPedCoverTargetPed, handle, targetHandle);
         member.coverTaskSeen = member.blindAsked = member.blindSeen = false;
+        Log("squad: native cover: %s is sent into the game's cover at (%.1f, %.1f, %.1f), health %d, its opponent %.0f m away", member.name, here.x, here.y, here.z,
+            member.health, member.lastDistance);
     }
     Call(thread, kTaskCombatMoveToCoverCoords, handle, here.x, here.y, here.z, targetHandle);
     ++g.coversTried;
