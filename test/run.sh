@@ -22,7 +22,7 @@ failed=0
 for test in settings_test banter_test netpolicy_test walkmap_test nav_test aim_test; do
   (cd "$OUT" && "./$test" | tail -1) || failed=1
 done
-for tool in nav_build survey_map trace_score; do
+for tool in nav_build nav_room survey_map trace_score; do
   if out="$(python3 ../tools/$tool.py --selftest 2>&1)"; then echo "$tool: ${out%%$'\n'*}"; else echo "$tool: FAILED"; echo "$out" | tail -5; failed=1; fi
 done
 for check in lab_gate_test gun_rules_test quit_rules_test; do

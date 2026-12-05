@@ -50,6 +50,7 @@ struct NavCosts {
     float seen = 3.0f;              // when one of the threats sees the place
     float vault = 2.5f;             // a vault, on top of its length (the time it takes); below 0: no vaults
     float guessed = 1.0f;           // a link fighters walked that the survey cannot tell, times its length
+    float tight = 1.0f;             // a link that runs beside a wall (its room), per metre; a third of it with a little more room
     const Spot* threats = nullptr;  // where enemies are known or thought to be
     int threatCount = 0;
     unsigned long now = 0;          // for links left out a while (NavShut)
@@ -60,6 +61,10 @@ struct NavCosts {
 int NavRoute(const Spot& from, const Spot& to, const NavCosts& costs, int* out, int most);
 // The link from one point to the next: its kind, -1 when there is none; for a vault the place it crosses (`via`).
 int NavLinkKind(int a, int b, Spot* via);
+// How far a body walking the straight line of the link from one point to the next is from the nearest wall or drop, at
+// the narrowest (m, from the survey; nav_room.py). Below 0: not known (no link, a link fighters were seen to walk, or
+// nav data from before 2026-12-05).
+float NavLinkRoom(int a, int b);
 // A bot could not get along the link: it is left out of routes, both ways, for this long (four times as long when it was
 // left out once before this match, sixteen times after that). Returns how long it is out from now; a link out already
 // keeps its time.

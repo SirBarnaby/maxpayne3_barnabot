@@ -36,11 +36,13 @@ struct Point {
 struct Link {
     uint32_t to = 0;
     uint8_t kind = 0;
+    uint8_t room = 0;  // survey steps to the nearest wall along its line (nav_room.py; 0 not known)
     float length = 0;  // m
     Spot via{};        // a vault's crossing (NaN otherwise)
 };
 
 struct Data {
+    float step = 0.5f;  // the survey's step (m)
     std::vector<Point> points;
     std::vector<Link> links;
     // The points of each grid cell: cellFirst[c] to cellFirst[c + 1] in cellPoints.
@@ -234,7 +236,7 @@ bool NavOpen(const wchar_t* folder, int level, char* why) {
     const uint32_t version = Take<uint32_t>(at);
     const int32_t fileLevel = Take<int32_t>(at);
     const uint32_t count = Take<uint32_t>(at), linkCount = Take<uint32_t>(at);
-    Take<float>(at);  // (the survey's step)
+    const float step = Take<float>(at);  // (the survey's step: the unit of a link's room)
     if (version != kVersion || fileLevel != level || count == 0 || count > (uint32_t)kMostPoints || linkCount > (uint32_t)kMostLinks ||
         bytes.size() != kHeaderBytes + (size_t)count * kPointBytes + (size_t)linkCount * kLinkBytes) {
         std::snprintf(why, 120, "level%d.nav does not fit (version %u, level %d, %u points, %u links, %zu bytes)", level, version, fileLevel, count,
@@ -242,6 +244,7 @@ bool NavOpen(const wchar_t* folder, int level, char* why) {
         return false;
     }
     Data& d = g_nav;
+    d.step = step > 0.05f && step < 5.0f ? step : 0.5f;
     d.points.resize(count);
     for (Point& p : d.points) {
         p.x = Take<float>(at), p.y = Take<float>(at), p.z = Take<float>(at);
@@ -259,7 +262,7 @@ bool NavOpen(const wchar_t* folder, int level, char* why) {
     for (Link& l : d.links) {
         l.to = Take<uint32_t>(at);
         l.kind = Take<uint8_t>(at);
-        Take<uint8_t>(at);
+        l.room = Take<uint8_t>(at);
         l.length = Take<uint16_t>(at) / 100.0f;
         l.via.x = Take<float>(at), l.via.y = Take<float>(at), l.via.z = Take<float>(at);
     }
@@ -369,6 +372,13 @@ int NavLinkKind(int a, int b, Spot* via) {
     return g_nav.links[(size_t)k].kind;
 }
 
+float NavLinkRoom(int a, int b) {
+    const int k = LinkOf(a, b);
+    if (k < 0 || !g_nav.links[(size_t)k].room) return -1.0f;
+    // (Room 1: the wall is beside the column the line crosses, about half a step from its middle.)
+    return ((float)g_nav.links[(size_t)k].room - 0.5f) * g_nav.step;
+}
+
 unsigned long NavShut(int a, int b, unsigned long now, unsigned long forMs) {
     const unsigned long there = ShutLink(LinkOf(a, b), now, forMs), back = ShutLink(LinkOf(b, a), now, forMs);
     return std::max(there, back);
@@ -434,6 +444,8 @@ int NavRoute(const Spot& from, const Spot& to, const NavCosts& costs, int* out, 
             float perMetre = 1.0f + costs.open * d.points[(size_t)b].open;
             if (SeenByThreat(b, costs)) perMetre += costs.seen;
             if (l.kind == kNavSeen) perMetre += costs.guessed;
+            if (l.room == 1) perMetre += costs.tight;            // (along a wall: bodies scrape and wedge there)
+            else if (l.room == 2) perMetre += costs.tight * 0.3f;
             const float step = l.length * perMetre + (l.kind == kNavVaultLink ? costs.vault : 0.0f);
             const float total = d.cost[(size_t)a] + step;
             if (d.stamp[(size_t)b] == d.search && d.cost[(size_t)b] <= total) continue;

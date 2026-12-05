@@ -27,6 +27,7 @@ const int kMostPoints = 8192;
 struct Way {
     float length = 0;  // metres along the route
     float open = 0;    // metres weighted by how open each point is
+    float tight = 0;   // metres along links that run beside a wall (NavLinkRoom under 0.5 m)
 };
 
 Way Measure(const int* route, int count) {
@@ -36,6 +37,8 @@ Way Measure(const int* route, int count) {
         const float step = Between(a, b);
         way.length += step;
         way.open += step * NavOpenness(route[i]);
+        const float room = NavLinkRoom(route[i - 1], route[i]);
+        if (room >= 0 && room < 0.5f) way.tight += step;
     }
     return way;
 }
@@ -66,7 +69,7 @@ int main(int argc, char** argv) {
         };
         int found = 0, tried = 0;
         std::vector<float> longer;
-        double openShortest = 0, openCalm = 0, msShortest = 0, msCalm = 0, worstMs = 0;
+        double openShortest = 0, openCalm = 0, msShortest = 0, msCalm = 0, worstMs = 0, tightCalm = 0, lengthCalm = 0;
         for (int t = 0; t < kTrips; ++t) {
             const int a = next(), b = next();
             if (a == b) continue;
@@ -80,6 +83,7 @@ int main(int argc, char** argv) {
             const Way w0 = Measure(route, n0);
             NavCosts calm;
             if (const char* open = std::getenv("NAV_OPEN")) calm.open = (float)std::atof(open);  // (to try other costs)
+            if (const char* tight = std::getenv("NAV_TIGHT")) calm.tight = (float)std::atof(tight);
             const int n1 = NavRoute(NavSpot(a), NavSpot(b), calm, route, kMostPoints);
             auto t2 = std::chrono::steady_clock::now();
             if (n1 <= 0) continue;
@@ -89,13 +93,14 @@ int main(int argc, char** argv) {
             msShortest += ms0, msCalm += ms1, worstMs = std::max(worstMs, std::max(ms0, ms1));
             if (w0.length > 1.0f) longer.push_back(w1.length / w0.length);
             openShortest += w0.open, openCalm += w1.open;
+            tightCalm += w1.tight, lengthCalm += w1.length;
         }
         std::sort(longer.begin(), longer.end());
         const float median = longer.empty() ? 0.0f : longer[longer.size() / 2];
         std::printf("level %d: %d points; %d of %d trips found a way (%.1f%%); the calm way is %.2f times as long (median), crosses %.0f%% of the "
-                    "shortest way's open ground; a route takes %.3f ms (shortest) and %.3f ms (calm) on average, %.2f ms at most\n",
+                    "shortest way's open ground, %.0f%% of it beside a wall; a route takes %.3f ms (shortest) and %.3f ms (calm) on average, %.2f ms at most\n",
                     level, NavPoints(), found, tried, tried ? 100.0 * found / tried : 0.0, median, openShortest > 0 ? 100.0 * openCalm / openShortest : 0.0,
-                    found ? msShortest / found : 0.0, found ? msCalm / found : 0.0, worstMs);
+                    lengthCalm > 0 ? 100.0 * tightCalm / lengthCalm : 0.0, found ? msShortest / found : 0.0, found ? msCalm / found : 0.0, worstMs);
         if (found * 100 < tried * 99) ++failed;
     }
     NavClose();

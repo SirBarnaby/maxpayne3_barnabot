@@ -80,7 +80,7 @@ K_WALK, K_VAULT, K_SEEN = 0, 1, 2   # K_SEEN: a way fighters went that the surve
 MAGIC = b"KXNV"
 VERSION = 1
 POINT = struct.Struct("<3fH16s16sIHH")    # x y z flags stand[16] crouch[16] firstLink linkCount piece
-LINK = struct.Struct("<IBBH3f")            # to kind pad length(cm) via x y z
+LINK = struct.Struct("<IBBH3f")            # to kind room length(cm) via x y z (room: nav_room.py, 0 not known)
 HEADER = struct.Struct("<4sIiIIf")         # magic version level points links cell
 
 
@@ -790,6 +790,12 @@ def main(argv) -> int:
                 p[1] |= F_COVER
                 break
     total = write(a.out, lv, points, links, vaults, stand, crouch)
+    # The room a body has along each link (nav_room.py; the plugin keeps tight stretches as route points).
+    import nav_room  # (same folder; it uses this module)
+    data, _level, nav_points, links_at = nav_room.read_nav(a.out)
+    nav_room.apply(data, lv, nav_points, links_at)
+    with open(a.out, "wb") as f:
+        f.write(data)
     open_share = float(np.mean(stand.astype(np.float32) * 0.25 >= 20.0)) if len(points) else 0.0
     print(f"level {lv.level}: {len(points)} points, {total} link ends, {sum(1 for p in points if p[1] & F_COVER)} cover spots; "
           f"sight: median {np.median(stand) * 0.25:.1f} m standing, {np.median(crouch) * 0.25:.1f} m crouching; {open_share:.0%} of looks reach 20 m"

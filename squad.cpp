@@ -2170,6 +2170,17 @@ void RouteTrial(Member& member, const Spot& here, unsigned long now) {
         g.routeStood, g.routeStood);
 }
 
+// Whether the route may run straight on past its point `at` (the order skips it): not where the nav data says a link
+// either side of it runs beside a wall. The points are where their 2 m square has the most room, and a straight line
+// past one along a wall is the line that scraped and wedged bots (owner 2026-12-05: "they run into walls"; 106 links
+// left out in one session). Walk map routes and nav data without the room keep the old rule.
+const float kJoinRoom = 0.6f;  // m from the line to the nearest wall, at least, on both links
+bool RoomToJoin(const Member& member, int at) {
+    if (!member.routeNav || LabOption("noroomcheck") || at < 1 || at + 1 >= member.routeCount) return true;
+    const float before = NavLinkRoom(member.route[at - 1], member.route[at]), after = NavLinkRoom(member.route[at], member.route[at + 1]);
+    return (before < 0 || before >= kJoinRoom) && (after < 0 || after >= kJoinRoom);
+}
+
 // Hands the body the next points of its route as one point route (see kTaskFollowPointRoute). True always: the bot
 // is on its way.
 bool OrderRoute(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
@@ -2220,7 +2231,7 @@ bool OrderRoute(void* thread, Member& member, uint32_t handle, const Spot& here,
         // across a point where it starts or stops to climb (a stair head or foot is walked right up to), and not at
         // all for a bot that got stuck on this route before (then every point is ordered).
         int end = index;
-        while (end + 1 < member.routeCount && !member.careful && Steep(member, end) == Steep(member, end - 1)) {
+        while (end + 1 < member.routeCount && !member.careful && Steep(member, end) == Steep(member, end - 1) && RoomToJoin(member, end)) {
             const Spot beyond = member.routeAt[end + 1];
             bool straight = true;
             for (int i = index; i <= end && straight; ++i) straight = OffLine(member.routeAt[i], from, beyond) <= kRouteStraight;
