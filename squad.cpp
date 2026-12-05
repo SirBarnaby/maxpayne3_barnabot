@@ -712,6 +712,7 @@ struct Member {
     unsigned long anchorUntil = 0, anchorNotBefore = 0;
     unsigned long pushAfter = 0;      // tricks: its grenade goes off then, and it goes in after it
     unsigned long coverSince = 0, coverUntil = 0, coverNotBefore = 0;  // sent into cover then, until then (0: it is not); see TakeCover
+    bool coverTaskSeen = false, blindAsked = false, blindSeen = false;  // (lab word nativecover)
     bool coverIn = false;             // ... and the game has said it is in cover
     Spot huntSpot;                    // tricks: where an opponent it has killed will likely come from, worth going to until huntSpotUntil
     unsigned long huntSpotUntil = 0;
@@ -902,6 +903,12 @@ struct Squad {
     Spot appeared[kSlots];  // where each player's body last appeared (appearedKnown)
     bool appearedKnown[kSlots] = {};
     int coversTried = 0, coversTaken = 0;  // TakeCover in this match: bots sent into cover, and those the game then said were in cover
+    // Native trials (lab words nativecover, navtrial): the game's own cover task's word that it runs, blindfire asked and seen; the nav mesh trial's step.
+    int coverTaskSeen = 0, blindAsked = 0, blindSeen = 0;
+    int navTrial = 0;
+    uint32_t navTrialSlot = 0;
+    unsigned long navTrialAt = 0;
+    Spot navTrialFrom, navTrialTo;
     bool coverOff = false;                 // ... the game's cover task does nothing for bots here
     bool regenerates = false;  // the match's rule: a player's health comes back (so no painkillers at the start)
     bool specialsLooked = false;  // found, or given up (the table is looked for again for a while: the mode script fills it after the match starts)
@@ -1542,6 +1549,7 @@ void MatchBulletSpeed(void* thread, uint32_t handle) {
 // A new body's settings, once it has had a moment in the world: its side, how the game's fight AI handles it (as
 // the game's own bot script sets its bot), and its weapon.
 bool NoNavMesh();
+void NativeCoverSetUp(void* thread, const Member& member, uint32_t handle);
 
 void Arm(void* thread, Member& member, uint32_t handle, const Spot& here) {
     SlotInfo mine;
@@ -1555,6 +1563,7 @@ void Arm(void* thread, Member& member, uint32_t handle, const Spot& here) {
     Call(thread, kSetPedPathCanUseClimbovers, handle, 1);
     Call(thread, kSetPedCombatRange, handle, kNearRange);
     Call(thread, kSetPedCombatRangeMin, handle, kCombatRangeMin);
+    NativeCoverSetUp(thread, member, handle);
     const Weapon* wanted = member.wanted ? member.wanted : WeaponWanted(member);  // (a body taken over has none chosen)
     const bool loaded = Call(thread, kHasWeaponLoaded, wanted->hash).Bool();
     member.weapon = loaded ? wanted : &kWeapons[0];
@@ -3624,16 +3633,96 @@ bool FightPlace(const Spot& here, unsigned long now, Spot* where) {
 const float kCoverBelow = 0.55f;
 const unsigned long kCoverMs = 7000, kCoverReachMs = 3000, kCoverAgainMs = 12000;
 const int kCoversToJudge = 4;
+// ---- Native trials (lab words) --------------------------------------------------------------------------------
+// nativecover: the game's cover task with what its story enemies have and these bodies never had: the cover clips
+// loaded for the body (SET_PED_TO_LOAD_COVER), a cover search radius, its opponent as the cover target; once in cover
+// it is asked to blindfire. Counted, so a lab match tells whether the game's own cover can serve the bots.
+// navtrial: whether the game's nav mesh is there for these bodies: its regions' word, a request for all of it, and
+// one bot's nav mesh order followed for eight seconds (the game's own bot script walks on it, payne_mp_bot).
+const uint32_t kSetPedToLoadCover = 0xCF94BA97, kSetPedMaxCoverSearchRadius = 0x69B6D9F0, kSetPedCoverTargetPed = 0x895736EF,
+               kIsPedUsingMp3CoverTask = 0x3ACBC86C, kSetPedCoverRequestBlindfire = 0x9FF457F8, kIsPedBlindfiringInCover = 0x12A8D4BA,
+               kSetPedCanPeekInCover = 0xC1DAE216, kAreAllNavmeshRegionsLoaded = 0x34C4E789, kLoadAllPathNodes = 0xC66E28C3,
+               kGetNavmeshRouteDistanceRemaining = 0xD9281778;
+const float kNativeCoverRadius = 20.0f;
+const unsigned long kBlindAfterMs = 1200;
+
+void NativeCoverSetUp(void* thread, const Member& member, uint32_t handle) {
+    if (!LabOption("nativecover")) return;
+    const bool loads = Call(thread, kSetPedToLoadCover, handle, 1).ok;
+    const bool radius = Call(thread, kSetPedMaxCoverSearchRadius, handle, kNativeCoverRadius).ok;
+    const bool peeks = Call(thread, kSetPedCanPeekInCover, handle, 1).ok;
+    if (member.lives <= 1) Log("squad: native cover: %s: cover clips %s, search radius %s, peeking %s", member.name, loads ? "asked" : "refused",
+                               radius ? "set" : "refused", peeks ? "allowed" : "refused");
+}
+
+void NavTrialStep(void* thread, Member& member, uint32_t handle, unsigned long now) {
+    Squad& q = g;
+    if (q.navTrial >= 3 || (q.navTrial && member.slot != q.navTrialSlot && q.navTrial != 1)) return;
+    if (q.navTrial == 0) {
+        const CommandResult before = Call(thread, kAreAllNavmeshRegionsLoaded);
+        const CommandResult load = Call(thread, kLoadAllPathNodes, 1);
+        Log("squad: nav trial: all nav mesh regions loaded: %s; asked to load all path nodes: %s", !before.ok ? "no answer" : before.Bool() ? "yes" : "no",
+            !load.ok ? "no answer" : load.Bool() ? "yes" : "no");
+        q.navTrial = 1, q.navTrialAt = now;
+        return;
+    }
+    if (q.navTrial == 1) {
+        if (now - q.navTrialAt < 3000 || member.hurt || q.placeCount < 2) return;
+        const Spot here = Where(thread, handle);
+        int farthest = -1;
+        for (int i = 0; i < q.placeCount; ++i) {
+            if (farthest < 0 || Between(q.places[i], here) > Between(q.places[farthest], here)) farthest = i;
+        }
+        if (farthest < 0 || Between(q.places[farthest], here) < 15.0f) return;
+        const CommandResult after = Call(thread, kAreAllNavmeshRegionsLoaded);
+        q.navTrialFrom = here, q.navTrialTo = q.places[farthest], q.navTrialSlot = member.slot;
+        Call(thread, kClearPedTasksImmediately, handle);
+        Call(thread, kTaskFollowNavMeshToCoord, handle, q.navTrialTo.x, q.navTrialTo.y, q.navTrialTo.z, 2, 20000, 0.25f, 0, 0);
+        member.holdUntil = now + 8500, member.lastOrder = now;
+        Log("squad: nav trial: regions loaded now: %s; %s is sent by the nav mesh from (%.1f, %.1f, %.1f) to (%.1f, %.1f, %.1f), %.0f m",
+            !after.ok ? "no answer" : after.Bool() ? "yes" : "no", member.name, here.x, here.y, here.z, q.navTrialTo.x, q.navTrialTo.y, q.navTrialTo.z,
+            Between(here, q.navTrialTo));
+        q.navTrial = 2, q.navTrialAt = now;
+        return;
+    }
+    if (now - q.navTrialAt < 1000) return;
+    q.navTrialAt = now;
+    uint32_t* distanceCell = nullptr;
+    uint32_t* doneCell = nullptr;
+    const uint32_t distance = ScriptCell(0, &distanceCell), done = ScriptCell(0, &doneCell);
+    int answer = -1;
+    float left = -1.0f;
+    if (distance && done) {
+        answer = Call(thread, kGetNavmeshRouteDistanceRemaining, handle, distance, done).Int();
+        memcpy(&left, distanceCell, sizeof left);
+    }
+    const Spot here = Where(thread, handle);
+    Log("squad: nav trial: %s is %.1f m from its start, %.1f m from the goal; the game's route: answer %d, %.1f m left, finished %u", member.name,
+        Between(here, q.navTrialFrom), Between(here, q.navTrialTo), answer, left, doneCell ? *doneCell : 0u);
+    if (now >= member.holdUntil) {
+        q.navTrial = 3;
+        member.lastOrder = 0;
+    }
+}
+
 bool TakeCover(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t targetHandle, unsigned long now) {
     if (member.coverUntil) {
         const bool in = Call(thread, kIsPedInCover, handle).Bool();
+        if (LabOption("nativecover")) {
+            if (!member.coverTaskSeen && Call(thread, kIsPedUsingMp3CoverTask, handle).Bool()) member.coverTaskSeen = true, ++g.coverTaskSeen;
+            if (in && !member.blindAsked && now - member.coverSince >= kBlindAfterMs) {
+                Call(thread, kSetPedCoverRequestBlindfire, handle);
+                member.blindAsked = true, ++g.blindAsked;
+            }
+            if (member.blindAsked && !member.blindSeen && Call(thread, kIsPedBlindfiringInCover, handle).Bool()) member.blindSeen = true, ++g.blindSeen;
+        }
         if (in && !member.coverIn) {
             member.coverIn = true;
             if (++g.coversTaken <= 5) Log("squad: %s is in cover %lu ms after it was sent (health %d)", member.name, now - member.coverSince, member.health);
         }
         const bool reaching = !member.coverIn && now - member.coverSince < kCoverReachMs;
         if (now < member.coverUntil && (in || reaching) && Well(member.health) < kBackOffWell) return true;
-        if (!member.coverIn && g.coversTried >= kCoversToJudge && !g.coversTaken && !g.coverOff) {
+        if (!member.coverIn && g.coversTried >= kCoversToJudge && !g.coversTaken && !g.coverOff && !LabOption("nativecover")) {
             g.coverOff = true;
             Log("squad: the game's cover task put none of %d bots into cover on this map; it is not tried again in this match", g.coversTried);
         }
@@ -3645,6 +3734,10 @@ bool TakeCover(void* thread, Member& member, uint32_t handle, const Spot& here, 
     // (A co-op partner takes cover whatever its skill: Dead Men Walking's enemies fight from cover too.)
     if (g.coverOff || LabOption("nocover") || (member.skill - kSkills < 3 && !g.md.coop) || member.special || now < member.coverNotBefore) return false;
     if (!member.lastClear || !member.health || Well(member.health) >= kCoverBelow) return false;
+    if (LabOption("nativecover")) {
+        Call(thread, kSetPedCoverTargetPed, handle, targetHandle);
+        member.coverTaskSeen = member.blindAsked = member.blindSeen = false;
+    }
     Call(thread, kTaskCombatMoveToCoverCoords, handle, here.x, here.y, here.z, targetHandle);
     ++g.coversTried;
     member.coverSince = now;
@@ -4699,6 +4792,7 @@ void WorkOn(void* thread, Member& member, unsigned long now) {
             }
             if (DamageWatch(thread, member, handle, now) && MindOn()) MindHit(thread, member, handle, now);
             MindTick(thread, member, handle, member.at, now);
+            if (LabOption("navtrial")) NavTrialStep(thread, member, handle, now);
             // (In a shoot-out a bot thinks twice as often: its moves between bursts are short.)
             if (now - member.lastThink >= (member.doing == Doing::Shooting ? kThinkEveryMs / 2 : kThinkEveryMs) || (member.thinkAt && now >= member.thinkAt)) {
                 Think(thread, member, handle, now);
@@ -5133,7 +5227,10 @@ void Summary() {
         Log("squad: shoot-outs of that match: %d move(s) between bursts, %.0f m in all; %d got the bot nowhere, during %d the opponent lost health, in %d the bot was seen firing, %d time(s) there was no room to move%s",
             g.moves, g.movedMetres, g.movesNowhere, g.movesThatHurt, g.movesFired, g.movesNoRoom, g.movePlain ? "; plain walks were used" : "");
     }
-    if (g.coversTried) Log("squad: cover in that match: %d bot(s) sent, %d got into cover", g.coversTried, g.coversTaken);
+    if (g.coversTried) {
+        Log("squad: cover in that match: %d bot(s) sent, %d got into cover; the game's cover task seen running %d time(s), blindfire asked %d time(s), "
+            "seen %d time(s)%s", g.coversTried, g.coversTaken, g.coverTaskSeen, g.blindAsked, g.blindSeen, LabOption("nativecover") ? " (native cover trial)" : "");
+    }
     if (g.armed) {
         Log("squad: new bodies in that match: %d armed, %d of them before %lu s as the game had their weapon loaded; armed %.1f s after they came on average; "
             "%d had another weapon in their hand a moment later and were given theirs again",
