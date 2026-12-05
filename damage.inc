@@ -131,8 +131,10 @@ const uint32_t kAddShot = 0x830960;  // cdecl (victim, shooter, damage, part, co
 const char kAddShotBytes[] = "55 8B EC 83 E4 F0 51 83 7D 0C 00 53 8B 5D 08 56 57 0F 85 08 01 00 00 80 BB ?? ?? ??";
 const uint32_t kGameClock = 0x146C454;  // the game's own clock in ms, as its shot records take it (read only)
 const uint32_t kRecordDamagedByPed = 0xEA58F6FB, kRecordClearDamageEntity = 0xBDB4D36B, kSlotToPlayerNumber = 0x18E183E8;
-// The game's parts of the body for the record, by how high the hit sat (legs, hips, chest, head).
-const int kRecordPart[4] = {1, 0, 8, 10};
+// The game's parts of the body for the record, by how high the hit sat (legs, hips, chest, head). Lab r358 (hitmarkdrill,
+// deathshot): part 1 marks the upper leg on the dead screen's figure, part 0 marks nothing; chest and head are guesses
+// still.
+const int kRecordPart[4] = {1, 1, 8, 10};
 const unsigned long kDeathShotMs = 2500;
 
 int RecordPart(void* thread, uint32_t player, int bone) {
