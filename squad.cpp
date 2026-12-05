@@ -905,7 +905,7 @@ struct Squad {
     int coversTried = 0, coversTaken = 0;  // TakeCover in this match: bots sent into cover, and those the game then said were in cover
     // Native trials (lab words nativecover, navtrial): the game's own cover task's word that it runs, blindfire asked and seen; the nav mesh trial's step.
     int coverTaskSeen = 0, blindAsked = 0, blindSeen = 0;
-    int navTrial = 0;
+    int navTrial = 0, navTrialTries = 0;
     uint32_t navTrialSlot = 0;
     unsigned long navTrialAt = 0;
     Spot navTrialFrom, navTrialTo;
@@ -3644,6 +3644,7 @@ const uint32_t kSetPedToLoadCover = 0xCF94BA97, kSetPedMaxCoverSearchRadius = 0x
                kSetPedCanPeekInCover = 0xC1DAE216, kAreAllNavmeshRegionsLoaded = 0x34C4E789, kLoadAllPathNodes = 0xC66E28C3,
                kGetNavmeshRouteDistanceRemaining = 0xD9281778;
 const float kNativeCoverRadius = 20.0f;
+const int kNavTrialTries = 4;
 const unsigned long kBlindAfterMs = 1200;
 
 void NativeCoverSetUp(void* thread, const Member& member, uint32_t handle) {
@@ -3658,6 +3659,12 @@ void NativeCoverSetUp(void* thread, const Member& member, uint32_t handle) {
 void NavTrialStep(void* thread, Member& member, uint32_t handle, unsigned long now) {
     Squad& q = g;
     if (q.navTrial >= 3 || (q.navTrial && member.slot != q.navTrialSlot && q.navTrial != 1)) return;
+    if (q.navTrial == 2 && (member.hurt || member.step != Step::Fighting)) {
+        // (It went down on the way: what it did is no answer. Another try, with whoever comes next.)
+        Log("squad: nav trial: %s went down on the way; tried again (%d of %d)", member.name, q.navTrialTries, kNavTrialTries);
+        q.navTrial = q.navTrialTries >= kNavTrialTries ? 3 : 1, q.navTrialAt = now;
+        return;
+    }
     if (q.navTrial == 0) {
         const CommandResult before = Call(thread, kAreAllNavmeshRegionsLoaded);
         const CommandResult load = Call(thread, kLoadAllPathNodes, 1);
@@ -3667,7 +3674,7 @@ void NavTrialStep(void* thread, Member& member, uint32_t handle, unsigned long n
         return;
     }
     if (q.navTrial == 1) {
-        if (now - q.navTrialAt < 3000 || member.hurt || q.placeCount < 2) return;
+        if (now - q.navTrialAt < 3000 || member.hurt || member.step != Step::Fighting || member.lastClear || q.placeCount < 2) return;
         const Spot here = Where(thread, handle);
         int farthest = -1;
         for (int i = 0; i < q.placeCount; ++i) {
@@ -3682,7 +3689,7 @@ void NavTrialStep(void* thread, Member& member, uint32_t handle, unsigned long n
         Log("squad: nav trial: regions loaded now: %s; %s is sent by the nav mesh from (%.1f, %.1f, %.1f) to (%.1f, %.1f, %.1f), %.0f m",
             !after.ok ? "no answer" : after.Bool() ? "yes" : "no", member.name, here.x, here.y, here.z, q.navTrialTo.x, q.navTrialTo.y, q.navTrialTo.z,
             Between(here, q.navTrialTo));
-        q.navTrial = 2, q.navTrialAt = now;
+        q.navTrial = 2, q.navTrialAt = now, ++q.navTrialTries;
         return;
     }
     if (now - q.navTrialAt < 1000) return;
@@ -3700,7 +3707,10 @@ void NavTrialStep(void* thread, Member& member, uint32_t handle, unsigned long n
     Log("squad: nav trial: %s is %.1f m from its start, %.1f m from the goal; the game's route: answer %d, %.1f m left, finished %u", member.name,
         Between(here, q.navTrialFrom), Between(here, q.navTrialTo), answer, left, doneCell ? *doneCell : 0u);
     if (now >= member.holdUntil) {
-        q.navTrial = 3;
+        // (Moved well on toward the goal: the nav mesh carries these bodies here. Else another try, at most a few.)
+        const bool carried = Between(here, q.navTrialTo) < Between(q.navTrialFrom, q.navTrialTo) - 10.0f;
+        Log("squad: nav trial: try %d: %s", q.navTrialTries, carried ? "the nav mesh carried the bot on toward its goal" : "the bot got no nearer its goal");
+        q.navTrial = carried || q.navTrialTries >= kNavTrialTries ? 3 : 1, q.navTrialAt = now;
         member.lastOrder = 0;
     }
 }
@@ -4417,6 +4427,15 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         return;
     }
     PerfSlowMark("the grenade");
+    // (The native cover trial hands hurt bots to the game's cover task before their own hiding.)
+    const bool nativeFirst = LabOption("nativecover") && !g.runAndStun;
+    if (nativeFirst && TakeCover(thread, member, handle, here, targetHandle, now)) {
+        ToolkitStand(thread, member, handle);
+        member.doing = Doing::Shooting;
+        member.target = target;
+        member.moveUntil = 0;
+        return;
+    }
     if (Hides(thread, member, handle, here, target, targetHandle, now) ||
         (!g.runAndStun && GoesToHide(thread, member, handle, here, target, targetHandle, now))) {
         ToolkitStand(thread, member, handle);
@@ -4425,7 +4444,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         return;
     }
     PerfSlowMark("hiding");
-    if (!(g.runAndStun) && TakeCover(thread, member, handle, here, targetHandle, now)) {
+    if (!(g.runAndStun) && !nativeFirst && TakeCover(thread, member, handle, here, targetHandle, now)) {
         ToolkitStand(thread, member, handle);
         member.doing = Doing::Shooting;
         member.target = target;
