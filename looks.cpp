@@ -266,15 +266,19 @@ uint32_t LookForBot(void* thread, uint32_t botSlot, int number, LookSide side, u
             else if (HasEntry(manager, SlotHash(i), sex)) gangs[gangCount++] = {i, sex};
         }
     }
-    // Bots take turns: a gang fighter, a character, and so on, each list walked in steps that spread the looks. On the
-    // human's side of Payne Killer (the human's look not known yet): gang fighters only.
-    const bool gang = peopleCount == 0 || (gangCount > 0 && (number % 2 == 0 || side == LookSide::HumansSide));
+    // Bots take turns: three gang fighters, then a character, and so on, each list walked in steps that spread the
+    // looks. The characters are the game's own (Max, Passos and the story's people, the classic ones such as Nicole
+    // Horne from the game's Classic Multiplayer Character Pack): one bot in four wears one, so a match looks like the gangs' fight it is
+    // (owner 2026-12-05: half the bots were story people he did not know). On the human's side of Payne Killer (the
+    // human's look not known yet): gang fighters only.
+    const bool gang = peopleCount == 0 || (gangCount > 0 && (number % 4 != 3 || side == LookSide::HumansSide));
     const Choice* list = gang ? gangs : people;
     const int count = gang ? gangCount : peopleCount;
     if (count == 0) return 0;
     int step = kLookStep;
     while (count % step == 0) ++step;
-    int at = (number / 2 * step + (gang ? 0 : kLookStart)) % count;
+    const int turn = gang ? number - number / 4 : number / 4;  // this bot's place among those of its list
+    int at = (turn * step + (gang ? 0 : kLookStart)) % count;
     // The game loads a few avatars at a time: when its list is nearly full, a look that is in it already.
     const bool full = At<int32_t>(manager + kMgrPreloadCount) >= kMostPreloaded - kPreloadsLeftFree;
     for (int tried = 0; full && tried < count && !Preloaded(manager, Record(manager, list[at].index, list[at].sex)); ++tried) at = (at + 1) % count;
