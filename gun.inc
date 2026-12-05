@@ -17,6 +17,11 @@
 // fight leg is given the sprint.
 
 const uint32_t kShootSingleBullet = 0xCB7415AC;  // SHOOT_SINGLE_BULLET_BETWEEN_COORDS (x1, y1, z1, x2, y2, z2, damage, 1, weapon, owner)
+// Real fire trial (lab words realfire, forcefire): the game fires the bot's own gun for a shot instead of the plugin's
+// bullet, so the gun's flash, recoil, sound and magazine are its own. Each trial shot is checked a moment later: did
+// the gun's rounds go down, did the game say the body was shooting.
+const uint32_t kSetPedShootsAtCoord = 0xFD64EAE5, kRealForceFire = 0x7FD3A5E9, kRealAmmoInWeapon = 0x0C755733;  // (FORCE_FIRE, GET_AMMO_IN_PED_WEAPON as dive.inc, toolkit.inc)
+const unsigned long kRealFireLookMs = 150;
 const float kGunCone = 30.0f;          // degrees: the gun is on a place this near the way the body faces
 const float kFaceCone = 35.0f;         // ... and a roll, a dive or a throw goes only from a body facing this near its way
 const float kGunAhead = 0.5f;          // the muzzle this far in front of the body's place, the way it faces
@@ -98,6 +103,18 @@ bool GunShot(void* thread, Member& member, const GunAim& gun, const Spot* aims, 
     if (count <= 0 || !member.weapon || !(MindOff(gun.heading, HeadingTo(gun.from, aims[0])) <= kGunCone)) return false;
     Spot muzzle{0.0f, 0.0f, gun.from.z + (height > 0 ? height : member.tk.crouched ? kGunUpCrouched : kGunUp)};
     LookPoint(gun.heading, gun.from.x, gun.from.y, &muzzle.x, &muzzle.y, kGunAhead);
+    const bool real = LabOption("realfire") || LabOption("forcefire");
+    if (real && !member.mi.realFireAt) {
+        Mind& rm = member.mi;
+        rm.realAmmo = Call(thread, kRealAmmoInWeapon, gun.handle, member.weapon->hash).Int();
+        const CommandResult asked = LabOption("realfire") ? Call(thread, kSetPedShootsAtCoord, gun.handle, aims[0].x, aims[0].y, aims[0].z)
+                                                          : Call(thread, kRealForceFire, gun.handle);
+        rm.realFireAt = now ? now : 1;
+        ++g.mi.realAsked;
+        if (!asked.ok) ++g.mi.realRefused;
+        ++g.mi.gunFired;
+        return true;
+    }
     for (int i = 0; i < count; ++i) {
         // (On past the place aimed at, along the same line: the game's bullet ends where it is told.)
         const Spot& aim = aims[i];

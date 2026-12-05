@@ -22,6 +22,8 @@ struct Mind {
     // Run and gun: the next shot, the rounds left in the magazine, the reload under way, the frame of its last forced
     // shot (to see whether the game fired it), and the short pause of the weakest bots' bursts.
     unsigned long nextShotAt = 0, reloadUntil = 0;
+    unsigned long realFireAt = 0;       // a real fire trial shot then, to be checked (gun.inc); 0: none
+    int realAmmo = 0;                   // ... and the gun's rounds before it
     unsigned long gunHeldSince = 0;     // a shot held back since then, its gun not on the place yet (gun.inc); 0: none
     int magLeft = 0, burstLeft = 0;
     uint32_t forcedFrame = 0;
@@ -134,6 +136,7 @@ struct MindMatch {
     // asked for (within kGunCone, 60, 90 degrees, more: all but the first were held back until the body had turned),
     // those of them fired after a wait and the sum of their waits, and the bullets fired.
     int gunLooks[4] = {}, gunWaited = 0, gunFired = 0;
+    int realAsked = 0, realRefused = 0, realRounds = 0, realShooting = 0, realLooked = 0;  // (the real fire trial)
     unsigned long gunWaitMs = 0;
     // The rolls, dives and throws given up because the body did not face the right way (it is never turned at once;
     // FacesFor), and the throws for which it was turned to its opponent with the game's aim first.
@@ -151,7 +154,7 @@ struct MindMatch {
     // The rework's situations: aimed shots from a crouch at an opponent that had not noticed the bot (2; cut short when
     // it did), ways out of the line of someone unseen who hit it (3), and turns to a more urgent opponent among several
     // in sight (5).
-    int unnoticedLegs = 0, steadyCut = 0, evadesOwed = 0, urgentSwitches = 0, pushLegs = 0;
+    int unnoticedLegs = 0, steadyCut = 0, evadesOwed = 0, urgentSwitches = 0, pushLegs = 0, adsLegs = 0;
     // The aim model (M4): its bullets, the sum of their errors over a steady one's, of the opponents' speeds across the
     // line of fire, and of the bots' own speeds; bullets aimed at the head, thrown off by a turn back, by a hit just
     // taken, fired at an opponent out of sight (suppressing); reactions to a new opponent (and their time), of them
