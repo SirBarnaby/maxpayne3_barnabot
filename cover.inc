@@ -162,18 +162,19 @@ struct DrillClip {
     AnimDict dict;
     const char* clip;
     ClipWay way;
+    bool duck;  // the body told to duck first (as in low cover)
 };
 const DrillClip kCoverDrill[] = {
-    {kAnimDefaultCover, "mped_dflt_cvr_edge_left_low_hide", ClipWay::Loop},
-    {kAnimDefaultCover, "mped_dflt_cvr_edgebfire_left_low_po_start_45", ClipWay::Hold},
-    {kAnimDefaultCover, "mped_dflt_cvr_edge_right_low_hide", ClipWay::Loop},
-    {kAnimDefaultCover, "mped_dflt_cvr_edgebfire_right_low_po_start_45", ClipWay::Hold},
-    {kAnimDefaultCover, "mped_dflt_cvr_lean_left_hi_hide", ClipWay::Loop},
-    {kAnimDefaultCover, "mped_dflt_cvr_leanbfire_left_hi_po_start_60", ClipWay::Hold},
-    {kAnimRifleCover, "mped_rifle_cvr_edge_left_low_hide", ClipWay::Loop},
-    {kAnimRifleCover, "mped_rifle_cvr_edgebfire_left_low_po_start_45", ClipWay::Hold},
-    {kAnimDefaultCore, "mped_dflt_vault_thin_medhigh_aimfwd", ClipWay::Once},
-    {kAnimPistolCore, "mped_pstl_climb_low_75cm_l_start_fwd", ClipWay::Once},
+    {kAnimDefaultCover, "mped_dflt_cvr_edge_left_low_hide", ClipWay::Loop, true},
+    {kAnimDefaultCover, "mped_dflt_cvr_edgebfire_left_low_po_start_45", ClipWay::Hold, true},
+    {kAnimDefaultCover, "mped_dflt_cvr_edgebfire_left_low_po_setl_45", ClipWay::Loop, true},
+    {kAnimDefaultCover, "mped_dflt_cvr_edgebfire_left_low_po_setl_45", ClipWay::Loop, false},
+    {kAnimDefaultCover, "mped_dflt_cvr_edgepeek_left_low_po_start", ClipWay::Hold, true},
+    {kAnimDefaultCover, "mped_dflt_cvr_lean_left_hi_hide", ClipWay::Loop, false},
+    {kAnimDefaultCover, "mped_dflt_cvr_leanbfire_left_hi_po_setl_60", ClipWay::Loop, false},
+    {kAnimDefaultCover, "mped_dflt_cvr_left_low_idle_holsters", ClipWay::Loop, true},
+    {kAnimDefaultCore, "mped_dflt_vault_thin_medhigh_aimfwd", ClipWay::Once, false},
+    {kAnimPistolCore, "mped_pstl_climb_low_75cm_l_start_fwd", ClipWay::Once, false},
 };
 const int kCoverDrillCount = (int)(sizeof kCoverDrill / sizeof kCoverDrill[0]);
 const unsigned long kDrillFirstMs = 20000, kDrillClipMs = 4000, kDrillShotAMs = 1100, kDrillShotBMs = 2500;
@@ -212,8 +213,9 @@ void CoverDrillTick(void* thread, uint32_t player, unsigned long now) {
     }
     const DrillClip& next = kCoverDrill[tk.coverDrill];
     Call(thread, kClearPedTasksImmediately, handle);
+    Call(thread, kSetPedDucking, handle, next.duck ? 1 : 0);
     const bool played = g.tk.animReady[next.dict] && PlayDiveClip(thread, handle, next.dict, next.clip, next.way);
-    Log("squad: coverdrill %d: %s on %s: %s", tk.coverDrill, next.clip, bot->name, played ? "playing" : g.tk.animReady[next.dict] ? "refused" : "dictionary not loaded");
+    Log("squad: coverdrill %d: %s%s on %s: %s", tk.coverDrill, next.clip, next.duck ? " (ducked)" : "", bot->name, played ? "playing" : g.tk.animReady[next.dict] ? "refused" : "dictionary not loaded");
     ++tk.coverDrill;
     tk.coverDrillAt = now;
     shotsTaken = 0;
