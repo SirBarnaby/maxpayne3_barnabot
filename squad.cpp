@@ -30,6 +30,7 @@
 #include "tracefile.h"
 #include "nav.h"
 #include "walkmap.h"
+#include "worldprobe.h"
 
 namespace kex {
 
@@ -763,6 +764,8 @@ struct Member {
     unsigned long hopAt = 0;
     int hops = 0;
     bool careful = false;         // after getting stuck on a route: point by point, no straight stretches
+    unsigned long asideAt = 0;    // when it last stepped aside from what stopped it on a nav link (Unstick)
+    bool asideDue = false;        // stopped on a nav link for the first time a while: a step aside before the link is left out
     bool exploreOnTrail = false;
     unsigned long legSince = 0;   // when the present exploring goal was chosen
     unsigned long leaveAloneUntil[kSlots] = {};  // per slot: an opponent it could not reach is left alone until then
@@ -834,6 +837,7 @@ struct Squad {
     int level = 0;        // the game's number for the level of this match
     unsigned long lastFeed = 0, lastSave = 0;
     int looksLogged = 0, linksLogged = 0, circlesLogged = 0;
+    int asides = 0;                                   // steps aside from what stopped a bot on a nav link (StepAside)
     int navRoutes = 0, navNoRoute = 0, navShut = 0;  // routes on the nav data this match: found, not found, links left out
     int noWayAgain = 0;                               // ways not looked for again, as they were just found missing
     bool chatty = false;  // lab aid: every exploring decision is logged
@@ -2428,6 +2432,12 @@ bool FollowTrail(void* thread, Member& member, uint32_t handle, const Spot& here
     return true;
 }
 
+// Steps aside (StepAside): level lines this long, a step this long, at this height over the floor, and no step with
+// less room than this; a link it is stopped on again within kAsideForgetMs is left out.
+const float kAsideLook = 1.5f, kAsideStep = 0.8f, kAsideHeight = 0.9f, kAsideLeast = 1.0f;
+const unsigned long kAsideForgetMs = 15000;
+bool StepAside(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now);
+
 // The bot got nowhere on its route: the link it was on is taken out of the walk map (on the nav data: out of routes for
 // a while), and the route is planned again.
 void DropLink(Member& member, const Spot& here, unsigned long now) {
@@ -2455,6 +2465,12 @@ void DropLink(Member& member, const Spot& here, unsigned long now) {
         const bool cutCorner = !member.careful && off > kOnLine;
         member.careful = true;
         if (!onLink || cutCorner) return;
+        // The first time a while: the bot steps aside, to the side with room, and goes on point by point (Unstick).
+        // A link is left out only when that did not help: on 2026-12-05 the owner's matches left 106 links out.
+        if (!member.asideAt || now - member.asideAt > kAsideForgetMs) {
+            member.asideDue = true;
+            return;
+        }
         float dx = to.x - here.x, dy = to.y - here.y;
         if (dx * dx + dy * dy < kBlockedAhead * kBlockedAhead) dx = to.x - at.x, dy = to.y - at.y;  // (at the link's end: its way)
         const float length = std::sqrt(dx * dx + dy * dy);
@@ -2589,6 +2605,47 @@ void CarryFrame(void* thread, unsigned long now) {
     }
 }
 
+// A step aside from what stopped the bot on its way (batch 2, 2026-12-05): level lines at hip height to both sides,
+// slant ahead and back, and a short walk toward the one with the most room (sides first). The game's own probe sees the
+// level's walls; a prop it does not see stops the bot again, and the link is left out then (DropLink). False when the
+// probe cannot be used or every way is shut.
+bool StepAside(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
+    if (LabOption("noaside")) return false;
+    // The way it was going: to its next route point, else the way it faces.
+    float way = Call(thread, kGetPedHeading, handle).Float() * 0.0174533f;
+    if (member.routeNext < member.routeCount && BetweenFlat(here, member.routeAt[member.routeNext]) > 0.2f) {
+        const Spot to = member.routeAt[member.routeNext];
+        way = std::atan2(-(to.x - here.x), to.y - here.y);
+    }
+    const float turns[] = {1.5708f, -1.5708f, 0.7854f, -0.7854f, 2.3562f, -2.3562f};  // (sides, slant ahead, slant back)
+    float bestRoom = 0, bestAngle = 0;
+    for (const float turn : turns) {
+        const float angle = way + turn;
+        const float dx = -std::sin(angle), dy = std::cos(angle);
+        const float from[3] = {here.x, here.y, here.z - kNavBody + kAsideHeight};
+        const float to[3] = {from[0] + dx * kAsideLook, from[1] + dy * kAsideLook, from[2]};
+        LineHit hit;
+        const int met = LineProbe(from, to, kProbeLevel, &hit);
+        if (met < 0) return false;
+        const float room = met ? std::sqrt((hit.x - from[0]) * (hit.x - from[0]) + (hit.y - from[1]) * (hit.y - from[1])) : kAsideLook;
+        if (room > bestRoom + 0.2f) bestRoom = room, bestAngle = angle;  // (the first, the sides, wins a near tie)
+    }
+    if (bestRoom < kAsideLeast) return false;
+    const Spot to{here.x - std::sin(bestAngle) * kAsideStep, here.y + std::cos(bestAngle) * kAsideStep, here.z};
+    Call(thread, kTaskGoStraightToCoord, handle, to.x, to.y, to.z, kSlowPace, 3000);
+    member.asideAt = now;
+    member.lastOrder = now;
+    member.holdUntil = now + kStepAsideMs;
+    member.orderedCount = 0;
+    member.legSince = member.standSince = member.moveSince = now;
+    ++g.asides;
+    if (g.asides <= 12 || LabOption("routelog")) {
+        Log("squad: %s was stopped on its way at (%.1f, %.1f, %.1f) and steps aside %.1f m (%.1f m of room that way), then goes on point by point", member.name,
+            here.x, here.y, here.z, kAsideStep, bestRoom);
+    }
+    return true;
+}
+
 // Counts one more time that the bot got nowhere. True when it jumps or was put back at its spawn spot (then nothing
 // else is ordered in this thought). `onRoute`: it was going along its route (a route kept from before, while it went
 // another way, is not to blame).
@@ -2602,6 +2659,10 @@ bool Unstick(void* thread, Member& member, uint32_t handle, bool onRoute, unsign
     // Wedged: it has not moved a step since the last time it got nowhere (bodies get caught beside a kerb or between
     // things, and no order or jump frees them). It is set on the nearest point of the walk map, a place where a
     // body has stood.
+    if (member.asideDue) {
+        member.asideDue = false;
+        if (StepAside(thread, member, handle, here, now)) return true;
+    }
     const bool wedged = member.stalls > 1 && now - member.stallAt <= kWedgedMs && Between(here, member.stallSpot) <= kWedged && !EverybodyHeld(now);
     member.stallSpot = here;
     member.stallAt = now;
@@ -5062,9 +5123,10 @@ void Summary() {
             g.armed, g.armedEarly, kArmAfterMs / 1000, (float)g.armedMs / 1000.0f / (float)g.armed, g.handFixes);
     }
     if (NavReady()) {
-        Log("squad: nav data in that match: %d route(s) found on it, %d time(s) none (the walk map then), %d link(s) left out a while as a bot could not get along; "
-            "%d vault(s) over waist-high walls with the players' clip, %d with the game's climb; %d way(s) not looked for again as just found missing",
-            g.navRoutes, g.navNoRoute, g.navShut, g.navVaults, g.navVaultsJumped, g.noWayAgain);
+        Log("squad: nav data in that match: %d route(s) found on it, %d time(s) none (the walk map then), %d step(s) aside from what stopped a bot, %d link(s) left out a while as "
+            "a bot could not get along; %d vault(s) over waist-high walls with the players' clip, %d with the game's climb; %d way(s) not looked for again "
+            "as just found missing",
+            g.navRoutes, g.navNoRoute, g.asides, g.navShut, g.navVaults, g.navVaultsJumped, g.noWayAgain);
     }
     if (g.count) {
         Log("squad: native finish in that match: experience %d award(s), %d asked, %d counted (xp %s); Vendettas: %d declared by bots, %d won, %d lost, "
