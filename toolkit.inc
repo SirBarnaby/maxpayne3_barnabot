@@ -574,14 +574,17 @@ void StartBurst(void* thread, Member& member, uint32_t handle, const Spot& here,
     switch (kit.burst) {
         case Burst::BulletTime:
             kit.sureUntil = until;
-            if (LabOption("btslow") && !LabOption("nobtslow") && g.player && Living(thread, g.player) && Against(member, 0) &&
-                Between(Where(thread, g.player), here) <= kBulletTimeReach && Call(thread, kHasPedClearLosToPed, handle, g.player).Bool()) {
+            // (Lab word btslowany: whether the human is in sight or not, to see the slow motion and its end in a lab match.)
+            if ((LabOption("btslow") || LabOption("btslowany")) && !LabOption("nobtslow") && g.player && Living(thread, g.player) && Against(member, 0) &&
+                (LabOption("btslowany") ||
+                 (Between(Where(thread, g.player), here) <= kBulletTimeReach && Call(thread, kHasPedClearLosToPed, handle, g.player).Bool()))) {
                 if (Call(thread, kSetTimeScale, kSlowMotionScale).ok) {
                     g.tk.slowMotionUntil = std::min(until, now + kSlowMotionMostMs);
                     ++g.tk.slowMotions;
                     ++touched;
-                    Log("squad: %s's Bullet Time has the human in its sight: the game runs at %.2f for %lu ms", member.name, kSlowMotionScale,
-                        g.tk.slowMotionUntil - now);
+                    const CommandResult scale = Call(thread, kGetTimeScale);
+                    Log("squad: %s's Bullet Time has the human in its sight: the game runs at %.2f for %lu ms (the game says %.2f)", member.name, kSlowMotionScale,
+                        g.tk.slowMotionUntil - now, scale.ok ? scale.Float() : -1.0f);
                 }
             }
             for (int i = 0; i < g.count; ++i) {
@@ -1318,7 +1321,8 @@ void ToolkitSlowMotionOff(void* thread, bool force, const char* why) {
     if (!g.tk.slowMotionUntil && !force) return;
     g.tk.slowMotionUntil = 0;
     Call(thread, kSetTimeScale, 1.0f);
-    if (LabOption("burstlog") || force) Log("squad: the game's time back to normal (%s)", why);
+    const CommandResult scale = Call(thread, kGetTimeScale);
+    if (LabOption("burstlog") || force) Log("squad: the game's time back to normal (%s; the game says %.2f)", why, scale.ok ? scale.Float() : -1.0f);
 }
 
 void ToolkitMatchTick(void* thread, uint32_t player, unsigned long now) {
