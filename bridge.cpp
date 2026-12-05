@@ -783,9 +783,17 @@ void KEX_NATIVE_CALL UseStreakHandler(NativeCall* call) {
     if (game) game(call);
     const uint32_t handle = call->argCount >= 1 ? call->args[0] : 0;
     const uint32_t slot = SlotOfHandle(handle);
-    if (!(handle & 0x80000000u) || !IsBot(slot) || !call->results[0]) return;
+    static int seen = 0;
+    const bool bot = (handle & 0x80000000u) && IsBot(slot) && call->results[0];
+    if (++seen <= 20) {
+        Log("bridge: \"uses a Burst\" event asked for by the mode script or the plugin: body 0x%X (%s), event 0x%X", (unsigned)handle,
+            bot ? "a bot" : "not a bot's", (unsigned)call->results[0]);
+    }
+    if (!bot) return;
+    if (g_streakEvent[slot] && g_streakEvent[slot] != call->results[0]) {
+        Log("bridge: slot %u's \"uses a Burst\" event changed from 0x%X to 0x%X", (unsigned)slot, (unsigned)g_streakEvent[slot], (unsigned)call->results[0]);
+    }
     g_streakEvent[slot] = call->results[0];
-    Log("bridge: slot %u's \"uses a Burst\" event is 0x%X", (unsigned)slot, (unsigned)call->results[0]);
 }
 
 void KEX_NATIVE_CALL MapPedHandler(NativeCall* call) {
@@ -1322,9 +1330,13 @@ bool RaiseChecked(uint32_t eventId, const uint32_t* args, uint32_t count) {
     return true;
 }
 
-bool BridgeUseStreak(uint32_t slot, int streak, int level) {
+bool BridgeUseStreak(void* thread, uint32_t slot, int streak, int level) {
     if (!IsBot(slot) || !g_on.load() || !FindGameFunctions()) return false;
     static int told = 0;
+    // (The mode script asks for each player's event as the player joins, SEV_MP_INITPLAYER; when it did so before the
+    // bridge was on, or for a body that came later, the bot's body is asked for its event here, the script's way. The
+    // game keeps one such event per body: the handler then runs as for a player.)
+    if (!g_streakEvent[slot] && !LabOption("nostreakask")) Call(thread, kSevOnPedUseStreak, SlotHandle(slot));
     if (!g_streakEvent[slot]) {
         if (told++ < 3) Log("bridge: slot %u has no \"uses a Burst\" event from the mode script; its Burst is the plugin's alone", (unsigned)slot);
         return false;

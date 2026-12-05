@@ -687,7 +687,7 @@ void StartBurst(void* thread, Member& member, uint32_t handle, const Spot& here,
     if (!kind.lasts[level - 1]) kit.active = Burst::None;
     // The game's own side of it: the mode script shows "X used ..." and plays the announcer for everyone, as for a
     // player's Burst, and runs its effects and its end (lab word nogameburst: the plugin's side alone).
-    const bool game = kGameStreak[(int)kit.burst] && !LabOption("nogameburst") && BridgeUseStreak(member.slot, kGameStreak[(int)kit.burst], level);
+    const bool game = kGameStreak[(int)kit.burst] && !LabOption("nogameburst") && BridgeUseStreak(thread, member.slot, kGameStreak[(int)kit.burst], level);
     if (game) ++g.tk.gameBursts;
     Log("squad: %s uses %s, level %d (%.1f adrenaline left; %d other(s) touched; %s)", member.name, kind.name, level, kit.adrenaline, touched,
         game ? "the game plays it too" : "the plugin's alone");

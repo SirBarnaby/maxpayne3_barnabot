@@ -69,7 +69,7 @@ bool BridgeRaise(uint32_t eventId, const uint32_t* args, uint32_t count);
 // Has the mode script play a bot's Burst the game's way (its message, announcer and effects): `streak` is the game's
 // number of the Burst (1 Bullet Time, 2 Paranoia, 3 Big Dog, 4 Intuition, 5 Sneaky, 7 Fresh Blood, 9 Weapon Dealer,
 // 10 Weapon Double-Dealer, 14 Trigger Happy), level 1 to 3. False when the script gave the bot no Burst event.
-bool BridgeUseStreak(uint32_t slot, int streak, int level);
+bool BridgeUseStreak(void* thread, uint32_t slot, int streak, int level);
 
 // The match is over: forget every bot.
 void BridgeMatchOver();
