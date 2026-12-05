@@ -36,7 +36,9 @@ struct Map {
 // LOCATION choice 0 and 1 of the COOP game mode (the game starts level 129 and 130 for them).
 const Map kMaps[2] = {
     {"PLN_DM_NYA", "ALLEYS_DESC", "map_alleys_fullmap", "Hoboken Alleys"},
-    {"PLN_DM_DKS", "MARINA_DESC", "map_marina_fullmap", "Tiete River Docks"},
+    // (Not "map_marina_fullmap": its picture is not loaded with these lists and the lobby showed a white box over the
+    // players, owner 2026-12-05, lab r325. The docks' picture of the very lists DMW is made from.)
+    {"PLN_DM_DKS", "MARINA_DESC", "map_marina_a", "Tiete River Docks"},
 };
 const char kName[] = "PL_DMW";           // "DEAD MEN WALKING"
 const char kDescription[] = "PL_DESC_55";  // "Take on gangs as Max and Passos (co-op)"
