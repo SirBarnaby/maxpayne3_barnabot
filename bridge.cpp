@@ -29,7 +29,7 @@ namespace {
 const uint32_t kSevPlayerIsValidSlot = 0x0D6E3E53, kSevPlayerSlotToIndex = 0x18E183E8, kGetPlayerName = 0x406B4B20,
                kSevResurrectPlayer = 0xC0AC4551, kSevMapPlayerPed = 0x2E6A11AD, kSevCreatePed = 0xF9F0D9BB,
                kSevOnAnyPedJoinedNetgame = 0x04C3C6D6, kSevInduceEvent = 0xF7669E49, kSevInduceEventArgs = 0xF69FEF47,
-               kDoesPedExist = 0xF7C8D072, kIsPedDead = 0xF990EBB2, kDeletePedCorpse = 0x85F66883, kGetPedModel = 0x25F5E8E1,
+               kDoesPedExist = 0xF7C8D072, kIsPedDead = 0xF990EBB2, kDeletePedCorpse = 0x85F66883, kGetPedModel = 0x25F5E8E1, kNetworkCreatePedCorpse = 0x2DC1E880,
                kGetPedHealth = 0x0ECC91AC, kGetPedCoords = 0x9E3ED6AF,
                kHudScoreboardKillDeath = 0x61D1AF52, kHudScoreboardShow = 0xF068DFC8, kUiSet = 0xA2A179B2;
 // The "KILLED BY" panel of the dead screen: the killer's name as a network player's name tag, and the plain text
@@ -265,7 +265,7 @@ unsigned long g_refusedSince = 0;  // since when a bot has waited although the g
 
 bool g_coopMode = false;  // the match is Dead Men Walking (BridgeCoopMode), script thread only
 int g_enemiesKept = 0;    // co-op enemies made this computer's instead of a bot's, this match (CreatePedHandler)
-std::atomic<NativeFn> g_gameCreatePed{nullptr};
+std::atomic<NativeFn> g_gameCreatePed{nullptr}, g_gameCorpse{nullptr};
 // A mode's own rule is one of its own functions, at the end of its script; the game's own rule is in the framework at
 // the start, at a place that differs per script build (0x75FF in the versus scripts, 0x7FCB in Dead Men Walking's,
 // where it is the rule already). A rule below this is left alone: kOwnJoinRule could be the middle of a function there.
@@ -611,7 +611,7 @@ bool TakeOut(void* thread, uint32_t handle, bool leaving = false, int* falling =
         }
     }
     if (!number) WriteMemory(ped + kPedCorpseNumber, handle & 0x7FFFFFFFu);
-    WorldWatchNote(ped, "slot %u's body taken out (%s%s)", (unsigned)SlotOfHandle(handle), dead ? "dead" : "alive", leaving ? ", the player leaves" : "");
+    WorldWatchNote(ped, "slot %u's body taken out (%s%s)", (unsigned)SlotOfHandle(handle), dead ? "dead" : "alive", leaving ? ", deleted at once" : "");
     Call(thread, kDeletePedCorpse, handle);
     if (leaving) DeleteNow(thread, handle);
     return true;
@@ -641,9 +641,17 @@ void MakeOwedBody(void* thread, uint32_t slot) {
         }
         if (exists && Call(thread, kIsPedDead, handle).Bool()) {
             // (Lab option "stuckbody": on the second try already, to see the step work.)
-            if (bot.bodyTries % (LabOption("stuckbody") ? 2 : kStuckBodyTries) == 0) MarkStuckBody(slot, handle);
-            if (WorldWatchOn()) WorldWatchNote(PedOfHandle(handle), "slot %u's dead body handed to the game's delete (try %d)", (unsigned)slot, bot.bodyTries);
-            Call(thread, kDeletePedCorpse, handle);
+            // Deleted at once, its ragdoll switched off first (TakeOut, as a leaving body): marked and left for the game
+            // to delete, a dead body kept its ragdoll in the physics world until the game got round to it, and the
+            // physics thread was seen meeting its freed shape (exe+0xCA39A3, r258: 4.5 s after such a mark). (Lab
+            // word deadwait: marked and left for the game, as before.)
+            if (!LabOption("deadwait")) {
+                const bool gone = TakeOut(thread, handle, true) && !Call(thread, kDoesPedExist, handle).Bool();
+                if (bot.bodyTries == 1 || gone) Log("bridge: slot %u's dead body was still there: %s", (unsigned)slot, gone ? "deleted at once" : "left for the game to delete");
+            } else {
+                if (bot.bodyTries % (LabOption("stuckbody") ? 2 : kStuckBodyTries) == 0) MarkStuckBody(slot, handle);
+                Call(thread, kDeletePedCorpse, handle);
+            }
         } else if (exists && bot.bodyTries >= kOldBodyTries) {
             // The old body is still alive: shot down but not dead. (The game's "last man standing" lets a fighter lie
             // wounded for most of a minute, and get up again when it shoots its attacker.) The mode script has
@@ -738,6 +746,29 @@ void KEX_NATIVE_CALL CreatePedHandler(NativeCall* call) {
     }
     NativeFn game = g_gameCreatePed.load();
     if (game) game(call);
+}
+
+// A player's corpse. When a player asks to respawn, the mode script (SEV_MP_REQUESTRESURRECTPLAYER) lays a corpse
+// down in place of the dead body: NETWORK_CREATE_PED_CORPSE (exe 0x86D0E0) makes the stand-in, the lootable one, and
+// only flags the body itself for the game to delete later (+0x12A8 |= 2). A bot's dead body then waits with its
+// ragdoll still in the physics world, as the bodies of a quit did (mp3 exit crash 12-04): the owner's deathmatch of
+// 2026-12-05 crashed in the physics thread on a freed shape (exe+0xCA39A3) 7 to 8 s after two such corpses, as r258
+// did after a marked body. The game's corpse is made as always; a bot's body is then deleted at once, its ragdoll
+// switched off first (TakeOut, as a leaving body). (Lab word deadwait: the body waits for the game, as before.)
+void KEX_NATIVE_CALL CorpseHandler(NativeCall* call) {
+    NativeFn game = g_gameCorpse.load();
+    if (game) game(call);
+    const uint32_t handle = call->argCount >= 1 ? call->args[0] : 0;
+    const uint32_t slot = SlotOfHandle(handle);
+    if (!(handle & 0x80000000u) || !IsBot(slot) || g_leaving || LabOption("deadwait")) return;
+    if (!Call(call->thread, kDoesPedExist, handle).Bool()) return;
+    static int told = 0;
+    const bool out = TakeOut(call->thread, handle, true);
+    const bool gone = out && !Call(call->thread, kDoesPedExist, handle).Bool();
+    if (++told <= 3 || !gone) {
+        Log("bridge: the mode script laid slot %u's corpse down; its body %s", (unsigned)slot,
+            gone ? "deleted at once" : out ? "left for the game to delete" : "could not be taken out");
+    }
 }
 
 void KEX_NATIVE_CALL MapPedHandler(NativeCall* call) {
@@ -1051,6 +1082,7 @@ Swap g_swaps[] = {
     {kSevResurrectPlayer, ResurrectHandler, &g_gameResurrect, "bring back to life"},
     {kSevMapPlayerPed, MapPedHandler, &g_gameMap, "body of a slot"},
     {kSevCreatePed, CreatePedHandler, &g_gameCreatePed, "make a fighter"},
+    {kNetworkCreatePedCorpse, CorpseHandler, &g_gameCorpse, "a player's corpse"},
     {kHudScoreboardShow, ShowBoardHandler, &g_gameShowBoard, "show the scoreboard"},
     {kUiSet, UiSetHandler, &g_gameUiSet, "menu property"},
     {kGetNetworkTimer, TimerHandler, &g_gameTimer, "the script's clock"},

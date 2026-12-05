@@ -36,7 +36,7 @@ from code_reading import all_sources, body_of, calls, constants, function_at, fu
 # Where a body may be handed to the game's "delete corpse": (file, function) and why.
 CORPSE_ALLOWED = {
     ("bridge.cpp", "TakeOut"): "the take-out, which switches a leaving body's ragdoll off first",
-    ("bridge.cpp", "MakeOwedBody"): "a dead bot's corpse, so that its new body can be made (never while the player leaves)",
+    ("bridge.cpp", "MakeOwedBody"): "a dead bot's corpse left for the game, lab word deadwait only (never while the player leaves)",
 }
 # Where a body may be handed to the game's DELETE_PED.
 DELETE_ALLOWED = {
@@ -57,6 +57,9 @@ MUST_HOLD = [
     ("bool BridgeLeave(", "TakeOut(thread, handle)", "a bot that leaves the match does not hand its body over through TakeOut"),
     ("bool BridgeLeave(", "g_bodyGoingSince[slot]", "a bot that leaves the match does not leave its body to the bots' take-out (g_bodyGoingSince)"),
     ("void MakeOwedBody(", "if (g_leaving) return;", "MakeOwedBody deletes corpses while the player leaves"),
+    ("void MakeOwedBody(", "TakeOut(thread, handle, true)", "MakeOwedBody leaves a dead body for the game to delete instead of deleting it at once (TakeOut as leaving)"),
+    ("void KEX_NATIVE_CALL CorpseHandler(", "TakeOut(call->thread, handle, true)", "a bot's body is left for the game to delete after the mode script laid its corpse down (CorpseHandler)"),
+    ("void KEX_NATIVE_CALL CorpseHandler(", "if (game) game(call);", "CorpseHandler does not let the game lay the corpse down first"),
     ("bool DeleteNow(", "ScriptCell(handle)", "DeleteNow does not hand DELETE_PED the handle in a script cell (the command takes it by reference)"),
     ("bool DeleteNow(", "Call(thread, kDeletePed, ref)", "DeleteNow does not call DELETE_PED with the script cell"),
 ]
@@ -96,6 +99,8 @@ def check() -> list[str]:
     took, deleted = leave.find("if (!TakeOut(thread, handle))"), leave.find("else if (DeleteNow(thread, handle))")
     if took < 0 or deleted < took:
         problems.append("bridge.cpp: a bot that leaves the match does not have its body deleted at once after TakeOut has marked it")
+    if "{kNetworkCreatePedCorpse, CorpseHandler," not in bridge:
+        problems.append("bridge.cpp: NETWORK_CREATE_PED_CORPSE is not taken over (CorpseHandler missing from the swaps)")
     for head, holds, broken in MUST_HOLD:
         if holds not in body_of(bridge, head):
             problems.append(f"bridge.cpp: {broken}")
