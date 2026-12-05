@@ -2,10 +2,9 @@
 """Max Payne 3 KEX: the bots' bodies are out of the physics world before a match the player leaves is cleared (a check
 of the logic library's code).
 
-On 2026-12-04 the game crashed as the owner left a match through the pause menu (face A: the clear of the match took a
-ragdoll apart after its shape was gone). The bots' bodies are taken out when the quit question comes up, but the game
-deletes them a moment later (0.75 to 3.8 s), and in a network match its take-out moves only a body on its feet out of
-the physics world: two bots had died just before, and the owner answered in 0.42 s. Since then (bridge.cpp):
+On 2026-12-04 the game crashed as the owner left a match through the pause menu. The bots' bodies are taken out when
+the quit question comes up, but the game deletes them a moment later (0.75 to 3.8 s), and the owner answered in 0.42 s.
+Since then (bridge.cpp):
 
   - TakeOut switches a leaving body's ragdoll off (SET_PED_CAN_RAGDOLL false) before it hands the body to the game,
     and only TakeOut hands a body to the game's "delete corpse" (besides MakeOwedBody, mid-match only, for the corpse
@@ -15,6 +14,13 @@ the physics world: two bots had died just before, and the owner answered in 0.42
   - the bodies taken out are watched until the game has deleted them all, and those still held are handed over again
     (BodyWatchStep): while the quit question is up, so the log says what the clear met should the player answer
     first, and at a natural end before the step back to the lobby.
+
+On 2026-12-05 the cause was proven: "delete corpse" only marks a body for the game to delete later, and the clear of
+the match met a marked body already destroyed (r180 to r310). So a leaving body, and the body of a bot that leaves the
+match, is deleted at once with the game's own DELETE_PED (DeleteNow), after "delete corpse" has marked it (a dead body
+deleted unmarked leaves a corpse copy of itself behind), and DELETE_PED is called nowhere else. It takes the body's
+handle by reference, from a script cell, and a script cell is found in every game (command.cpp: the free end of the
+game's own data when no memory within reach is free, which was half of the lab's games).
 
 This reads the code and fails when any of that is broken.
 
@@ -32,6 +38,10 @@ CORPSE_ALLOWED = {
     ("bridge.cpp", "TakeOut"): "the take-out, which switches a leaving body's ragdoll off first",
     ("bridge.cpp", "MakeOwedBody"): "a dead bot's corpse, so that its new body can be made (never while the player leaves)",
 }
+# Where a body may be handed to the game's DELETE_PED.
+DELETE_ALLOWED = {
+    ("bridge.cpp", "DeleteNow"): "a leaving body, after the take-out has marked it",
+}
 # What each function's body must hold, and what is broken when it does not.
 MUST_HOLD = [
     ("void TakeOutBotBodies(", "TakeOut(thread, handle, true", "TakeOutBotBodies does not take the bodies out as leaving ones"),
@@ -47,6 +57,17 @@ MUST_HOLD = [
     ("bool BridgeLeave(", "TakeOut(thread, handle)", "a bot that leaves the match does not hand its body over through TakeOut"),
     ("bool BridgeLeave(", "g_bodyGoingSince[slot]", "a bot that leaves the match does not leave its body to the bots' take-out (g_bodyGoingSince)"),
     ("void MakeOwedBody(", "if (g_leaving) return;", "MakeOwedBody deletes corpses while the player leaves"),
+    ("bool DeleteNow(", "ScriptCell(handle)", "DeleteNow does not hand DELETE_PED the handle in a script cell (the command takes it by reference)"),
+    ("bool DeleteNow(", "Call(thread, kDeletePed, ref)", "DeleteNow does not call DELETE_PED with the script cell"),
+]
+# Where script cells and texts come from, and what must hold there (command.cpp).
+ARENA_MUST_HOLD = [
+    ("char* ArenaSlot(", "ArenaNear(g_textBase)", "the script cells are not looked for in free memory within reach first (ArenaNear)"),
+    ("char* ArenaSlot(", "ArenaInImage(g_textBase, &g_textSlots)", "no fallback for the script cells when no memory within reach is free (ArenaInImage)"),
+    ("char* ArenaSlot(", "% g_textSlots", "the script cells' count does not follow the room found"),
+    ("char* ArenaInImage(", "IMAGE_SCN_MEM_WRITE", "the fallback does not check that the game's section is writable"),
+    ("char* ArenaInImage(", "kArenaMark", "the fallback does not mark its room as the plugin's"),
+    ("char* ArenaInImage(", "if (*p) return nullptr;", "the fallback does not check that its room is free"),
 ]
 
 
@@ -54,7 +75,8 @@ def check() -> list[str]:
     problems: list[str] = []
     texts = {path.name: path.read_text() for path in all_sources()}
     bridge = texts["bridge.cpp"]
-    for name, command in (("kSetPedCanRagdoll", "SET_PED_CAN_RAGDOLL"), ("kDeletePedCorpse", "DELETE_PED_CORPSE"), ("kIsPedRagdollNow", "IS_PED_RAGDOLL")):
+    for name, command in (("kSetPedCanRagdoll", "SET_PED_CAN_RAGDOLL"), ("kDeletePedCorpse", "DELETE_PED_CORPSE"), ("kIsPedRagdollNow", "IS_PED_RAGDOLL"),
+                          ("kDeletePed", "DELETE_PED")):
         if name not in constants(bridge, joaat(command)):
             problems.append(f"bridge.cpp: {name} is not {command} ({joaat(command):#010x})")
     take = body_of(bridge, "bool TakeOut(")
@@ -65,16 +87,32 @@ def check() -> list[str]:
         problems.append("bridge.cpp: TakeOut does not switch a leaving body's ragdoll off")
     elif ragdoll < 0 or corpse < 0 or ragdoll > corpse:
         problems.append("bridge.cpp: TakeOut hands the body to the game before its ragdoll is off")
+    delete = take.find("if (leaving) DeleteNow(thread, handle)")
+    if delete < 0:
+        problems.append("bridge.cpp: TakeOut does not delete a leaving body at once (DeleteNow)")
+    elif corpse < 0 or delete < corpse:
+        problems.append("bridge.cpp: TakeOut deletes a leaving body before \"delete corpse\" has marked it")
+    leave = body_of(bridge, "bool BridgeLeave(")
+    took, deleted = leave.find("if (!TakeOut(thread, handle))"), leave.find("else if (DeleteNow(thread, handle))")
+    if took < 0 or deleted < took:
+        problems.append("bridge.cpp: a bot that leaves the match does not have its body deleted at once after TakeOut has marked it")
     for head, holds, broken in MUST_HOLD:
         if holds not in body_of(bridge, head):
             problems.append(f"bridge.cpp: {broken}")
+    command = texts["command.cpp"]
+    for head, holds, broken in ARENA_MUST_HOLD:
+        if holds not in body_of(command, head):
+            problems.append(f"command.cpp: {broken}")
     corpse_names = set().union(*(constants(text, joaat("DELETE_PED_CORPSE")) for text in texts.values()))
+    delete_names = set().union(*(constants(text, joaat("DELETE_PED")) for text in texts.values()))
     for name, text in texts.items():
         funcs = functions(text)
         for line, args in calls(text):
             func = function_at(funcs, line)
             if len(args) > 1 and args[1] in corpse_names and (name, func) not in CORPSE_ALLOWED:
                 problems.append(f"{name}:{line + 1}: a body handed to the game's delete corpse in {func or 'code'}, not through TakeOut")
+            if len(args) > 1 and args[1] in delete_names and (name, func) not in DELETE_ALLOWED:
+                problems.append(f"{name}:{line + 1}: a body handed to the game's DELETE_PED in {func or 'code'}, not through DeleteNow")
     return problems
 
 

@@ -20,6 +20,7 @@
 #include "natives.h"
 #include "scripttick.h"
 #include "squad.h"
+#include "worldwatch.h"
 
 namespace kex {
 
@@ -154,6 +155,7 @@ uint32_t Word(const uint8_t* at) {
 }
 
 uint32_t SlotHandle(uint32_t slot) { return 0x80000000u | (slot + 1); }
+uint32_t SlotOfHandle(uint32_t handle) { return (handle & 0x7FFFFFFFu) - 1; }
 
 // A row's team: 0 or 1 in a team mode, -1 where everybody fights everybody; 0 for all in co-op (no team field).
 int TeamIn(const uint8_t* row) { return Lay().team >= 0 ? (int)Word(row + Lay().team) : 0; }
@@ -452,7 +454,6 @@ bool HasNewBody(void* thread, uint32_t handle, const Bot& bot) {
 const int kStuckBodyTries = 4;
 const uint32_t kPedOfHandle = 0x1A27F0;  // the game's "fighter with this event id", checked by its bytes before use
 const char kPedOfHandleBytes[] = "8B 44 24 04 85 C0 79 4A 55 56 8B 35 ?? ?? ?? ?? 57 8B 7E 08 25 FF FF FF 7F 33 ED 33";
-const int kPedEventId = 0x394, kPedCorpseNumber = 0x12AC;
 const int kOtherBodyTries = 24;  // tries (about 6 s) before a body that was asked for (BridgeSetBody) is given up
 
 // The game's object of the body with this handle, or null: the game's own lookup, and the object must carry the
@@ -467,6 +468,21 @@ uint8_t* PedOfHandle(uint32_t handle) {
     uint8_t* ped = find ? ((PedOfHandleFn)find)(handle) : nullptr;
     uint32_t id = 0;
     return ped && IsWritableMemory(ped + kPedCorpseNumber, 4) && ReadMemory(ped + kPedEventId, &id) && id == (handle & 0x7FFFFFFFu) ? ped : nullptr;
+}
+
+// The game's pool of bodies, from the address its own lookup (kPedOfHandle) reads at +12: +0 the bodies, +4 one byte
+// each (0x80: free), +8 how many, +0xC bytes a body. Only reads.
+bool ReadBodyPool(BodyPool* out) {
+    const uint8_t* find = CheckedCode(kPedOfHandle, kPedOfHandleBytes);
+    uint32_t holder = 0, pool = 0;
+    BodyPool p;
+    if (!find || !ReadMemory(find + 12, &holder) || !ReadMemory((const uint8_t*)(uintptr_t)holder, &pool) || !pool) return false;
+    const auto* at = (const uint8_t*)(uintptr_t)pool;
+    if (!ReadMemory(at, &p.bodies) || !ReadMemory(at + 4, &p.marks) || !ReadMemory(at + 8, &p.size) || !ReadMemory(at + 12, &p.each) || p.size <= 0 ||
+        p.size > 4096 || !p.each)
+        return false;
+    *out = p;
+    return true;
 }
 
 // Lab: true while a file of this name lies beside the library (a switch that can be set during a run), in a game the
@@ -484,6 +500,7 @@ void MarkStuckBody(uint32_t slot, uint32_t handle) {
     uint32_t number = 0;
     const bool known = ped && ReadMemory(ped + kPedCorpseNumber, &number);
     if (known && !number) WriteMemory(ped + kPedCorpseNumber, handle & 0x7FFFFFFFu);
+    WorldWatchNote(ped, "slot %u's dead body marked as a corpse (it had %s)", (unsigned)slot, !known ? "no readable number" : number ? "a number" : "none");
     Log("bridge: slot %u's dead body is still there: %s", (unsigned)slot,
         !known ? "it could not be found the checked way, left alone" : number ? "it carries a corpse number already" : "marked as a corpse for the game to remove");
 }
@@ -503,7 +520,7 @@ uint32_t LevelTable() {
 }
 
 // A body's ragdoll as the physics level holds it (only reads): whether it is simulated in the level now, and whether
-// the level's place for it has lost its shape, which is what the game's clear of a match crashes on (face A).
+// the level's place for it has lost its shape (first taken for what the game's clear of a match crashed on, face A).
 struct RagdollLook {
     uint32_t piece = 0, entry = 0, live = 0, shown = 0, shapes = 0, shape = 0;
     uint16_t own = 0xFFFF, number = 0xFFFF;
@@ -511,7 +528,7 @@ struct RagdollLook {
 };
 RagdollLook LookAtRagdoll(const uint8_t* ped, uint32_t table) {
     RagdollLook r;
-    if (!ped || !table || !ReadMemory(ped + 0x17C0, &r.piece) || !r.piece) return r;
+    if (!ped || !table || !ReadMemory(ped + kPedRagdoll, &r.piece) || !r.piece) return r;
     ReadMemory((const uint8_t*)(uintptr_t)r.piece + 8, &r.own), ReadMemory((const uint8_t*)(uintptr_t)r.piece + 0x64, &r.entry);
     if (r.entry) ReadMemory((const uint8_t*)(uintptr_t)r.entry + 0xE8, &r.live);
     if (r.live) ReadMemory((const uint8_t*)(uintptr_t)r.live + 8, &r.number);
@@ -525,36 +542,75 @@ RagdollLook LookAtRagdoll(const uint8_t* ped, uint32_t table) {
 
 // Takes a body out of the world the way a dead one is before its bot comes back (MarkStuckBody): it carries its own
 // event id as its corpse number, and the game's "delete corpse" removes it, a moment later. True when that was done.
-// When the player leaves the match (leaving):
-//   - the body's ragdoll is switched off first. In a network match the game's take-out moves only a body on its feet
-//     out of the physics world: a falling, knocked over or dead body keeps its ragdoll in there until the game gets
-//     round to deleting it (0.75 to 3.8 s, measured). A player who answers the quit question at once has the match
-//     cleared before that, and the clear took such a ragdoll apart after its shape was gone: the game crashed (face A,
-//     2026-12-04: the owner answered in 0.42 s; two bots had died 1 and 2 s before). Switched off, the ragdoll goes
-//     back to the body's animation, out of the physics world, and none starts again before the body is gone. (Lab
-//     word keepragdoll: as before.)
+// When the player leaves the match (leaving), the body is deleted at once (DeleteNow, which says why). Should the game
+// keep it all the same, it is made harmless to wait first:
+//   - its ragdoll is switched off. In a network match the game's take-out moves only a body on its feet out of the
+//     physics world: a falling, knocked over or dead body keeps its ragdoll in there until the game gets round to
+//     deleting it (0.75 to 3.8 s, measured). Switched off, the ragdoll goes back to the body's animation, out of the
+//     physics world, and none starts again before the body is gone. (First taken for the cause of the owner's crash
+//     of 2026-12-04, face A; the cause was the waiting body itself. Lab word keepragdoll: as before.)
 //   - a living body drops what it is doing (a point route holds a place in the game's pool, a roll or a throw plays a
 //     clip: a body busy that way was seen kept by the game for seconds at a match's end) and its weapons: a dead body
-//     has dropped its weapon before the game deletes it, a living one taken out this way would still hold it. (A
-//     guess at the rare fault at a natural match end, seen 4 times, the last on 2026-12-03 although every body was
-//     gone: the game ran a destroyed object from one of its world lists. Lab file MP3Kex.keepweapons: the weapons
-//     stay, as before.)
+//     has dropped its weapon before the game deletes it, a living one taken out this way would still hold it. (Lab
+//     file MP3Kex.keepweapons: the weapons stay, as before.)
 // `falling` counts the bodies that were in their ragdoll.
 const uint32_t kClearPedTasksNow = 0xBC045625, kRemoveAllPedWeapons = 0xA44CE817, kSetPedCanRagdoll = 0xCF1384C4, kIsPedRagdollNow = 0xC833BBE1;
+
+// A leaving body is deleted at once with the game's own DELETE_PED. "Delete corpse" only marks a body for the game
+// to delete later: 0.25 to 2.2 s for the bodies of a take-out (a living one was seen in the world's list for 43 s),
+// and the game clears the match the moment the player answers the quit question (the owner answered in 0.42 s). The
+// clear makes a list of everything in the world first and then deletes it thing by thing, and a bot's body still
+// waiting to be deleted was met there already destroyed: the game ran code in freed memory and crashed (r180, r245,
+// r274, r298, r310; a body in the game's pool of bodies each time). With DELETE_PED no body is left for the clear
+// (lab, 2026-12-05: every body gone at once in 6 take-outs; a quit answered 0.6 s after the question was clean, and the
+// bots came back when the player stayed). The mark comes first because a dead body deleted unmarked leaves a copy of
+// itself behind as a corpse of the game's own, a body nobody holds. DELETE_PED takes the variable that holds the
+// handle (it sets it to 0), so the handle goes to the game in a script cell (command.h ScriptCell). The game leaves a
+// body alone whose network part belongs to another computer (+0x38) or is passing to one (+0x3A not 0xFF); that body
+// waits for the game as before and the log says why. True when the body is gone. (Lab file MP3Kex.nodeleteped: the
+// bodies wait for the game.)
+const uint32_t kDeletePed = 0x13EFB9A0;
+bool DeleteNow(void* thread, uint32_t handle) {
+    if (LabFile(L"MP3Kex.nodeleteped")) return false;
+    const uint32_t ref = ScriptCell(handle);
+    if (!ref) {
+        static bool said = false;
+        if (!said) Log("bridge: no script cell for DELETE_PED (texts and cells cannot be handed to the game): the bots' bodies wait for the game");
+        said = true;
+        return false;
+    }
+    if (WorldWatchOn()) WorldWatchNote(PedOfHandle(handle), "slot %u's body handed to DELETE_PED", (unsigned)SlotOfHandle(handle));
+    Call(thread, kDeletePed, ref);
+    const uint8_t* ped = PedOfHandle(handle);
+    if (!ped) return true;
+    uint32_t network = 0;
+    uint8_t remote = 0, passing = 0xFF;
+    if (ReadMemory(ped + kPedNetwork, &network) && network) {
+        ReadMemory((const uint8_t*)(uintptr_t)network + 0x38, &remote);
+        ReadMemory((const uint8_t*)(uintptr_t)network + 0x3A, &passing);
+    }
+    Log("bridge: the game kept slot %u's body at %p after DELETE_PED (network part %08X, another computer's %u, passing to %u); it waits for the game",
+        (unsigned)SlotOfHandle(handle), (const void*)ped, (unsigned)network, (unsigned)remote, (unsigned)passing);
+    return false;
+}
+
 bool TakeOut(void* thread, uint32_t handle, bool leaving = false, int* falling = nullptr) {
     uint8_t* ped = PedOfHandle(handle);
     uint32_t number = 0;
     if (!ped || !Call(thread, kDoesPedExist, handle).Bool() || !ReadMemory(ped + kPedCorpseNumber, &number)) return false;
+    const bool dead = Call(thread, kIsPedDead, handle).Bool();
     if (leaving) {
         if (falling && Call(thread, kIsPedRagdollNow, handle, 0).Bool()) ++*falling;
         if (!KeepRagdoll()) Call(thread, kSetPedCanRagdoll, handle, 0);
-        if (!Call(thread, kIsPedDead, handle).Bool()) {
+        if (!dead) {
             Call(thread, kClearPedTasksNow, handle);
             if (!LabFile(L"MP3Kex.keepweapons")) Call(thread, kRemoveAllPedWeapons, handle);
         }
     }
     if (!number) WriteMemory(ped + kPedCorpseNumber, handle & 0x7FFFFFFFu);
+    WorldWatchNote(ped, "slot %u's body taken out (%s%s)", (unsigned)SlotOfHandle(handle), dead ? "dead" : "alive", leaving ? ", the player leaves" : "");
     Call(thread, kDeletePedCorpse, handle);
+    if (leaving) DeleteNow(thread, handle);
     return true;
 }
 
@@ -583,6 +639,7 @@ void MakeOwedBody(void* thread, uint32_t slot) {
         if (exists && Call(thread, kIsPedDead, handle).Bool()) {
             // (Lab option "stuckbody": on the second try already, to see the step work.)
             if (bot.bodyTries % (LabOption("stuckbody") ? 2 : kStuckBodyTries) == 0) MarkStuckBody(slot, handle);
+            if (WorldWatchOn()) WorldWatchNote(PedOfHandle(handle), "slot %u's dead body handed to the game's delete (try %d)", (unsigned)slot, bot.bodyTries);
             Call(thread, kDeletePedCorpse, handle);
         } else if (exists && bot.bodyTries >= kOldBodyTries) {
             // The old body is still alive: shot down but not dead. (The game's "last man standing" lets a fighter lie
@@ -613,6 +670,7 @@ void MakeOwedBody(void* thread, uint32_t slot) {
     }
     const bool made = HasNewBody(thread, handle, bot);
     if (made) bot.bodyOwed = bot.swapping = false, bot.modelBefore = 0;
+    if (made && WorldWatchOn()) WorldWatchNote(PedOfHandle(handle), "slot %u's new body made (try %d)", (unsigned)slot, bot.bodyTries);
     if (made || bot.bodyTries == 1 || bot.bodyTries % 20 == 0) {
         Log("bridge: slot %u's new body at (%.1f, %.1f, %.1f): %s (try %d)", (unsigned)slot, bot.spot[0], bot.spot[1], bot.spot[2],
             made ? "created" : "not yet", bot.bodyTries);
@@ -621,7 +679,7 @@ void MakeOwedBody(void* thread, uint32_t slot) {
 
 void KEX_NATIVE_CALL ResurrectHandler(NativeCall* call) {
     uint32_t handle = call->argCount >= 5 ? call->args[0] : 0;
-    uint32_t slot = (handle & 0x7FFFFFFFu) - 1;
+    uint32_t slot = SlotOfHandle(handle);
     if (!(handle & 0x80000000u) || !IsBot(slot)) {
         NativeFn game = g_gameResurrect.load();
         if (game) game(call);
@@ -797,26 +855,21 @@ void KEX_NATIVE_CALL OnTimerHandler(NativeCall* call) {
     if (game) game(call);
 }
 
-// Lab diagnostic: the ragdoll part of every body in the game's pool (LookAtRagdoll), as the game will take it apart
-// when the match is cleared. The game's pool of bodies (from its own lookup, kPedOfHandle): +0 the bodies, +4 one
-// byte each (0x80: free), +8 how many, +0xC bytes a body. Only reads.
+// Lab diagnostic: the ragdoll part of every body in the game's pool (ReadBodyPool, LookAtRagdoll), as the game will
+// take it apart when the match is cleared. Only reads.
 int LogRagdolls(const char* when, bool all) {
-    const uint8_t* find = CheckedCode(kPedOfHandle, kPedOfHandleBytes);
-    const uint8_t* pool = nullptr;
-    uint32_t holder = 0, bodies = 0, marks = 0, each = 0;  // (addresses in the code are the ones the game uses)
-    int32_t size = 0;
+    BodyPool pool;
     const uint32_t table = LevelTable();
-    if (!table) return -1;
-    if (!find || !ReadMemory(find + 12, &holder) || !ReadMemory((const uint8_t*)(uintptr_t)holder, &pool) || !pool) return -1;
-    if (!ReadMemory(pool, &bodies) || !ReadMemory(pool + 4, &marks) || !ReadMemory(pool + 8, &size) || !ReadMemory(pool + 12, &each) || size <= 0 || size > 4096) return -1;
+    if (!table || !ReadBodyPool(&pool)) return -1;
+    const int32_t size = pool.size;
     int odd = 0, used = 0, simulated = 0;
     for (int i = 0; i < size; ++i) {
         uint8_t mark = 0x80;
-        const uint8_t* ped = (const uint8_t*)(uintptr_t)(bodies + (uint32_t)i * each);
+        const uint8_t* ped = (const uint8_t*)(uintptr_t)(pool.bodies + (uint32_t)i * pool.each);
         uint32_t piece = 0, corpse = 0, id = 0, flags = 0;
-        if (!ReadMemory((const uint8_t*)(uintptr_t)marks + i, &mark) || (mark & 0x80) || !ReadMemory(ped + 0x17C0, &piece)) continue;
+        if (!ReadMemory((const uint8_t*)(uintptr_t)pool.marks + i, &mark) || (mark & 0x80) || !ReadMemory(ped + kPedRagdoll, &piece)) continue;
         ++used;
-        ReadMemory(ped + kPedCorpseNumber, &corpse), ReadMemory(ped + kPedEventId, &id), ReadMemory(ped + 0x24, &flags);
+        ReadMemory(ped + kPedCorpseNumber, &corpse), ReadMemory(ped + kPedEventId, &id), ReadMemory(ped + kPedFlags, &flags);
         const RagdollLook r = LookAtRagdoll(ped, table);
         if (r.placed) ++simulated;
         if (r.bad) ++odd;
@@ -835,22 +888,24 @@ int LogRagdolls(const char* when, bool all) {
 // When the player leaves a match that is still running, the game clears the whole match at once. A bot's body is not
 // a player's body to the game, so it is still standing in the world when the game has already let go of what the
 // body is made of, and taking it apart then crashed the game (seen with 15 bots, minutes into a match). So the bots'
-// bodies are taken out first, the way a dead one is before its bot comes back (MarkStuckBody): out of the physics
-// world and off the game's list, left for the game to delete.
+// bodies are taken out first (TakeOut as leaving ones): out of the physics world, off the game's list and deleted at
+// once. A body the game keeps is left for it to delete, and the bodies are watched until all are gone (BodyWatchStep).
 void TakeOutBotBodies(void* thread, const char* why) {
     g_leaving = true;
     const unsigned long now = GetTickCount();
     const uint32_t table = LevelTable();
-    int cleared = 0, falling = 0, placed = 0;
+    int cleared = 0, falling = 0, placed = 0, waiting = 0;
     for (uint32_t slot = 1; slot < kSlots; ++slot) {
         if (!BodyOfBots(slot, now)) continue;
         const uint32_t handle = SlotHandle(slot);
         if (!TakeOut(thread, handle, true, &falling)) continue;
         ++cleared;
-        if (LookAtRagdoll(PedOfHandle(handle), table).placed) ++placed;
+        const uint8_t* left = PedOfHandle(handle);
+        if (left) ++waiting;
+        if (LookAtRagdoll(left, table).placed) ++placed;
     }
-    Log("bridge: %s: %d bot body(ies) taken out of the world first; %d of them in their ragdoll (%s), %d with a ragdoll in the physics world now", why,
-        cleared, falling, KeepRagdoll() ? "left on, lab" : "switched off", placed);
+    Log("bridge: %s: %d bot body(ies) taken out of the world first; %d of them in their ragdoll (%s), %d with a ragdoll in the physics world now; "
+        "%d deleted at once, %d left for the game to delete", why, cleared, falling, KeepRagdoll() ? "left on, lab" : "switched off", placed, cleared - waiting, waiting);
     g_bodyWatch = BodyWatch{};
     g_bodyWatch.why = why;
     g_bodyWatch.since = g_bodyWatch.againAt = g_bodyWatch.lookAt = now;
@@ -1050,6 +1105,7 @@ int BodyWatchStep(void* thread, unsigned long now, unsigned long everyMs) {
     const int left = BodiesLeft(thread, again, which, sizeof which, &placed);
     if (!left) {
         Log("bridge: every bot body gone %lu ms after they were taken out (%s)", now - w.since, w.why);
+        WorldWatchLook("every bot body gone");
     } else if (again || left != w.left || placed != w.placed) {
         Log("bridge: %d bot body(ies) still held %lu ms after they were taken out (%s: %s), %d with a ragdoll in the physics world%s", left, now - w.since,
             w.why, which, placed, again ? "; handed over again" : "");
@@ -1105,6 +1161,7 @@ void BridgeWatchSession(void* thread) {
     const unsigned long kStaysAfterMs = 3000;
     static int32_t seen = -1;
     static unsigned long calmSince = 0;
+    WorldWatchStep(GetTickCount());
     const uint8_t* session = nullptr;
     int32_t state = -1;
     {
@@ -1168,6 +1225,7 @@ void BridgeWatchSession(void* thread) {
     seen = state;
     if ((state != kSessionLeaving && state != kSessionLeft) || g_leaving) return;
     Log("bridge: the session says %d: the player is leaving the match", (int)state);
+    WorldWatchLook("the session says the player leaves");
     if (LabFile(L"MP3Kex.ragcheck")) LogRagdolls("the session is leaving", true);
     ClearBotBodies(thread);
 }
@@ -1299,6 +1357,10 @@ void BridgeLobbyStep(void* thread) {
 uint8_t* BridgeBody(uint32_t slot) {
     return IsBot(slot) ? PedOfHandle(SlotHandle(slot)) : nullptr;
 }
+
+uint8_t* BridgeBodyOfEventId(uint32_t id) { return id && !(id & 0x80000000u) ? PedOfHandle(SlotHandle(id - 1)) : nullptr; }
+
+bool BridgeBodyPool(BodyPool* out) { return ReadBodyPool(out); }
 
 uint32_t BridgeJoin(void* thread, uint32_t slot, uint32_t model, float x, float y, float z, float heading, const char* name) {
     if (!g_on.load() || !g_raise || slot == 0 || slot >= kSlots) {
@@ -1645,8 +1707,10 @@ const uint8_t* BridgeGlobal(int number) {
 
 // A player who leaves: the game's "player left" event of the mode script with the slot's event id and where the
 // player was (the versus script's handler, sub_157DE: its mode's own leaving work, the slot's row set back). The body
-// is taken out of the world first, without a death (a dead one too, with its corpse number: TakeOut), and stays the
-// bots' to take out should the player leave before the game has deleted it (BodyOfBots).
+// is taken out of the world first, without a death (a dead one too, with its corpse number: TakeOut), and deleted at
+// once (DeleteNow): a body left waiting could still be in the world when the player leaves the match, past the bots'
+// take-out (a living one was seen waiting 43 s). A body the game keeps stays the bots' to take out should the player
+// leave before the game has deleted it (BodyOfBots).
 const uint32_t kSevOnAnyPedLeftNetgame = 0xABA66068;
 bool BridgeLeave(void* thread, uint32_t slot) {
     if (!IsBot(slot) || g_leaving || !g_raise || g_layout != &kVersus) return false;
@@ -1654,12 +1718,18 @@ bool BridgeLeave(void* thread, uint32_t slot) {
     if (bot.bodyOwed || bot.swapping) return false;
     const uint32_t handle = SlotHandle(slot);
     float at[3] = {bot.spot[0], bot.spot[1], bot.spot[2]};
+    const char* body = "it had no body";  // (what became of its body, for the line below)
     if (Call(thread, kDoesPedExist, handle).Bool()) {
         CommandResult where = Call(thread, kGetPedCoords, handle);
         at[0] = where.Float(0), at[1] = where.Float(1), at[2] = where.Float(2);
-        if (TakeOut(thread, handle)) {
+        if (!TakeOut(thread, handle)) {
+            body = "its body could not be taken out";
+        } else if (DeleteNow(thread, handle)) {
+            body = "its body deleted at once";
+        } else {
             const unsigned long now = GetTickCount();
             g_bodyGoingSince[slot] = now ? now : 1;
+            body = "its body left for the game to delete";
         }
     }
     CommandResult left = Call(thread, kSevOnAnyPedLeftNetgame);
@@ -1674,7 +1744,8 @@ bool BridgeLeave(void* thread, uint32_t slot) {
         Log("bridge: the 'player left' event could not be raised safely; '%s' stays in slot %u", bot.name, (unsigned)slot);
         return false;
     }
-    Log("bridge: bot '%s' left slot %u ('player left' raised, event 0x%X, at %.1f, %.1f, %.1f)", bot.name, (unsigned)slot, (unsigned)eventId, at[0], at[1], at[2]);
+    Log("bridge: bot '%s' left slot %u ('player left' raised, event 0x%X, at %.1f, %.1f, %.1f; %s)", bot.name, (unsigned)slot, (unsigned)eventId, at[0], at[1],
+        at[2], body);
     bot = Bot{};
     return true;
 }

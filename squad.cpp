@@ -4520,6 +4520,14 @@ void WorkOn(void* thread, Member& member, unsigned long now) {
             // In the match once the mode script has set the bot's row to "allowed to play" (for a bot that joined
             // during the opening camera: a few seconds after the game starts).
             SlotInfo info;
+            if (!living && !Call(thread, kDoesPedExist, handle).Bool()) {
+                // Its body was taken out while it was still joining (the quit question answered no during the opening
+                // camera): the bridge makes it again the way it brings back a dead bot (BridgeRespawnStep): at the
+                // spawn point the mode script chose, once the script holds it for alive; before that, by asking the
+                // script to respawn it.
+                BridgeRespawnStep(thread, member.slot, now - member.since);
+                break;
+            }
             if (!living || !BridgeSlot(member.slot, &info) || !info.active || info.joinState != 0) break;
             Log("squad: %s is in the match after %lu s", member.name, (now - member.since) / 1000);
             BanterJoined(member.slot, member.name, now);

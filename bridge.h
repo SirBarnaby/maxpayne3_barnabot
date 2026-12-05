@@ -40,8 +40,25 @@ void BridgeSwapStep(void* thread, uint32_t slot);
 // ToLobbyHandler in bridge.cpp): this takes it, from the script work. Call it every work round.
 void BridgeLobbyStep(void* thread);
 
+// Fields of a body (the game's CPed) that the plugin reads: its event id (a player slot's number + 1), its corpse number
+// (the game's "delete corpse" needs one), its network part, its ragdoll piece and its flags (where "delete corpse" sets
+// 0x400).
+const int kPedEventId = 0x394, kPedCorpseNumber = 0x12AC, kPedNetwork = 0x80, kPedRagdoll = 0x17C0, kPedFlags = 0x24;
+
 // The game's own object of the living or dead body of the bot in `slot`, or null (found the checked way).
 uint8_t* BridgeBody(uint32_t slot);
+
+// The game's own object of the body that carries this event id (a player slot's number + 1), or null: the game's own
+// lookup, found the checked way, which takes the first body in its pool with that id.
+uint8_t* BridgeBodyOfEventId(uint32_t id);
+
+// The game's pool of bodies, as its own lookup reads it: `size` places of `each` bytes from `bodies` on, and one byte
+// a place at `marks` (0x80: the place is free). False when the game's code is not as expected.
+struct BodyPool {
+    uint32_t bodies = 0, marks = 0, each = 0;
+    int32_t size = 0;
+};
+bool BridgeBodyPool(BodyPool* out);
 
 // One step of a dead bot's way back into the match. Call a few times a second while the bot's body is dead.
 void BridgeRespawnStep(void* thread, uint32_t slot, unsigned long deadForMs);

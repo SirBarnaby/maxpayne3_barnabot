@@ -2,10 +2,13 @@
 
 #include <windows.h>
 
+#include <cstddef>
 #include <cstdio>
+#include <cstring>
 
 #include "gamecode.h"
 #include "gamedata.h"
+#include "lab.h"
 #include "log.h"
 #include "natives.h"
 #include "pattern.h"
@@ -40,7 +43,7 @@ const int kTextSlots = 64, kTextRoom = 64;
 bool g_textLooked = false;
 uintptr_t g_textBase = 0;  // where kind 0 counts from
 char* g_textArena = nullptr;
-int g_textNext = 0;
+int g_textSlots = 0, g_textNext = 0;
 
 bool CodeMatches(const uint8_t* code, const char* pattern, size_t length) {
     return IsGameMemory(code, length) && FindPattern(code, code + length, pattern).first == code;
@@ -78,19 +81,63 @@ char* ArenaNear(uintptr_t base) {
     return nullptr;
 }
 
-// The next slot of the arena within reach of kind 0, or null when there is none.
+// Room within reach of kind 0 that the game's own image leaves free: the end of the last page of the section that holds
+// kind 0's place, past the section's contents (every variable of the section lies before it, and nothing else is put
+// in a page of the image). It is the fallback for a game whose memory within reach is all taken, which was half of the
+// lab's games (2026-12-04/05: r311, r313, r315, r316 and r319). Without texts and cells the bots had no animations for
+// their rolls, throws and dives, no head hits were seen, and a leaving body could not be deleted at once. The room
+// holds a few texts at a time; its first 16 bytes say it is the plugin's (so a later copy of the library in the same
+// game takes it again). Null when the section is not writable, has too little room, or something else lies there.
+const char kArenaMark[16] = "MP3Kex texts";
+char* ArenaInImage(uintptr_t base, int* slots) {
+    const auto* image = (const uint8_t*)GetModuleHandleW(nullptr);
+    IMAGE_DOS_HEADER dos;
+    IMAGE_NT_HEADERS32 nt;
+    if (!ReadMemory(image, &dos) || dos.e_magic != IMAGE_DOS_SIGNATURE || !ReadMemory(image + dos.e_lfanew, &nt) || nt.Signature != IMAGE_NT_SIGNATURE)
+        return nullptr;
+    const uint8_t* sections = image + dos.e_lfanew + offsetof(IMAGE_NT_HEADERS32, OptionalHeader) + nt.FileHeader.SizeOfOptionalHeader;
+    const uintptr_t page = nt.OptionalHeader.SectionAlignment;
+    for (int i = 0; i < nt.FileHeader.NumberOfSections; ++i) {
+        IMAGE_SECTION_HEADER section;
+        if (!ReadMemory(sections + i * sizeof section, &section)) return nullptr;
+        const uintptr_t start = (uintptr_t)image + section.VirtualAddress, end = start + section.Misc.VirtualSize;
+        if (base < start || base >= end) continue;
+        const uintptr_t from = (end + 15) & ~(uintptr_t)15, to = page ? (end + page - 1) & ~(page - 1) : 0;
+        const int room = to > from + sizeof kArenaMark ? (int)((to - from - sizeof kArenaMark) / kTextRoom) : 0;
+        char* const at = (char*)from;
+        if (!(section.Characteristics & IMAGE_SCN_MEM_WRITE) || room < 2 || to - base > kPlaceMask || !IsWritableMemory(at, to - from)) return nullptr;
+        if (memcmp(at, kArenaMark, sizeof kArenaMark) != 0) {
+            for (const char* p = at; p < (const char*)to; ++p)
+                if (*p) return nullptr;
+            memcpy(at, kArenaMark, sizeof kArenaMark);
+        }
+        *slots = room;
+        return at + sizeof kArenaMark;
+    }
+    return nullptr;
+}
+
+// The next slot of the arena within reach of kind 0, or null when there is none. (Lab word "arenaimage": the fallback
+// at once, to see it work.)
 char* ArenaSlot() {
     if (!g_textLooked) {
         g_textLooked = true;
         g_textBase = FindTextBase();
-        if (g_textBase) g_textArena = ArenaNear(g_textBase);
+        const char* where = "";
+        if (g_textBase && !LabOption("arenaimage") && (g_textArena = ArenaNear(g_textBase)) != nullptr) {
+            g_textSlots = kTextSlots;
+        } else if (g_textBase && (g_textArena = ArenaInImage(g_textBase, &g_textSlots)) != nullptr) {
+            where = ", in the free end of the game's own data (no free memory within reach)";
+        }
         if (!g_textArena) {
-            Log("command: texts cannot be handed to the game's commands (%s)", g_textBase ? "no free memory within reach" : "its code does not look as expected");
+            Log("command: texts cannot be handed to the game's commands (%s)",
+                g_textBase ? "no free memory within reach, and no room at the end of the game's own data" : "its code does not look as expected");
         } else {
-            Log("command: texts for the game's commands are kept at %p (counted from %p)", (void*)g_textArena, (void*)g_textBase);
+            Log("command: texts for the game's commands are kept at %p (counted from %p)%s, %d at a time", (void*)g_textArena, (void*)g_textBase, where,
+                g_textSlots);
         }
     }
-    return g_textArena ? g_textArena + (g_textNext++ % kTextSlots) * kTextRoom : nullptr;
+    return g_textArena ? g_textArena + (g_textNext++ % g_textSlots) * kTextRoom : nullptr;
 }
 
 uint32_t ScriptAddress(const char* slot) {

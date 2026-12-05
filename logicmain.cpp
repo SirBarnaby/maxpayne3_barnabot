@@ -30,6 +30,7 @@
 #include "settings.h"
 #include "squad.h"
 #include "walkmap.h"
+#include "worldwatch.h"
 
 namespace kex {
 
@@ -304,7 +305,7 @@ void KeepAwake(unsigned long now) {
 const wchar_t* const kLabSwitchFiles[] = {L"MP3Kex.tour",   L"MP3Kex.goto",    L"MP3Kex.trace",       L"MP3Kex.noidle",   L"MP3Kex.clock",
                                           L"MP3Kex.watch",  L"MP3Kex.peek",    L"MP3Kex.unlock",      L"MP3Kex.nocoll",   L"MP3Kex.humanlive",
                                           L"MP3Kex.letdie", L"MP3Kex.botslive", L"MP3Kex.keepweapons", L"MP3Kex.nomark",   L"MP3Kex.noclear",
-                                          L"MP3Kex.nodefer", L"MP3Kex.ragcheck"};
+                                          L"MP3Kex.nodefer", L"MP3Kex.ragcheck", L"MP3Kex.nodeleteped"};
 
 void SayLabGame() {
     if (LabGame()) {
@@ -339,6 +340,7 @@ __declspec(dllexport) int KexLogicStart(const kex::HostApi* api) {
     kex::Log("logic: build of %s %s", __DATE__, __TIME__);
     kex::SayLabGame();
     kex::SettingsInit(kex::g_self);
+    kex::WorldWatchFaultOn(true);
     if (kex::LabOption("windowtick")) kex::UiTickStart(kex::WindowThreadWork);
     kex::LogWindows();
     // Lab option "displayon": with the display off the game draws nothing but black, so a lab run that needs pictures
@@ -398,6 +400,7 @@ __declspec(dllexport) void KexLogicStop() {
     kex::BoardStop();
     Sleep(150);
     kex::BridgeMatchOver();
+    kex::WorldWatchFaultOn(false);
 }
 
 }  // extern "C"
