@@ -127,6 +127,7 @@ struct KitMatch {
     int voices = 0, voicesPlayed = 0, voiceVariant = 0, voiceTries = 0;
     bool voiceKnown = false;
     int bursts[kBurstKinds] = {};
+    int gameBursts = 0;  // Bursts the mode script played too (BridgeUseStreak)
     int attachAsked = 0, attachTaken = 0, armourLogged = 0;
     int smokes = 0, duckTaunts = 0;
     int notLoaded[32] = {};        // per weapon of kWeapons: how often it was not loaded when a body was armed

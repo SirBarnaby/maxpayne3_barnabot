@@ -477,6 +477,11 @@ const int kHappyAmmo = 400;
 
 bool BurstsOn() { return SettingsNow().bursts && !LabOption("nobursts"); }
 
+// The game's number of each Burst (the mode script's SEV_MP_LAUNCHSTREAK and its announcer list), in Burst's order;
+// 0: none in the game (Unstoppable is the plugin's own), played by the plugin alone.
+const int kGameStreak[] = {1, 2, 5, 3, 14, 4, 9, 10, 7, 0};
+static_assert(sizeof kGameStreak / sizeof kGameStreak[0] == kBurstKinds, "game number per Burst");
+
 void ChooseBurst(Member& member) {
     Kit& kit = member.tk;
     const int level = LevelOf(member.skill, member.name);
@@ -675,7 +680,12 @@ void StartBurst(void* thread, Member& member, uint32_t handle, const Spot& here,
         default: break;
     }
     if (!kind.lasts[level - 1]) kit.active = Burst::None;
-    Log("squad: %s uses %s, level %d (%.1f adrenaline left; %d other(s) touched)", member.name, kind.name, level, kit.adrenaline, touched);
+    // The game's own side of it: the mode script shows "X used ..." and plays the announcer for everyone, as for a
+    // player's Burst, and runs its effects and its end (lab word nogameburst: the plugin's side alone).
+    const bool game = kGameStreak[(int)kit.burst] && !LabOption("nogameburst") && BridgeUseStreak(member.slot, kGameStreak[(int)kit.burst], level);
+    if (game) ++g.tk.gameBursts;
+    Log("squad: %s uses %s, level %d (%.1f adrenaline left; %d other(s) touched; %s)", member.name, kind.name, level, kit.adrenaline, touched,
+        game ? "the game plays it too" : "the plugin's alone");
     char text[48];
     snprintf(text, sizeof text, "%s!", kind.name);
     BanterCallout(member.slot, text, teams && !g.deathmatch, now);
@@ -1382,9 +1392,9 @@ void ToolkitSummary() {
     for (int i = 0; i < kBurstKinds; ++i) {
         if (tk.bursts[i]) used += (size_t)snprintf(bursts + used, sizeof bursts - used, "%s%s %d", used ? ", " : "", kBursts[i].name, tk.bursts[i]);
     }
-    Log("squad: toolkit in that match (aiming option %d): attachments %d asked, %d shown by the game; Bursts used: %s; rolls by the game's command %d (%d of %d looked at moved the bot); "
+    Log("squad: toolkit in that match (aiming option %d): attachments %d asked, %d shown by the game; Bursts used: %s (%d played by the game too); rolls by the game's command %d (%d of %d looked at moved the bot); "
         "grabs %d (%d hurt, %d did nothing)%s; crouched to fire %d time(s) (%d seen)%s; lines %d (%d heard playing)%s; smoke %d, duck taunts %d",
-        tk.aim, tk.attachAsked, tk.attachTaken, bursts, tk.rolls - tk.animRolls, tk.rollsMoved[0], tk.rollsJudged[0], tk.grapples,
+        tk.aim, tk.attachAsked, tk.attachTaken, bursts, tk.gameBursts, tk.rolls - tk.animRolls, tk.rollsMoved[0], tk.rollsJudged[0], tk.grapples,
         tk.grapplesHurt, tk.grapplesMissed, tk.grappleOff ? ", given up" : "", tk.crouches, tk.crouchesSeen, tk.crouchOff ? ", given up" : "", tk.voices,
         tk.voicesPlayed, tk.speechOff ? ", given up" : "", tk.smokes, tk.duckTaunts);
     int ready = 0;

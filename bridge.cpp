@@ -29,7 +29,7 @@ namespace {
 const uint32_t kSevPlayerIsValidSlot = 0x0D6E3E53, kSevPlayerSlotToIndex = 0x18E183E8, kGetPlayerName = 0x406B4B20,
                kSevResurrectPlayer = 0xC0AC4551, kSevMapPlayerPed = 0x2E6A11AD, kSevCreatePed = 0xF9F0D9BB,
                kSevOnAnyPedJoinedNetgame = 0x04C3C6D6, kSevInduceEvent = 0xF7669E49, kSevInduceEventArgs = 0xF69FEF47,
-               kDoesPedExist = 0xF7C8D072, kIsPedDead = 0xF990EBB2, kDeletePedCorpse = 0x85F66883, kGetPedModel = 0x25F5E8E1, kNetworkCreatePedCorpse = 0x2DC1E880,
+               kDoesPedExist = 0xF7C8D072, kIsPedDead = 0xF990EBB2, kDeletePedCorpse = 0x85F66883, kGetPedModel = 0x25F5E8E1, kNetworkCreatePedCorpse = 0x2DC1E880, kSevOnPedUseStreak = 0x43F36B61,
                kGetPedHealth = 0x0ECC91AC, kGetPedCoords = 0x9E3ED6AF,
                kHudScoreboardKillDeath = 0x61D1AF52, kHudScoreboardShow = 0xF068DFC8, kUiSet = 0xA2A179B2;
 // The "KILLED BY" panel of the dead screen: the killer's name as a network player's name tag, and the plain text
@@ -265,7 +265,8 @@ unsigned long g_refusedSince = 0;  // since when a bot has waited although the g
 
 bool g_coopMode = false;  // the match is Dead Men Walking (BridgeCoopMode), script thread only
 int g_enemiesKept = 0;    // co-op enemies made this computer's instead of a bot's, this match (CreatePedHandler)
-std::atomic<NativeFn> g_gameCreatePed{nullptr}, g_gameCorpse{nullptr};
+std::atomic<NativeFn> g_gameCreatePed{nullptr}, g_gameCorpse{nullptr}, g_gameUseStreak{nullptr};
+uint32_t g_streakEvent[kSlots] = {};  // each bot's "uses a Burst" event, as the mode script bound it (UseStreakHandler)
 // A mode's own rule is one of its own functions, at the end of its script; the game's own rule is in the framework at
 // the start, at a place that differs per script build (0x75FF in the versus scripts, 0x7FCB in Dead Men Walking's,
 // where it is the rule already). A rule below this is left alone: kOwnJoinRule could be the middle of a function there.
@@ -335,6 +336,7 @@ BodyWatch g_bodyWatch;
 void ForgetBots(const char* why) {
     g_leaving = g_quitAsked = g_keepRagdoll = false;
     for (unsigned long& since : g_bodyGoingSince) since = 0;
+    for (uint32_t& event : g_streakEvent) event = 0;
     g_bodyWatch = BodyWatch{};
     g_coopMode = false;
     g_enemiesKept = 0;
@@ -771,6 +773,21 @@ void KEX_NATIVE_CALL CorpseHandler(NativeCall* call) {
     }
 }
 
+// A player's Burst. When a player sets one off, the game raises the event the mode script asked for with
+// SEV_ON_PED_USE_STREAK(body) when the player joined (SEV_MP_INITPLAYER), with the body, the Burst and its level; the
+// script's handler (SEV_MP_PLAYERSTREAKHANDLER) then plays it the game's way: the "X used Bullet Time" message and the
+// announcer for everyone, the Burst's own effects, its time and its end. A bot sets nothing off in the game, so the
+// event bound for its body is noted here, and BridgeUseStreak raises it.
+void KEX_NATIVE_CALL UseStreakHandler(NativeCall* call) {
+    NativeFn game = g_gameUseStreak.load();
+    if (game) game(call);
+    const uint32_t handle = call->argCount >= 1 ? call->args[0] : 0;
+    const uint32_t slot = SlotOfHandle(handle);
+    if (!(handle & 0x80000000u) || !IsBot(slot) || !call->results[0]) return;
+    g_streakEvent[slot] = call->results[0];
+    Log("bridge: slot %u's \"uses a Burst\" event is 0x%X", (unsigned)slot, (unsigned)call->results[0]);
+}
+
 void KEX_NATIVE_CALL MapPedHandler(NativeCall* call) {
     uint32_t slot = call->argCount >= 2 ? call->args[0] : kSlots, handle = call->argCount >= 2 ? call->args[1] : 0;
     NativeFn game = g_gameMap.load();
@@ -1083,6 +1100,7 @@ Swap g_swaps[] = {
     {kSevMapPlayerPed, MapPedHandler, &g_gameMap, "body of a slot"},
     {kSevCreatePed, CreatePedHandler, &g_gameCreatePed, "make a fighter"},
     {kNetworkCreatePedCorpse, CorpseHandler, &g_gameCorpse, "a player's corpse"},
+    {kSevOnPedUseStreak, UseStreakHandler, &g_gameUseStreak, "a player's Burst"},
     {kHudScoreboardShow, ShowBoardHandler, &g_gameShowBoard, "show the scoreboard"},
     {kUiSet, UiSetHandler, &g_gameUiSet, "menu property"},
     {kGetNetworkTimer, TimerHandler, &g_gameTimer, "the script's clock"},
@@ -1302,6 +1320,17 @@ bool RaiseChecked(uint32_t eventId, const uint32_t* args, uint32_t count) {
     }
     g_raise(eventId, args, count);
     return true;
+}
+
+bool BridgeUseStreak(uint32_t slot, int streak, int level) {
+    if (!IsBot(slot) || !g_on.load() || !FindGameFunctions()) return false;
+    static int told = 0;
+    if (!g_streakEvent[slot]) {
+        if (told++ < 3) Log("bridge: slot %u has no \"uses a Burst\" event from the mode script; its Burst is the plugin's alone", (unsigned)slot);
+        return false;
+    }
+    const uint32_t args[3] = {SlotHandle(slot), (uint32_t)streak, (uint32_t)level};
+    return RaiseChecked(g_streakEvent[slot], args, 3);
 }
 
 bool BridgeRaise(uint32_t eventId, const uint32_t* args, uint32_t count) {
