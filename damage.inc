@@ -206,6 +206,13 @@ void DamageWatchHuman(void* thread, uint32_t player, unsigned long now) {
             if (LabOption("deathshot") && LabGame()) g.dm.deathShotAt = now + kDeathShotMs;
         }
     }
+    if (g.dm.burstShotAt && now >= g.dm.burstShotAt) {
+        // (Lab: the HUD a moment after a bot's Burst went through the game, to see the game's "used" message.)
+        g.dm.burstShotAt = 0;
+        char name[16];
+        snprintf(name, sizeof name, "burst%02d", ++g.dm.burstShots);
+        LabShot(name);
+    }
     if (g.dm.deathShotAt && now >= g.dm.deathShotAt) {
         // (Lab: a picture of the dead screen, by the plugin's own picture file; never in the owner's game.)
         g.dm.deathShotAt = 0;

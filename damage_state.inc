@@ -16,5 +16,7 @@ struct DamageMatch {
     float humanTop = 0;
     int recorded = 0, unrecorded = 0, humanDeaths = 0;  // bot hits on the human put in the game's death record (DeathRecordHit)
     unsigned long deathShotAt = 0;                      // lab word deathshot: when to take the dead screen's picture
+    unsigned long burstShotAt = 0;                      // lab word burstshot: when to take a picture of the HUD after a bot's Burst
+    int burstShots = 0;
     unsigned long speedAt = 0;
 };

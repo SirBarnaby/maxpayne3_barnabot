@@ -689,6 +689,7 @@ void StartBurst(void* thread, Member& member, uint32_t handle, const Spot& here,
     // player's Burst, and runs its effects and its end (lab word nogameburst: the plugin's side alone).
     const bool game = kGameStreak[(int)kit.burst] && !LabOption("nogameburst") && BridgeUseStreak(thread, member.slot, kGameStreak[(int)kit.burst], level);
     if (game) ++g.tk.gameBursts;
+    if (game && LabOption("burstshot") && g.dm.burstShots < 6) g.dm.burstShotAt = now + 700;
     Log("squad: %s uses %s, level %d (%.1f adrenaline left; %d other(s) touched; %s)", member.name, kind.name, level, kit.adrenaline, touched,
         game ? "the game plays it too" : "the plugin's alone");
     char text[48];
