@@ -118,19 +118,90 @@ int RecentLoss(const Member& member, unsigned long now) {
     return lost;
 }
 
-// Lab word dmglog: the human's hits and top speed, the same way.
+// The dead screen's hit marks. The game keeps a record of the shots that hit each player (exe 0xC30960 writes one:
+// victim, shooter, damage, the part of the body, place, bullets, weapon, time, flags), and the dead screen draws a
+// mark on its figure for each shot of the player's last life (the spectator script: DEATHRECORD_GET_NUM_SHOTS and
+// UI_ADD_MP_HITMARK). The game writes a shot only when both bodies are players' (exe 0xC30D90 asks each body whether
+// it is a player's), so a bot's hits never reached it and the screen stayed empty (owner 2026-12-05). A bot's hit on
+// the human is written the same way here. (Lab word norecord: not; hitmarkdrill: every hit of the human's n-th life
+// is written as part n, to learn the game's numbering from the pictures that deathshot takes of the dead screen.)
+const uint32_t kAddShot = 0x830960;  // cdecl (victim, shooter, damage, part, const float place[3], bullets, weapon, time, flags)
+const char kAddShotBytes[] = "55 8B EC 83 E4 F0 51 83 7D 0C 00 53 8B 5D 08 56 57 0F 85 08 01 00 00 80 BB ?? ?? ??";
+const uint32_t kGameClock = 0x146C454;  // the game's own clock in ms, as its shot records take it (read only)
+const uint32_t kRecordDamagedByPed = 0xEA58F6FB, kRecordClearDamageEntity = 0xBDB4D36B, kSlotToPlayerNumber = 0x18E183E8;
+// The game's parts of the body for the record, by how high the hit sat (legs, hips, chest, head).
+const int kRecordPart[4] = {1, 0, 8, 10};
+const unsigned long kDeathShotMs = 2500;
+
+int RecordPart(void* thread, uint32_t player, int bone) {
+    if (LabOption("hitmarkdrill")) return g.dm.humanDeaths % 21;
+    if (IsHeadBone(bone)) return kRecordPart[3];
+    if (bone < 0) return kRecordPart[2];
+    const CommandResult at = Call(thread, kGetPedBoneCoords, player, bone, 0.0f, 0.0f, 0.0f);
+    if (!at.ok) return kRecordPart[2];
+    const float up = at.Float(2) - Where(thread, player).z;
+    return up > 0.45f ? kRecordPart[3] : up > 0.1f ? kRecordPart[2] : up > -0.15f ? kRecordPart[1] : kRecordPart[0];
+}
+
+void DeathRecordHit(void* thread, uint32_t player, int lost, int bone) {
+    if (LabOption("norecord")) return;
+    uint32_t shooter = kSlots;
+    for (int i = 0; i < g.count && shooter == kSlots; ++i) {
+        const uint32_t body = BridgeSlotHandle(g.members[i].slot);
+        if (body && Call(thread, kRecordDamagedByPed, player, body, 0).Bool()) shooter = g.members[i].slot;
+    }
+    Call(thread, kRecordClearDamageEntity, player);
+    const Member* bot = MemberIn(shooter);
+    typedef void(__cdecl * AddShotFn)(uint32_t, uint32_t, float, int, const float*, int, uint32_t, uint32_t, int);
+    const uint8_t* add = CheckedCode(kAddShot, kAddShotBytes);
+    uint32_t clock = 0;
+    if (!bot || !add || !ReadMemory(add - kAddShot + kGameClock, &clock)) {
+        if (++g.dm.unrecorded <= 3) Log("squad: the human's hit (%d) is not in the game's record: %s", lost, !bot ? "no bot did it" : "the game's code is not as researched");
+        return;
+    }
+    const CommandResult number = Call(thread, kSlotToPlayerNumber, 0u);
+    const uint32_t victim = number.ok && number.Int() >= 0 && number.Int() < 32 ? (uint32_t)number.Int() : 0;
+    const Spot at = Where(thread, player);
+    alignas(16) float place[4] = {at.x, at.y, at.z, 0.0f};
+    const int part = RecordPart(thread, player, bone);
+    ((AddShotFn)add)(victim, shooter, (float)lost, part, place, 1, bot->weapon ? bot->weapon->hash : 0, clock, 0);
+    if (++g.dm.recorded <= 3 || LabOption("hitmarkdrill")) {
+        Log("squad: %s's hit on the human (%d, part %d) is in the game's record (player number %u)", bot->name, lost, part, (unsigned)victim);
+    }
+}
+
+// The human's hits, for the game's record; lab word dmglog: also their log and the human's top speed.
 void DamageWatchHuman(void* thread, uint32_t player, unsigned long now) {
-    if (!player || !LabOption("dmglog")) return;
+    if (!player) return;
+    const bool log = LabOption("dmglog");
     const int health = Call(thread, kGetPedHealth, player).Int();
-    if (!g.dm.humanHealth) {
+    if (!g.dm.humanHealth && log) {
         Log("squad: dmglog: the human's body: health %d of %d, armour %d", health, Call(thread, kGetPedMaxHealth, player).Int(), Call(thread, kGetPedArmour, player).Int());
     }
     if (g.dm.humanHealth && health < g.dm.humanHealth) {
         const int bone = LastDamageBone(thread, player);
-        Log("squad: dmglog: the human lost %d (%s, bone %d), health %d -> %d, armour %d", g.dm.humanHealth - health, IsHeadBone(bone) ? "HEAD" : "body", bone,
-            g.dm.humanHealth, health, Call(thread, kGetPedArmour, player).Int());
+        if (log) {
+            Log("squad: dmglog: the human lost %d (%s, bone %d), health %d -> %d, armour %d", g.dm.humanHealth - health, IsHeadBone(bone) ? "HEAD" : "body", bone,
+                g.dm.humanHealth, health, Call(thread, kGetPedArmour, player).Int());
+        }
+        DeathRecordHit(thread, player, g.dm.humanHealth - health, bone);
+        if (health <= kHealthNone || Call(thread, kIsPedDead, player).Bool()) {
+            ++g.dm.humanDeaths;
+            if (LabOption("deathshot") && LabGame()) g.dm.deathShotAt = now + kDeathShotMs;
+        }
+    }
+    if (g.dm.deathShotAt && now >= g.dm.deathShotAt) {
+        // (Lab: a picture of the dead screen, by the plugin's own picture file; never in the owner's game.)
+        g.dm.deathShotAt = 0;
+        wchar_t path[260];
+        LogicFile(L"MP3Kex.shot", path);
+        if (FILE* f = _wfopen(path, L"wb")) {
+            fprintf(f, "death%02d", g.dm.humanDeaths);
+            fclose(f);
+        }
     }
     g.dm.humanHealth = health;
+    if (!log) return;
     const float speed = Call(thread, kGetPedSpeed, player).Float();
     if (speed > g.dm.humanTop) g.dm.humanTop = speed;
     if (now - g.dm.speedAt >= 10000) {

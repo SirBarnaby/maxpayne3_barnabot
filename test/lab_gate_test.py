@@ -33,6 +33,7 @@ OWN_FILES = {
     "MP3Kex.unlocklaunch": "the profile guard's mark",
     "MP3Kex.quiet": "the lab's own start file, what LabGame looks for",
     "MP3Kex.key": "the key request file, written only under the lab word awake",
+    "MP3Kex.shot": "the picture request file, written only under the lab word deathshot in a lab game (damage.inc)",
 }
 
 # Ways a lab switch file is read that ask LabGame() themselves, and a function's early way out without a lab word.
