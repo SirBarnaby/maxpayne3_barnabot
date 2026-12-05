@@ -28,7 +28,7 @@ const uint32_t kTaskMeleeGrapple = 0x51B6927F, kIsPedFacingPed = 0x0B775838;  //
 
 const uint32_t kPlayPedAmbientSpeech = 0xB4EB114E, kIsAmbientSpeechPlaying = 0x1972E8AA;
 const uint32_t kGetIsPlayerInBulletTime = 0x8E5084AD, kGetIsPlayerShootDodging = 0x1E8970C1;  // (player)
-// A bot's Bullet Time as the human sees it (lab word btslow while it is tried): in multiplayer a Bullet Time slows
+// A bot's Bullet Time as the human sees it (lab word nobtslow: not): in multiplayer a Bullet Time slows
 // whoever the one who set it off can see, so a human in the bot's sight gets the slow motion for the Burst's time
 // (the game's own time scale, at most kSlowMotionMostMs; the bot itself is slowed with them, as in the game). Put back
 // at its end, when the human goes down, when the player leaves, and at the start of every match whatever it was.
@@ -575,7 +575,7 @@ void StartBurst(void* thread, Member& member, uint32_t handle, const Spot& here,
         case Burst::BulletTime:
             kit.sureUntil = until;
             // (Lab word btslowany: whether the human is in sight or not, to see the slow motion and its end in a lab match.)
-            if ((LabOption("btslow") || LabOption("btslowany")) && !LabOption("nobtslow") && g.player && Living(thread, g.player) && Against(member, 0) &&
+            if (!LabOption("nobtslow") && g.player && Living(thread, g.player) && Against(member, 0) &&
                 (LabOption("btslowany") ||
                  (Between(Where(thread, g.player), here) <= kBulletTimeReach && Call(thread, kHasPedClearLosToPed, handle, g.player).Bool()))) {
                 if (Call(thread, kSetTimeScale, kSlowMotionScale).ok) {
