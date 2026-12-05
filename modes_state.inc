@@ -17,6 +17,7 @@ struct Modes {
     unsigned long heroTriedAt = 0;
     int heroTries = 0;
     bool heroSwapped = false;
+    unsigned long heroActiveSince = 0;  // since when the mode script's table has it as an active special (0: not)
     uint32_t ownModel = 0;  // the model of its body before the change (its own look, should the game not give it again)
     // A last man standing round: the strong place of its last stand (index into Squad::br.strong, -1 none), until when.
     int stand = -1;
@@ -50,4 +51,10 @@ struct ModesMatch {
     int coopHolds = 0, coopLeashBacks = 0, coopFallBacks = 0;  // held its ground by the human; went back to them; fell back hurt
     int captures = 0, humanCaptures = 0, rescues = 0;  // (the bots captured, the human captured, the human freed by a bot)
     bool humanCaptured = false;
+    // The partner's hero: the other one of this map's Max and Passos (an avatar slot hash; 0 not known yet), whether
+    // that is Max, and how often the map's data was read for it.
+    uint32_t coopLook = 0;
+    bool coopLookMax = false;
+    int coopLookTries = 0;
+    unsigned long coopLookAt = 0;
 };

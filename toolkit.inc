@@ -29,6 +29,7 @@ const uint32_t kTaskMeleeGrapple = 0x51B6927F, kIsPedFacingPed = 0x0B775838;  //
 const uint32_t kPlayPedAmbientSpeech = 0xB4EB114E, kIsAmbientSpeechPlaying = 0x1972E8AA;
 const uint32_t kGetIsPlayerInBulletTime = 0x8E5084AD, kGetIsPlayerShootDodging = 0x1E8970C1;  // (player)
 const uint32_t kSetCurrentPedWeapon = 0xB8278882;  // (body, weapon, 1)
+const uint32_t kIsPedDualWielding = 0x03418403;    // (body)
 
 
 // ---- Loadout ---------------------------------------------------------------------------------------------------
@@ -42,12 +43,14 @@ const int kAttachments = (int)(sizeof kAttachmentNames / sizeof kAttachmentNames
 const int kExtendedMag = 6, kSuppressor = 8, kCompensator = 9, kBipod = 10, kScope = 11, kRedDot = 12, kLaser = 13, kArmourPiercing = 17,
           kGasBlock = 20, kGasSystem = 21, kBarrel = 22, kMagGuide = 23, kGold = 24;
 
-// Only one of a kind fits a weapon: one muzzle, one sight, one thing under the barrel, one magazine, one kind of
-// rounds, one gas part, one finish.
+// Only one of a kind fits a weapon: the loadout screen has one place each for the barrel (suppressor, compensator,
+// match barrel), under the barrel (laser sight, extended magazine, magazine guide), the rail (red dot, scope), the
+// inside (gas block, gas system) and the finish (loadoutscreen.xml, attribute slot). So a laser sight and an extended
+// magazine never go together, nor a suppressor and a compensator.
 int AttachmentPlace(int attachment) {
-    if (attachment == kSuppressor || attachment == kCompensator) return 1;
+    if (attachment == kSuppressor || attachment == kCompensator || attachment == kBarrel) return 1;
     if (attachment == kScope || attachment == kRedDot) return 2;
-    if (attachment == kBipod || attachment == kLaser || attachment == 14) return 3;
+    if (attachment == kLaser || attachment == kExtendedMag || attachment == kMagGuide || attachment == kBipod || attachment == 14) return 3;
     if (attachment <= 7) return 4;
     if (attachment >= 16 && attachment <= 19) return 5;
     if (attachment == kGasBlock || attachment == kGasSystem) return 6;
@@ -55,27 +58,48 @@ int AttachmentPlace(int attachment) {
     return 8 + attachment;  // (one of its own)
 }
 
-// What a weapon of each class can take, and from which weapon level (a player's weapon gains levels with kills;
-// a bot's is as high as the bot has been about long enough to have it).
-enum WeaponClass { kClassPistol, kClassSmg, kClassRifle, kClassShotgun, kClassSniper, kClassMg, kWeaponClasses };
+// What each weapon can take, and from which of its levels: the game's own table (update.rpf common/data/
+// weaponlevels.xml; a player's weapon gains levels with kills). Sniper rifles come with their scope; neither of them
+// ever takes a suppressor, nor do the machine guns.
 struct Rung {
     int attachment, level;  // level 0: end of the ladder
 };
-const Rung kLadders[kWeaponClasses][7] = {
-    {{kLaser, 2}, {kSuppressor, 3}, {kExtendedMag, 4}, {kCompensator, 5}, {kGasBlock, 7}, {kGasSystem, 8}, {kMagGuide, 9}},
-    {{kLaser, 2}, {kCompensator, 3}, {kSuppressor, 4}, {kExtendedMag, 5}, {kGasBlock, 7}, {kBarrel, 8}, {kGasSystem, 9}},
-    {{kRedDot, 2}, {kExtendedMag, 3}, {kCompensator, 4}, {kSuppressor, 5}, {kBarrel, 7}, {kGasSystem, 8}, {kMagGuide, 9}},
-    {{kLaser, 2}, {kExtendedMag, 4}, {kBarrel, 6}, {kGasSystem, 8}, {0, 0}, {0, 0}, {0, 0}},
-    {{kSuppressor, 3}, {kExtendedMag, 5}, {kBarrel, 7}, {0, 0}, {0, 0}, {0, 0}, {0, 0}},
-    {{kBipod, 2}, {kRedDot, 3}, {kExtendedMag, 4}, {kCompensator, 5}, {kBarrel, 7}, {0, 0}, {0, 0}},
+struct WeaponLadder {
+    uint32_t hash;
+    Rung rungs[8];
 };
-WeaponClass ClassOf(const Weapon& weapon) {
-    if (!strncmp(weapon.name, "PISTOL", 6)) return kClassPistol;
-    if (!strncmp(weapon.name, "SMG", 3)) return kClassSmg;
-    if (!strncmp(weapon.name, "SHOTGUN", 7)) return kClassShotgun;
-    if (!strncmp(weapon.name, "SNIPER", 6)) return kClassSniper;
-    if (!strncmp(weapon.name, "MG", 2)) return kClassMg;
-    return kClassRifle;
+const WeaponLadder kWeaponLadders[] = {
+    {0x183AA38D, {{kCompensator, 2}, {kGasBlock, 4}, {kBarrel, 7}}},                                                           // PISTOL_38
+    {0x040DE373, {{kLaser, 2}, {kSuppressor, 3}, {kExtendedMag, 4}, {kCompensator, 5}, {kGasBlock, 7}, {kGasSystem, 8}, {kMagGuide, 9}}},  // PT92
+    {0xCC9B512F, {{kLaser, 2}, {kSuppressor, 3}, {kExtendedMag, 4}, {kCompensator, 6}, {kGasBlock, 7}, {kGasSystem, 8}, {kMagGuide, 9}}},  // COLT1911
+    {0x1B38D183, {{kRedDot, 2}, {kGasSystem, 4}, {kMagGuide, 6}, {kGasBlock, 8}}},                                             // DEAGLE
+    {0xA8AF8476, {{kLaser, 2}, {kGasBlock, 3}, {kExtendedMag, 4}, {kGasSystem, 5}, {kBarrel, 7}, {kMagGuide, 9}}},             // GLOCK18
+    {0xDB7A2147, {{kLaser, 2}, {kCompensator, 4}, {kBarrel, 6}}},                                                              // TAURUS608
+    {0xD6CA055B, {{kLaser, 2}, {kCompensator, 3}, {kSuppressor, 4}, {kExtendedMag, 5}, {kGasBlock, 7}, {kBarrel, 8}, {kGasSystem, 9}}},  // MAC10
+    {0x5818A173, {{kLaser, 2}, {kGasBlock, 3}, {kExtendedMag, 4}, {kMagGuide, 5}, {kGasSystem, 6}, {kSuppressor, 7}, {kBarrel, 8}}},     // MP5
+    {0xAC4A0D35, {{kExtendedMag, 3}, {kBarrel, 5}, {kGasBlock, 7}, {kGasSystem, 8}, {kMagGuide, 9}}},                          // PM12
+    {0x4731AEA4, {{kCompensator, 2}, {kExtendedMag, 3}, {kLaser, 4}, {kSuppressor, 5}, {kGasBlock, 6}, {kGasSystem, 7}, {kMagGuide, 8}}}, // UZI
+    {0x75146205, {{kLaser, 2}, {kGasSystem, 3}, {kSuppressor, 4}, {kGasBlock, 5}, {kCompensator, 6}, {kBarrel, 7}, {kMagGuide, 8}}},    // FAMAE MT40
+    {0xF5F785A7, {{kLaser, 2}, {kRedDot, 3}, {kGasBlock, 4}, {kGasSystem, 5}, {kBarrel, 6}}},                                   // MOSSBERG590
+    {0x19E69EBD, {{kLaser, 2}, {kBarrel, 3}, {kGasBlock, 4}, {kGasSystem, 5}}},                                                // BENELLIM3
+    {0x1EA4D45D, {{kLaser, 2}, {kGasSystem, 3}, {kBarrel, 4}, {kRedDot, 5}, {kGasBlock, 6}}},                                   // WINCHESTERSX3
+    {0x6DFA071B, {}},                                                                                                           // DOUBLEBARREL
+    {0xF4F9FED1, {{kLaser, 2}, {kGasSystem, 3}, {kRedDot, 4}, {kGasBlock, 5}, {kBarrel, 7}}},                                   // SPAS15
+    {0xBFF084B9, {{kLaser, 2}, {kExtendedMag, 3}, {kSuppressor, 4}, {kGasBlock, 5}, {kGasSystem, 6}, {kMagGuide, 7}, {kBarrel, 8}}},     // AK47
+    {0xC393F0CC, {{kLaser, 2}, {kSuppressor, 3}, {kBarrel, 4}, {kExtendedMag, 5}, {kGasBlock, 6}, {kGasSystem, 7}, {kMagGuide, 8}}},     // 97LC
+    {0x4DFE88CD, {{kLaser, 2}, {kCompensator, 3}, {kExtendedMag, 4}, {kRedDot, 5}, {kBarrel, 6}, {kGasBlock, 7}, {kGasSystem, 8}, {kMagGuide, 9}}},  // FAL
+    {0x036DE6A2, {{kLaser, 2}, {kSuppressor, 3}, {kGasBlock, 4}, {kBarrel, 5}, {kGasSystem, 6}, {kMagGuide, 7}}},              // G36K
+    {0x2B351E15, {{kSuppressor, 2}, {kExtendedMag, 3}, {kCompensator, 4}, {kScope, 5}, {kGasBlock, 6}, {kGasSystem, 7}, {kMagGuide, 8}, {kBarrel, 9}}},  // RUG30
+    {0x48F8EAEC, {{kCompensator, 2}, {kExtendedMag, 3}, {kGasBlock, 4}, {kGasSystem, 5}, {kMagGuide, 6}, {kBarrel, 7}}},       // SNIPER_M82
+    {0x00A27A53, {{kExtendedMag, 2}, {kGasBlock, 3}, {kGasSystem, 4}, {kMagGuide, 5}, {kBarrel, 6}}},                          // SNIPER_SG1
+    {0x130E6DFC, {{kGasSystem, 2}, {kGasBlock, 4}, {kBarrel, 6}, {kMagGuide, 8}}},                                              // MG_21E
+    {0xF964263C, {{kGasBlock, 2}, {kGasSystem, 4}, {kBarrel, 6}, {kMagGuide, 8}}},                                              // MG_RPD
+};
+const Rung* LadderOf(const Weapon& weapon) {
+    for (const WeaponLadder& one : kWeaponLadders) {
+        if (one.hash == weapon.hash) return one.rungs;
+    }
+    return nullptr;
 }
 // How many attachments a bot asks for, by skill (from, to).
 const int kAttachCounts[][2] = {{0, 1}, {1, 1}, {1, 2}, {2, 2}, {2, 3}, {3, 3}};
@@ -163,12 +187,14 @@ Persona TasteOf(const Member& member) { return PersonaOf(member); }
 bool Salty() { return SettingsNow().tone == ToneChoice::Salty && !LabOption("clean"); }
 
 // Puts the attachments the bot asked for on the weapon in each of its hands.
+// (The left hand's gun may be another one, with attachments of its own: kit.leftAttachments, put on when given.)
 void PutAttachments(void* thread, const Member& member, uint32_t handle, uint32_t which, bool on) {
     for (int hand = 0; hand < (member.tk.dual ? 2 : 1); ++hand) {
         const int weapon = Call(thread, kGetWeaponFromHand, handle, hand, 0).Int();
         if (!weapon) continue;
+        const uint32_t these = hand == 1 && member.tk.left && member.tk.left != member.weapon && on ? member.tk.leftAttachments & which : which;
         for (int a = 0; a < kAttachments; ++a) {
-            if (which & (1u << a)) Call(thread, kEnableWeaponAttachment, weapon, a, on ? 1 : 0);
+            if (these & (1u << a)) Call(thread, kEnableWeaponAttachment, weapon, a, on ? 1 : 0);
         }
     }
 }
@@ -179,9 +205,113 @@ void ChooseBurst(Member& member);
 // its hand after it was armed (squad.cpp HandLook).
 void ToolkitGiveAgain(void* thread, Member& member, uint32_t handle) {
     const Kit& kit = member.tk;
-    if (kit.dual) Call(thread, kGiveWeaponToPedHand, handle, member.weapon->hash, kStartAmmo, 1);
+    if (kit.dual) Call(thread, kGiveWeaponToPedHand, handle, (kit.left ? kit.left : member.weapon)->hash, kStartAmmo, 1);
     Call(thread, kGiveWeaponToPedHand, handle, member.weapon->hash, kStartAmmo, 0);
     PutAttachments(thread, member, handle, kit.attachmentsOn, true);
+}
+
+// A weapon's own level for a bot of this level: the gun it plays with is its favourite and has been levelled up since
+// soon after its rank brought it (a level-47 player's Desert Eagle, there from rank 40, is at its top); others less.
+int WeaponLevelFor(int level, const Weapon& weapon, bool favourite) {
+    const int over = level - weapon.rank;
+    return std::max(1, std::min(10, favourite ? 4 + over : 1 + over / 3));
+}
+
+// Mixed pairs players carry in their two sidearm slots (the second is the left hand's: it needs its own dual-wield
+// level, weaponlevels.xml), by the right hand's gun. The owner's example first: a Desert Eagle with a sawn-off.
+struct SidearmPair {
+    const char* right;
+    const char* left;
+};
+const SidearmPair kMixedPairs[] = {
+    {"PISTOL_DEAGLE", "SHOTGUN_DOUBLEBARREL"}, {"SHOTGUN_DOUBLEBARREL", "PISTOL_DEAGLE"}, {"PISTOL_DEAGLE", "PISTOL_TAURUS608"},
+    {"SMG_UZI", "SMG_MAC10"}, {"SMG_MAC10", "SMG_UZI"}, {"PISTOL_GLOCK18", "PISTOL_PT92"}, {"PISTOL_COLT1911", "PISTOL_DEAGLE"},
+    {"SMG_PM12", "SMG_UZI"}, {"PISTOL_38", "PISTOL_TAURUS608"}, {"SMG_MAC10", "SHOTGUN_DOUBLEBARREL"}, {"PISTOL_TAURUS608", "SHOTGUN_DOUBLEBARREL"},
+};
+const Weapon* WeaponNamed(const char* name) {
+    for (const Weapon& one : kWeapons) {
+        if (!strcmp(one.name, name)) return &one;
+    }
+    return nullptr;
+}
+bool WeaponCarried(const Member& member, const Weapon& weapon) {
+    const int index = (int)(&weapon - kWeapons);
+    return index >= 0 && index < kWeaponCount && WeaponAllowed(member, index);
+}
+
+// The attachments a bot asks for on one weapon at this level: the ones its persona likes first, then the weapon's own
+// ladder, as many as its skill takes, one in each place.
+uint32_t ChooseAttachments(const Member& member, const Weapon& weapon, int weaponLevel, Persona taste, int skill) {
+    const Rung* ladder = LadderOf(weapon);
+    if (!ladder) return 0;
+    const int count = kAttachCounts[skill][0] + (int)Dice((uint32_t)(kAttachCounts[skill][1] - kAttachCounts[skill][0] + 1));
+    uint32_t chosen = 0, places = 0;
+    int taken = 0;
+    auto take = [&](int attachment) {
+        if (taken >= count || (chosen & (1u << attachment)) || (places & (1u << AttachmentPlace(attachment)))) return;
+        for (int i = 0; i < 8 && ladder[i].level; ++i) {
+            if (ladder[i].attachment != attachment) continue;
+            if (ladder[i].level > weaponLevel) return;
+            chosen |= 1u << attachment;
+            places |= 1u << AttachmentPlace(attachment);
+            ++taken;
+            return;
+        }
+    };
+    for (const int like : kAttachLikes[(int)taste]) {
+        if (like) take(like);
+    }
+    for (int i = 0; i < 8 && ladder[i].level; ++i) take(ladder[i].attachment);
+    if (taste == Persona::Duelist && weaponLevel >= 10) chosen |= 1u << kGold;
+    (void)member;
+    return chosen;
+}
+
+// The holster the mode scripts put a sidearm in (Dead Men Walking's enemies: GIVE_WEAPON_TO_PED_HOLSTER(..., 5)).
+const int kSidearmHolster = 5;
+
+// The rest of a player's loadout around the gun it plays with (member.weapon), within the loadout screen's weight
+// squares (15, one more a few ranks at a time up to 26): a two-handed gun goes with a sidearm in the right slot,
+// switched to up close; a sidearm may have a second one in the left slot, the same gun or another (mixed).
+const float kLoadoutSquares = 15.0f, kSquaresMost = 26.0f;
+void ChooseSidearms(Member& member, int level, Persona taste, bool full) {
+    Kit& kit = member.tk;
+    const Weapon& main = *member.weapon;
+    kit.left = kit.side = nullptr;
+    kit.dual = false;
+    if (!full || member.special) return;
+    const float room = std::min(kSquaresMost, kLoadoutSquares + (float)std::max(0, level - 10) / 4.0f) - main.squares;
+    const bool likesTwo = taste == Persona::Duelist || taste == Persona::Rusher || taste == Persona::Brawler;
+    if (main.hands == 1) {
+        if (LabOption("nodual")) return;
+        // Left hand: a mixed pair now and then (more for the ones who like two guns), else the same gun.
+        const Weapon* left = nullptr;
+        if (Dice(100) < (likesTwo ? 55u : 30u)) {
+            const int start = (int)Dice((uint32_t)(sizeof kMixedPairs / sizeof kMixedPairs[0]));
+            for (int i = 0; i < (int)(sizeof kMixedPairs / sizeof kMixedPairs[0]) && !left; ++i) {
+                const SidearmPair& pair = kMixedPairs[(start + i) % (int)(sizeof kMixedPairs / sizeof kMixedPairs[0])];
+                const Weapon* other = WeaponNamed(pair.left);
+                if (strcmp(pair.right, main.name) || !other || !other->dual || !WeaponCarried(member, *other)) continue;
+                if (WeaponLevelFor(level, *other, true) >= other->dual && other->squares <= room) left = other;
+            }
+        }
+        if (!left && main.dual && WeaponLevelFor(level, main, true) >= main.dual && main.squares <= room && (likesTwo || Dice(2))) left = &main;
+        if (left) {
+            kit.left = left;
+            kit.dual = true;
+            kit.leftLevel = WeaponLevelFor(level, *left, true);
+        }
+        return;
+    }
+    // A two-handed gun: a pistol in the right slot (the best its level has for the stronger bots, any for the others).
+    const Weapon* best = nullptr;
+    const int skill = (int)(member.skill - kSkills);
+    for (const Weapon& one : kWeapons) {
+        if (one.hands != 1 || strncmp(one.name, "PISTOL", 6) || one.squares > room || !WeaponCarried(member, one)) continue;
+        const int favour = kMeta[&one - kWeapons] + (skill <= 1 ? (int)Dice(6) : 0);
+        if (!best || favour > kMeta[best - kWeapons] || (favour == kMeta[best - kWeapons] && Dice(2))) best = &one;
+    }
+    if (best) kit.side = best, kit.sideLevel = WeaponLevelFor(level, *best, false);
 }
 
 // Arms a new body the way a player of its level comes into a match. Gives the weapon in its hand (0: none).
@@ -191,44 +321,29 @@ uint32_t ToolkitGive(void* thread, Member& member, uint32_t handle) {
     const int level = LevelOf(member.skill, member.name), skill = (int)(member.skill - kSkills);
     const Persona taste = TasteOf(member);
     const bool full = !LabOption("nokit");
-    kit.weaponLevel = std::max(1, std::min(10, 1 + (level - weapon.rank) / 3));
-    kit.attachments = kit.attachmentsOn = kit.items = 0;
+    kit.weaponLevel = WeaponLevelFor(level, weapon, true);
+    kit.attachments = kit.attachmentsOn = kit.items = kit.leftAttachments = 0;
     kit.armour = 0;
     kit.sureBonus = 0;
     kit.rangeTimes = kit.burstTimes = kit.pauseTimes = 1.0f;
     kit.suppressed = kit.happyGun = kit.happyRounds = kit.stripped = false;
     kit.ownWeapon = nullptr;
-    // A second one in the other hand (as the mode script arms Max in Payne Killer).
-    kit.dual = full && weapon.dual && kit.weaponLevel >= weapon.dual && !LabOption("nodual") &&
-               (taste == Persona::Duelist || taste == Persona::Rusher || Dice(2));
-    if (kit.dual) Call(thread, kGiveWeaponToPedHand, handle, weapon.hash, kStartAmmo, 1);
+    ChooseSidearms(member, level, taste, full);
+    // The sidearm of a two-handed gun first, in its holster; then the left hand's gun, then the right's.
+    if (kit.side) Call(thread, kGiveWeaponToPedHolster, handle, kit.side->hash, kStartAmmo / 2, kSidearmHolster);
+    if (kit.left) Call(thread, kGiveWeaponToPedHand, handle, kit.left->hash, kStartAmmo, 1);
     Call(thread, kGiveWeaponToPedHand, handle, weapon.hash, kStartAmmo, 0);
+    if (kit.side) Call(thread, kSetCurrentPedWeapon, handle, weapon.hash, 1);
     const int held = Call(thread, kGetWeaponFromHand, handle, 0, 0).Int();
     const uint32_t inHand = held ? (uint32_t)Call(thread, kGetWeaponType, held).Int() : 0;
-    // Attachments: the ones its persona likes first, then the ladder of the weapon's class, as many as its skill takes.
+    if (kit.left && LabOption("duallog")) {
+        Log("squad: %s holds %s and %s: the game says dual wielding %d", member.name, weapon.name, kit.left->name,
+            (int)Call(thread, kIsPedDualWielding, handle).Bool());
+    }
     if (full && held && !LabOption("noattach")) {
-        const WeaponClass type = ClassOf(weapon);
-        const int count = kAttachCounts[skill][0] + (int)Dice((uint32_t)(kAttachCounts[skill][1] - kAttachCounts[skill][0] + 1));
-        uint32_t places = 0;
-        int taken = 0;
-        auto take = [&](int attachment) {
-            if (taken >= count || (kit.attachments & (1u << attachment)) || (places & (1u << AttachmentPlace(attachment)))) return;
-            for (const Rung& rung : kLadders[type]) {
-                if (!rung.level || rung.attachment != attachment) continue;
-                if (rung.level > kit.weaponLevel) return;
-                kit.attachments |= 1u << attachment;
-                places |= 1u << AttachmentPlace(attachment);
-                ++taken;
-                return;
-            }
-        };
-        for (const int like : kAttachLikes[(int)taste]) {
-            if (like) take(like);
-        }
-        for (const Rung& rung : kLadders[type]) {
-            if (rung.level) take(rung.attachment);
-        }
-        if (taste == Persona::Duelist && kit.weaponLevel >= 10) kit.attachments |= 1u << kGold;
+        kit.attachments = ChooseAttachments(member, weapon, kit.weaponLevel, taste, skill);
+        if (kit.left && kit.left != &weapon) kit.leftAttachments = ChooseAttachments(member, *kit.left, kit.leftLevel, taste, skill);
+        else if (kit.left) kit.leftAttachments = kit.attachments;
         PutAttachments(thread, member, handle, kit.attachments, true);
         for (int a = 0; a < kAttachments; ++a) {
             if (!(kit.attachments & (1u << a))) continue;
@@ -239,6 +354,7 @@ uint32_t ToolkitGive(void* thread, Member& member, uint32_t handle) {
             AttachmentWorks(kit, a);
         }
     }
+    if (kit.left && kit.left != &weapon && kit.leftAttachments) PutAttachments(thread, member, handle, kit.leftAttachments, true);
     // Armour: what its persona would wear, as far as its rank goes.
     int armour = 2;
     if (taste == Persona::Anchor || taste == Persona::Brawler || taste == Persona::Objective) armour = 3;
@@ -269,7 +385,8 @@ uint32_t ToolkitGive(void* thread, Member& member, uint32_t handle) {
             }
         }
     }
-    const int load = weapon.weight + kArmours[armour].weight + (kit.dual ? 1 : 0);
+    const float squares = weapon.squares + (kit.left ? kit.left->squares : 0.0f) + (kit.side ? kit.side->squares : 0.0f);
+    const int load = (squares <= 3.0f ? 0 : squares <= 6.0f ? 1 : squares <= 9.0f ? 2 : 3) + kArmours[armour].weight;
     kit.weight = load <= 1 ? 0 : load <= 3 ? 1 : load <= 5 ? 2 : 3;
     kit.regenRate = kRegenRates[kit.weight] + (kit.items & kItemFirstAid ? 4.0f : 0.0f);
     kit.regenDelay = kRegenDelays[kit.weight] - (kit.items & kItemSutures ? 1500 : 0);
@@ -285,8 +402,11 @@ uint32_t ToolkitGive(void* thread, Member& member, uint32_t handle) {
         for (const Item& item : kItems) {
             if (kit.items & item.bit) used += (size_t)snprintf(items + used, sizeof items - used, "%s%s", used ? ", " : "", item.name);
         }
-        Log("squad: %s's kit: %s%s at weapon level %d; attachments: %s; %s; items: %s; %s weight (health back %.0f a second after %.1f s)",
-            member.name, kit.dual ? "two " : "", weapon.name, kit.weaponLevel, attached, kArmours[armour].name, items, kWeightNames[kit.weight],
+        char second[96] = "";
+        if (kit.left && kit.left != &weapon) snprintf(second, sizeof second, " and %s in the left hand (level %d)", kit.left->name, kit.leftLevel);
+        else if (kit.side) snprintf(second, sizeof second, "; sidearm %s (level %d)", kit.side->name, kit.sideLevel);
+        Log("squad: %s's kit: %s%s at weapon level %d%s; attachments: %s; %s; items: %s; %s weight (health back %.0f a second after %.1f s)",
+            member.name, kit.left == &weapon ? "two " : "", weapon.name, kit.weaponLevel, second, attached, kArmours[armour].name, items, kWeightNames[kit.weight],
             kit.regenRate, kit.regenDelay / 1000.0f);
     }
     return inHand;

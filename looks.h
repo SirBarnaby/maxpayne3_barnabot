@@ -18,7 +18,10 @@ bool LookAsk(void* thread, uint32_t botSlot, uint32_t slotHash, int sex);
 // For a match in which everybody chooses their own look: the look of the bot with this number (always the same one
 // for a number, never the one the human chose) is asked for, for the bot that is or will be in player slot
 // `botSlot`. Gives the model of its body, 0 when the game has no look to give.
-uint32_t LookForBot(void* thread, uint32_t botSlot, int number);
+// Whose look a bot takes: its own (Deathmatch: gang fighters and characters in turn), or the human's side (Payne
+// Killer's others: the gang of the human's body, humanModel, on this map).
+enum class LookSide { Own, HumansSide };
+uint32_t LookForBot(void* thread, uint32_t botSlot, int number, LookSide side = LookSide::Own, uint32_t humanModel = 0);
 
 // A hero's look for the bot in player slot `botSlot` (Payne Killer's Max and Passos, Run and Stun's first stunner):
 // the avatar of the slot with this hash is asked for (once) and stands as the bot's look from now on, so the next

@@ -264,6 +264,8 @@ const unsigned long kRefusedMs = 2000;
 unsigned long g_refusedSince = 0;  // since when a bot has waited although the game has started, 0 = none does
 
 bool g_coopMode = false;  // the match is Dead Men Walking (BridgeCoopMode), script thread only
+int g_enemiesKept = 0;    // co-op enemies made this computer's instead of a bot's, this match (CreatePedHandler)
+std::atomic<NativeFn> g_gameCreatePed{nullptr};
 // A mode's own rule is one of its own functions, at the end of its script; the game's own rule is in the framework at
 // the start, at a place that differs per script build (0x75FF in the versus scripts, 0x7FCB in Dead Men Walking's,
 // where it is the rule already). A rule below this is left alone: kOwnJoinRule could be the middle of a function there.
@@ -335,6 +337,7 @@ void ForgetBots(const char* why) {
     for (unsigned long& since : g_bodyGoingSince) since = 0;
     g_bodyWatch = BodyWatch{};
     g_coopMode = false;
+    g_enemiesKept = 0;
     g_modeJoinRule = 0;
     g_refusedSince = 0;
     bool any = false;
@@ -714,6 +717,23 @@ void KEX_NATIVE_CALL ResurrectHandler(NativeCall* call) {
     MakeOwedBody(call->thread, slot);
 }
 
+// Dead Men Walking's enemies: with two players in the match the mode script makes every second enemy the second
+// player's (payne_grit_startup sub_20333: SEV_CREATE_PED's seventh argument is "enemy index is odd" once players 0
+// and 1 both play). That player's computer runs the enemy, gives it its gun (sub_207A5) and takes its hits. A bot
+// partner has no computer, so those enemies stood unarmed here and were gone when hit (owner 2026-12-05). An enemy
+// meant for a bot's slot is made this computer's instead, like the ones meant for the human. Lab word: noenemyowner.
+void KEX_NATIVE_CALL CreatePedHandler(NativeCall* call) {
+    if (g_coopMode && call->argCount >= 8 && call->args[6] != 0 && IsBot(call->args[6]) && !LabOption("noenemyowner")) {
+        if (++g_enemiesKept <= 3 || g_enemiesKept % 20 == 0) {
+            Log("bridge: the co-op script made an enemy for slot %u, a bot's: this computer runs it instead (%d so far)", (unsigned)call->args[6],
+                g_enemiesKept);
+        }
+        call->args[6] = 0;
+    }
+    NativeFn game = g_gameCreatePed.load();
+    if (game) game(call);
+}
+
 void KEX_NATIVE_CALL MapPedHandler(NativeCall* call) {
     uint32_t slot = call->argCount >= 2 ? call->args[0] : kSlots, handle = call->argCount >= 2 ? call->args[1] : 0;
     NativeFn game = g_gameMap.load();
@@ -1024,6 +1044,7 @@ Swap g_swaps[] = {
     {kGetPlayerName, NameHandler, &g_gameName, "player name"},
     {kSevResurrectPlayer, ResurrectHandler, &g_gameResurrect, "bring back to life"},
     {kSevMapPlayerPed, MapPedHandler, &g_gameMap, "body of a slot"},
+    {kSevCreatePed, CreatePedHandler, &g_gameCreatePed, "make a fighter"},
     {kHudScoreboardShow, ShowBoardHandler, &g_gameShowBoard, "show the scoreboard"},
     {kUiSet, UiSetHandler, &g_gameUiSet, "menu property"},
     {kGetNetworkTimer, TimerHandler, &g_gameTimer, "the script's clock"},

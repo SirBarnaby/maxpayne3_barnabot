@@ -22,6 +22,7 @@ const uint32_t kGetPedHeadingNow = 0xD8D707C6;
 
 const char* HeroName(const Member& member, uint32_t look) {
     if (look == kSaciLook) return "the first stunner";
+    if (g.md.coop) return g.md.coopLookMax ? "Max" : "Passos";
     const uint8_t* table = Specials();
     uint32_t first = 0;
     if (table && ReadMemory(table + 4 + kSpecialLook * 4, &first) && first == look) return "Max";
@@ -30,7 +31,13 @@ const char* HeroName(const Member& member, uint32_t look) {
 }
 
 // The hero look the bot should wear now: 0 when it is no hero (or the match gives no looks).
-uint32_t HeroWanted(const Member& member) {
+// (The mode script's change into a special is followed to its end, transition step 9, before the body is changed. For
+// a bot the script's own change can stop short of that step, as it waits on things only the player at this PC does:
+// then the look comes kHeroStepWaitMs after the bot was seen active as the special. In the owner's Payne Killer of
+// 2026-12-05 no hero look was asked for at all.)
+const unsigned long kHeroStepWaitMs = 3000;
+uint32_t HeroWanted(Member& member, unsigned long now) {
+    if (g.md.coop) return LabOption("noherolook") || LabOption("nolooks") ? 0 : g.md.coopLook;
     if (!g.deathmatch || LabOption("noherolook") || LabOption("nolooks")) return 0;
     if (g.payneKiller) {
         const uint8_t* table = Specials();
@@ -41,9 +48,16 @@ uint32_t HeroWanted(const Member& member) {
                 !ReadMemory(entry + kSpecialLook * 4, &look) || !ReadMemory(entry + kSpecialStep * 4, &step)) {
                 return 0;
             }
+            if (player != member.slot || state != kSpecialActive || look <= 0xFFFF) continue;
+            if (!member.md.heroActiveSince) {
+                member.md.heroActiveSince = now;
+                Log("squad: %s is %s in the mode script's table (its change-over step %u)", member.name, i ? "Passos" : "Max", (unsigned)step);
+            }
             // (Once the mode script's change into the special is over: it hides and moves the player before that.)
-            if (player == member.slot && state == kSpecialActive && step == kNoTransition && look > 0xFFFF) return look;
+            if (step == kNoTransition || now - member.md.heroActiveSince >= kHeroStepWaitMs) return look;
+            return 0;
         }
+        member.md.heroActiveSince = 0;
         return 0;
     }
     if (g.runAndStun) {
@@ -57,7 +71,7 @@ uint32_t HeroWanted(const Member& member) {
 void ModesHero(void* thread, Member& member, unsigned long now) {
     Modes& m = member.md;
     const bool swapping = BridgeSwapping(member.slot);
-    const uint32_t want = member.step == Step::Fighting || swapping ? HeroWanted(member) : 0;
+    const uint32_t want = member.step == Step::Fighting || swapping ? HeroWanted(member, now) : 0;
     if (want && want != m.heroHash) {
         m.heroHash = want, m.heroSwapped = false, m.heroTries = 0, m.heroTriedAt = 0;
         ++g.md.heroAsked;
@@ -66,7 +80,7 @@ void ModesHero(void* thread, Member& member, unsigned long now) {
     if (!want && m.heroHash && !swapping) {
         // No hero any more (it died, or a new round began): its own look from its next body on.
         const int number = (int)(&member - g.members);
-        const uint32_t own = LookForBot(thread, member.slot, number);
+        const uint32_t own = LookForBot(thread, member.slot, number, BotLookSide(), HumanModel(thread));
         if (m.heroSwapped) {
             BridgeSetBody(member.slot, own ? own : m.ownModel);
             ++g.md.heroBack;
@@ -96,6 +110,7 @@ void ModesHero(void* thread, Member& member, unsigned long now) {
         if (before == model) {
             // (It wears the hero's body already: a body change that ended while the hero was asked for again.)
             m.heroSwapped = true;
+            if (g.md.coop) BridgeSetBody(member.slot, model);
             Log("squad: %s has %s's body already", member.name, HeroName(member, want));
             return;
         }
@@ -103,6 +118,7 @@ void ModesHero(void* thread, Member& member, unsigned long now) {
             m.heroSwapped = true;
             m.ownModel = before;
             ++g.md.heroSwaps;
+            if (g.md.coop) BridgeSetBody(member.slot, model);  // (and every body after it: the partner stays that hero)
             Log("squad: %s's body is changed for %s's (model 0x%08X)", member.name, HeroName(member, want), (unsigned)model);
             return;
         }
@@ -655,6 +671,46 @@ void CoopPartner(void* thread, Member& member, uint32_t handle, const Spot& here
     member.doing = Doing::ClosingIn;
 }
 
+// Dead Men Walking's partner: the other hero of this map. The mode script dresses only the player at this PC
+// (payne_grit_startup: GET_GRIT_AVATAR_SLOT_HASH says Max or Passos, then the ":model" of node 0 (Max) or 1 (Passos)
+// of the map's grit data, stored query 301 on the match's startup entry, global 6133), so a bot partner kept the
+// human's body with the other hero's voice (owner 2026-12-05). The same data is read here for the other node; the
+// body is then changed the way Payne Killer's heroes are (ModesHero), and every later body is that hero too.
+const int kGritStartupGlobal = 6133, kGritNoNodeGlobal = 2692, kGritHeroesQuery = 301;
+const uint32_t kGetGritAvatarSlotHash = 0x4B8657FE, kLevelDataRunStoredQueryNode = 0xEE658568, kLevelDataGetHashFromNode = 0xA0DF848C;
+const uint32_t kGritPassos = 0x764123CA;  // (GET_GRIT_AVATAR_SLOT_HASH's Passos; Max is 0x2E6C7CDC)
+const int kCoopLookTries = 30;  // reads, a second apart, while the mode script has not chosen its startup entry yet
+
+uint32_t CoopPartnerLook(void* thread, unsigned long now) {
+    ModesMatch& d = g.md;
+    if (d.coopLook || d.coopLookTries >= kCoopLookTries || (d.coopLookAt && now - d.coopLookAt < 1000)) return d.coopLook;
+    d.coopLookAt = now;
+    ++d.coopLookTries;
+    const int startup = GlobalInt(kGritStartupGlobal, 0);
+    if (startup == 0 || startup == GlobalInt(kGritNoNodeGlobal, 0)) {
+        if (d.coopLookTries == kCoopLookTries) Log("squad: co-op: the map's hero data was never chosen by the mode script; the partner keeps the usual body");
+        return 0;
+    }
+    // The human's hero (Max when the game does not say): the partner is the other one.
+    const bool humanMax = (uint32_t)Call(thread, kGetGritAvatarSlotHash).Int() != kGritPassos;
+    const int node = Call(thread, kLevelDataRunStoredQueryNode, startup, kGritHeroesQuery, humanMax ? 1 : 0, 0).Int();
+    uint32_t* cell = nullptr;
+    const uint32_t out = ScriptCell(0, &cell);
+    const uint32_t key = ScriptText(":model");
+    if (node == 0 || node == GlobalInt(kGritNoNodeGlobal, 0) || !out || !key) {
+        d.coopLookTries = kCoopLookTries;
+        Log("squad: co-op: the map's data has no %s to read (node %d); the partner keeps the usual body", humanMax ? "Passos" : "Max", node);
+        return 0;
+    }
+    Call(thread, kLevelDataGetHashFromNode, out, key, node);
+    d.coopLook = *cell;
+    d.coopLookMax = !humanMax;
+    Log("squad: co-op: the human is %s, so the partner is %s of this map (avatar 0x%08X)", humanMax ? "Max" : "Passos", humanMax ? "Passos" : "Max",
+        (unsigned)d.coopLook);
+    if (!d.coopLook) d.coopLookTries = kCoopLookTries;
+    return d.coopLook;
+}
+
 // Each tick, before bots join: a co-op match takes one partner at most (Dead Men Walking is for two players), and none
 // with the lab word "nocoop".
 void ModesCoopCheck(unsigned long now) {
@@ -672,7 +728,11 @@ void ModesCoopCheck(unsigned long now) {
 void ModesTick(void* thread, unsigned long now) {
     BridgeCoopMode(g.md.coop);
     if (g.md.coop) {
-        for (int i = 0; i < g.count; ++i) BridgeCoopStep(thread, g.members[i].slot, now);
+        CoopPartnerLook(thread, now);
+        for (int i = 0; i < g.count; ++i) {
+            BridgeCoopStep(thread, g.members[i].slot, now);
+            ModesHero(thread, g.members[i], now);
+        }
         return;
     }
     ModesCount(now);

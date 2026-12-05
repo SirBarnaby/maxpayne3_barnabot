@@ -215,9 +215,33 @@ bool LookAsk(void* thread, uint32_t botSlot, uint32_t slotHash, int sex) {
     return true;
 }
 
-uint32_t LookForBot(void* thread, uint32_t botSlot, int number) {
+// Payne Killer: the avatar slot of the human's own body when it is a gang fighter's (not a fixed-outfit character's),
+// else -1. The others of Payne Killer are one side, and the human's look is the side's look on that map.
+int GangSlotOfModel(const uint8_t* manager, uint32_t model) {
+    const uint8_t* record = model ? RecordOfModel(manager, model) : nullptr;
+    if (!record || At<uint8_t>(record + kRecordFixed) || At<uint8_t>(record + kRecordPayneKiller)) return -1;
+    for (int i = 0, count = SlotCount(); i < count; ++i) {
+        if (Record(manager, i, 0) == record || Record(manager, i, 1) == record) return i;
+    }
+    return -1;
+}
+
+uint32_t LookForBot(void* thread, uint32_t botSlot, int number, LookSide side, uint32_t humanModel) {
     const uint8_t* manager = Manager();
     if (!manager || botSlot >= kBotSlots || number < 0) return 0;
+    if (side == LookSide::HumansSide) {
+        // Payne Killer's others: the human's own gang on this map, men and women in turn (owner 2026-12-05: team mates
+        // wore story characters such as Nicole Horne instead of the map's side).
+        const int gang = GangSlotOfModel(manager, humanModel);
+        if (gang >= 0) {
+            int sex = number % 2;
+            if (!Record(manager, gang, sex)) sex = 1 - sex;
+            if (Record(manager, gang, sex) && LookAsk(thread, botSlot, SlotHash(gang), sex)) {
+                g_looks[botSlot].watched = false;
+                return g_looks[botSlot].model;
+            }
+        }
+    }
     // What there is to wear: the gangs' fighters (men and women) and the game's characters with a fixed outfit.
     // Payne Killer's own characters stay with that mode.
     struct Choice {
@@ -237,8 +261,9 @@ uint32_t LookForBot(void* thread, uint32_t botSlot, int number) {
             else if (HasEntry(manager, SlotHash(i), sex)) gangs[gangCount++] = {i, sex};
         }
     }
-    // Bots take turns: a gang fighter, a character, and so on, each list walked in steps that spread the looks.
-    const bool gang = peopleCount == 0 || (gangCount > 0 && number % 2 == 0);
+    // Bots take turns: a gang fighter, a character, and so on, each list walked in steps that spread the looks. On the
+    // human's side of Payne Killer (the human's look not known yet): gang fighters only.
+    const bool gang = peopleCount == 0 || (gangCount > 0 && (number % 2 == 0 || side == LookSide::HumansSide));
     const Choice* list = gang ? gangs : people;
     const int count = gang ? gangCount : peopleCount;
     if (count == 0) return 0;

@@ -23,7 +23,11 @@ struct Kit {
     int weaponLevel = 1;           // its gun's own level, from how long the bot has had it
     uint32_t attachments = 0;      // the game's attachment numbers asked for on its gun, as bits
     uint32_t attachmentsOn = 0;    // ... those the game says it has
-    bool dual = false;             // a second one of its gun in the other hand
+    bool dual = false;             // a second sidearm in the left hand (`left`), as a player's left loadout slot
+    const struct Weapon* left = nullptr;  // that sidearm: the same as its gun, or another one-handed one (mixed)
+    const struct Weapon* side = nullptr;  // the sidearm it carries along with a two-handed gun (switched to up close)
+    int leftLevel = 1, sideLevel = 1;     // those weapons' own levels
+    uint32_t leftAttachments = 0;  // attachments asked for on the left hand's gun
     uint32_t items = 0;            // kItem... bits
     int armour = 0;                // 0 none, 1 light, 2 medium, 3 heavy
     int weight = 1;                // 0 light, 1 medium, 2 heavy, 3 very heavy: how fast health comes back
@@ -123,7 +127,7 @@ struct KitMatch {
     int bursts[kBurstKinds] = {};
     int attachAsked = 0, attachTaken = 0, armourLogged = 0;
     int smokes = 0, duckTaunts = 0;
-    int notLoaded[24] = {};        // per weapon of kWeapons: how often it was not loaded when a body was armed
+    int notLoaded[32] = {};        // per weapon of kWeapons: how often it was not loaded when a body was armed
     struct Cloud {
         Spot at;
         unsigned long until = 0;

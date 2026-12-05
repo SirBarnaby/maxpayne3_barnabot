@@ -169,42 +169,49 @@ CommandResult NotedCall(void* thread, uint32_t hash, Args... args) {
 // the weapon's class (game). The other two are for the bot's own decisions: inside which distance it stands and
 // shoots when the line of fire is clear, and how far from an opponent in the open its attack move stops (the co-op
 // scripts pass 15 m there, which suits the start weapon).
-// Like a player's, a weapon is there from a rank on (`rank`; the ranks are estimates where the game's unlock table
-// was not read), weighs something (0 light to 3 very heavy: with the armour, how fast health comes back), and a
-// one-handed one can be carried twice from the weapon level `dual` on (0: never).
+// The rest is the game's own data (update.rpf common/data: unlocking_rules.xml for the rank a weapon comes at,
+// loadoutscreen.xml for its weight in loadout squares and whether it is one-handed, weaponlevels.xml for the weapon
+// level from which it can be carried in the left hand too, 0: never). `weight` is the class the health regeneration
+// goes by: 0 light (up to 2 squares), 1 medium (up to 4), 2 heavy (up to 7), 3 very heavy.
 struct Weapon {
     const char* name;  // the game's own name for it, without "WEAPON_"
     uint32_t hash;
     float range, shootWithin, stopShort;
     int rank, weight, dual;
+    int hands;         // 1: a sidearm (the loadout's right or left slot), 2: two-handed (the bottom slot)
+    float squares;     // its weight in the loadout screen's squares
 };
 const Weapon kWeapons[] = {
-    {"SMG_MAC10", 0xD6CA055B, 40, 22, 15, 1, 1, 6},  // what the mode scripts hand a player; also for when another is not loaded
-    {"SMG_MP5", 0x5818A173, 40, 22, 15, 10, 1, 0},
-    {"RIFLE_AK47", 0xBFF084B9, 50, 32, 22, 1, 2, 0},
-    {"SHOTGUN_MOSSBERG590", 0xF5F785A7, 20, 12, 8, 1, 1, 0},
-    {"SMG_UZI", 0x4731AEA4, 40, 22, 15, 14, 1, 9},
-    {"RIFLE_FAL", 0x4DFE88CD, 50, 32, 22, 18, 2, 0},
-    {"SHOTGUN_BENELLIM3", 0x19E69EBD, 20, 12, 8, 12, 1, 0},
-    {"PISTOL_DEAGLE", 0x1B38D183, 30, 18, 12, 40, 0, 9},
-    {"RIFLE_G36K", 0x036DE6A2, 50, 32, 22, 26, 2, 0},
-    {"PISTOL_PT92", 0x040DE373, 30, 18, 12, 1, 0, 6},
-    {"SMG_PM12", 0xAC4A0D35, 40, 22, 15, 22, 1, 0},
-    {"RIFLE_RUG30", 0x2B351E15, 50, 32, 22, 8, 2, 0},
-    {"SHOTGUN_SPAS15", 0xF4F9FED1, 20, 12, 8, 30, 1, 0},
-    {"PISTOL_COLT1911", 0xCC9B512F, 30, 18, 12, 4, 0, 5},
-    {"MG_RPD", 0xF964263C, 60, 32, 22, 34, 3, 0},
-    // (Seen among the game's weapon names; a weapon the game does not load three times is left out for the match.)
-    {"PISTOL_38", 0x183AA38D, 30, 18, 12, 1, 0, 3},
-    {"PISTOL_TAURUS608", 0xDB7A2147, 30, 18, 12, 16, 0, 8},
-    {"SNIPER_SG1", 0x00A27A53, 80, 45, 30, 20, 2, 0},
-    {"SNIPER_M82", 0x48F8EAEC, 90, 50, 35, 36, 3, 0},
-    {"MG_21E", 0x130E6DFC, 60, 32, 22, 40, 3, 0},
+    {"SMG_MAC10", 0xD6CA055B, 40, 22, 15, 1, 1, 6, 1, 3},  // what the mode scripts hand a player; also for when another is not loaded
+    {"SMG_MP5", 0x5818A173, 40, 22, 15, 4, 1, 0, 2, 4},
+    {"RIFLE_AK47", 0xBFF084B9, 50, 32, 22, 1, 2, 0, 2, 5},
+    {"SHOTGUN_MOSSBERG590", 0xF5F785A7, 20, 12, 8, 1, 1, 0, 2, 4},
+    {"SMG_UZI", 0x4731AEA4, 40, 22, 15, 40, 2, 9, 1, 5},
+    {"RIFLE_FAL", 0x4DFE88CD, 50, 32, 22, 4, 2, 0, 2, 6},
+    {"SHOTGUN_BENELLIM3", 0x19E69EBD, 20, 12, 8, 4, 2, 0, 2, 5},
+    {"PISTOL_DEAGLE", 0x1B38D183, 30, 18, 12, 40, 1, 9, 1, 4},
+    {"RIFLE_G36K", 0x036DE6A2, 50, 32, 22, 40, 2, 0, 2, 7},
+    {"PISTOL_PT92", 0x040DE373, 30, 18, 12, 1, 0, 6, 1, 1},
+    {"SMG_PM12", 0xAC4A0D35, 40, 22, 15, 4, 1, 6, 1, 3},
+    {"RIFLE_RUG30", 0x2B351E15, 50, 32, 22, 1, 2, 0, 2, 6},
+    {"SHOTGUN_SPAS15", 0xF4F9FED1, 20, 12, 8, 20, 2, 0, 2, 7},
+    {"PISTOL_COLT1911", 0xCC9B512F, 30, 18, 12, 4, 0, 5, 1, 2},
+    {"MG_RPD", 0xF964263C, 60, 32, 22, 4, 3, 0, 2, 8},
+    {"PISTOL_38", 0x183AA38D, 30, 18, 12, 1, 0, 3, 1, 2},
+    {"PISTOL_TAURUS608", 0xDB7A2147, 30, 18, 12, 20, 1, 8, 1, 3},
+    {"SNIPER_SG1", 0x00A27A53, 80, 45, 30, 20, 2, 0, 2, 7},
+    {"SNIPER_M82", 0x48F8EAEC, 90, 50, 35, 40, 3, 0, 2, 8},
+    {"MG_21E", 0x130E6DFC, 60, 32, 22, 40, 3, 0, 2, 11},
+    {"PISTOL_GLOCK18", 0xA8AF8476, 30, 18, 12, 20, 0, 6, 1, 2},
+    {"SHOTGUN_DOUBLEBARREL", 0x6DFA071B, 12, 8, 5, 40, 1, 5, 1, 4},  // the sawn-off
+    {"SHOTGUN_WINCHESTERSX3", 0x1EA4D45D, 20, 12, 8, 40, 2, 0, 2, 7},
+    {"RIFLE_97LC", 0xC393F0CC, 50, 32, 22, 20, 2, 0, 2, 7},
+    {"SMG_FAMAEMT40", 0x75146205, 40, 22, 15, 4, 1, 0, 2, 3},
 };
 const int kWeaponCount = (int)(sizeof kWeapons / sizeof kWeapons[0]);
 // How much good players of this game's multiplayer favour each weapon (of 10), in kWeapons' order: the strongest bots
 // carry the best of their kind (WeaponWanted).
-const int kMeta[] = {3, 6, 8, 4, 4, 10, 6, 5, 9, 3, 6, 7, 8, 3, 4, 2, 4, 4, 6, 4};
+const int kMeta[] = {3, 6, 8, 4, 6, 10, 6, 8, 9, 3, 6, 7, 8, 3, 4, 2, 4, 4, 6, 4, 5, 7, 6, 7, 5};
 static_assert(sizeof kMeta / sizeof kMeta[0] == sizeof kWeapons / sizeof kWeapons[0], "a favour per weapon");
 const int kStartAmmo = 300;
 
@@ -850,7 +857,7 @@ struct Squad {
     int kills[kSlots] = {}, deaths[kSlots] = {};
     unsigned long lastTally = 0;
     bool deathmatch = false;  // every fighter for itself (Payne Killer too): each bot has its own look
-    bool payneKiller = false, openSeason = false;  // (see kSpecialCount)
+    bool payneKiller = false, openSeason = false, specialsSeen = false;  // (see kSpecialCount)
     bool runAndStun = false;                       // (see ArmForRunAndStun)
     int gameMode = -1;                             // the lobby match's game mode (kGameMode..., gamedata.h), -1 not known
     unsigned lobbyVisits = 0;                      // LobbyVisits() when the match began
@@ -1023,6 +1030,19 @@ bool IsOurs(uint32_t slot) {
 // Puts `who` into player `slot` as `member` (bot number `number` of the match, from 0): a body a few steps from the
 // player (the mode script moves it to a spawn point when it lets it play). False when the game made no body; the
 // member is only written then.
+// Dead Men Walking's partner joins as the other hero when the game has that look loaded already (modes.inc changes
+// its body later otherwise).
+uint32_t CoopJoinLook(void* thread, uint32_t slot) {
+    if (!g.md.coopLook || LabOption("noherolook") || LabOption("nolooks")) return 0;
+    bool ready = false;
+    const uint32_t model = LookHero(thread, slot, g.md.coopLook, &ready);
+    return ready ? model : 0;
+}
+LookSide BotLookSide() { return g.payneKiller ? LookSide::HumansSide : LookSide::Own; }
+uint32_t HumanModel(void* thread) {
+    const uint32_t human = BridgeSlotHandle(0);
+    return human ? (uint32_t)Call(thread, kGetPedModel, human).Int() : 0;
+}
 bool PutIn(void* thread, Member& member, uint32_t slot, const Character* who, int number, uint32_t player, unsigned long now) {
     const char* name = who->name;
     uint32_t model = (uint32_t)Call(thread, kGetPedModel, player).Int();
@@ -1031,7 +1051,7 @@ bool PutIn(void* thread, Member& member, uint32_t slot, const Character* who, in
     CommandResult spot = Call(thread, kGetOffsetFromPed, player, side, -2.0f, 0.0f);
     // Its own look where everybody chooses one (in team modes the game dresses the bots as their gang). A body the
     // game has not loaded yet is not made: the bot then starts in the human's and gets its own with its next life.
-    const uint32_t look = g.deathmatch && !LabOption("nolooks") ? LookForBot(thread, slot, number) : 0;
+    const uint32_t look = g.deathmatch && !LabOption("nolooks") ? LookForBot(thread, slot, number, BotLookSide(), model) : g.md.coop ? CoopJoinLook(thread, slot) : 0;
     const bool looked = look && BridgeJoin(thread, slot, look, spot.Float(0), spot.Float(1), spot.Float(2), heading, name);
     if (look && !looked) Log("squad: %s's own body is not loaded yet; it starts in the usual one", name);
     if (!looked && !BridgeJoin(thread, slot, model, spot.Float(0), spot.Float(1), spot.Float(2), heading, name)) return false;
@@ -1369,6 +1389,17 @@ const uint8_t* Specials() {
     return at;
 }
 
+// Payne Killer: whether any special's place is taken or changing hands (selected, active or leaving) by the mode
+// script's table: from the first kill on, the match is the others against Max and Passos.
+bool SpecialChosen() {
+    const uint8_t* table = Specials();
+    for (int i = 0; table && i < kSpecialCount; ++i) {
+        uint32_t state = 0;
+        if (ReadMemory(table + 4 + i * kSpecialWords * 4 + kSpecialState * 4, &state) && state != 0) return true;
+    }
+    return false;
+}
+
 // Payne Killer: each special's place is in use only with enough players in the match (Passos asks for 5). The mode
 // script counts them when the match starts and when somebody joins or leaves, which is before the bots are in, so the
 // same rule is kept here with the bots counted. Gives the number of places in use.
@@ -1427,7 +1458,7 @@ void ArmSpecial(void* thread, Member& member, uint32_t handle) {
 // table that holds Payne Killer's specials.
 const uint32_t kStunGun = 0x73C97D3E, kStunHolstered = 0xB5028882;
 const int kStunHolster = 5, kFirstStunnerCharges = 3, kStunnerCharges = 1;
-const Weapon kStunWeapon = {"STUN_GUN", kStunGun, 10, 4, 1.5f, 1, 0, 0};  // (from 7 m its shots did nothing)
+const Weapon kStunWeapon = {"STUN_GUN", kStunGun, 10, 4, 1.5f, 1, 0, 0, 1, 1};  // (from 7 m its shots did nothing)
 void ArmForRunAndStun(void* thread, Member& member, uint32_t handle, bool stunner) {
     if (!stunner) {
         Call(thread, kRemoveAllPedWeapons, handle);
@@ -5128,7 +5159,7 @@ void SquadWork(void* thread, unsigned long now) {
         }
         // The bots' looks are asked for now, so that the game has them loaded when the bots come in (bots take the
         // lowest free player slots, the human has the first).
-        for (int i = 0; g.deathmatch && !LabOption("nolooks") && i < g.wanted; ++i) LookForBot(thread, (uint32_t)i + 1, i);
+        for (int i = 0; g.deathmatch && !LabOption("nolooks") && i < g.wanted; ++i) LookForBot(thread, (uint32_t)i + 1, i, BotLookSide(), HumanModel(thread));
         if (g.wanted && SettingsNow().bursts) Call(thread, kRequestWeapon, kHappyGun);  // (Trigger Happy lends it)
         wchar_t folder[260];
         LogicFolder(L"nav", folder);
@@ -5219,8 +5250,14 @@ void SquadWork(void* thread, unsigned long now) {
         // (The places are only looked after once a bot plays: before that the mode script is still setting up.)
         bool playing = false;
         for (int i = 0; i < g.count; ++i) playing = playing || g.members[i].step != Step::Joining;
-        const bool open = specials < (playing ? KeepSpecialPlaces(players) : kSpecialCount);
-        if (open != g.openSeason) Log("squad: Payne Killer: %s", open ? "a special's place is free, everybody fights everybody" : "the specials are there, the others stand together");
+        // Everybody fights everybody only until the first special is chosen (the match's first kill). After that the
+        // others are one team against Max and Passos, also while a new special changes over (the mode script hides
+        // and moves them for a few seconds): treating that moment as a free-for-all had bots kill their own team mates,
+        // the human among them (owner, 2026-12-05).
+        if (specials > 0 || SpecialChosen()) g.specialsSeen = true;
+        const int places = playing ? KeepSpecialPlaces(players) : kSpecialCount;
+        const bool open = !g.specialsSeen && specials < places;
+        if (open != g.openSeason) Log("squad: Payne Killer: %s", open ? "no special yet, everybody fights everybody" : "the specials are chosen, the others stand together");
         g.openSeason = open;
     }
     BanterQuitAllowed(QuitAllowed());
