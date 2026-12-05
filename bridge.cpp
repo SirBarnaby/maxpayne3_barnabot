@@ -723,6 +723,12 @@ void KEX_NATIVE_CALL ResurrectHandler(NativeCall* call) {
 // partner has no computer, so those enemies stood unarmed here and were gone when hit (owner 2026-12-05). An enemy
 // meant for a bot's slot is made this computer's instead, like the ones meant for the human. Lab word: noenemyowner.
 void KEX_NATIVE_CALL CreatePedHandler(NativeCall* call) {
+    static int told = 0;
+    if (g_coopMode && call->argCount >= 8 && LabOption("cooplog") && told < 24) {
+        ++told;
+        Log("bridge: co-op: a fighter is made (model 0x%08X, seventh word %u, eighth 0x%08X)", (unsigned)call->args[1], (unsigned)call->args[6],
+            (unsigned)call->args[7]);
+    }
     if (g_coopMode && call->argCount >= 8 && call->args[6] != 0 && IsBot(call->args[6]) && !LabOption("noenemyowner")) {
         if (++g_enemiesKept <= 3 || g_enemiesKept % 20 == 0) {
             Log("bridge: the co-op script made an enemy for slot %u, a bot's: this computer runs it instead (%d so far)", (unsigned)call->args[6],
