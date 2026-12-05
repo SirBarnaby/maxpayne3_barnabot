@@ -19,11 +19,14 @@
 // on the first bot, with the human's view in front of it).
 
 enum CoverPose { kCoverNone, kCoverLowLeft, kCoverLowRight, kCoverHighLeft, kCoverHighRight, kCoverPoses };
-// The clips' names after "mped_<gun>_cvr_": the pose held, and the blindfire from it (the right lean's clips start at
-// 45 degrees, the left one's at 60: the sets the game ships).
+// The clips' names after "mped_<gun>_cvr_": the pose held, and the blindfire from it, the settled ("setl") clip looped
+// (the right lean's come at 45 degrees, the left one's at 60: the sets the game ships). Seen in the lab's pictures
+// (coverdrill, r354 and r356): the hide clips crouch the body behind low cover or stand it at a corner; the settled
+// blindfire keeps it down behind low cover and turns it out round a corner, gun first; the "po_start" clips stand the
+// body up whatever it was doing, so they are not used.
 const char* const kCoverHide[kCoverPoses] = {"", "edge_left_low_hide", "edge_right_low_hide", "lean_left_hi_hide", "lean_right_hi_hide"};
-const char* const kCoverBlind[kCoverPoses] = {"", "edgebfire_left_low_po_start_45", "edgebfire_right_low_po_start_45", "leanbfire_left_hi_po_start_60",
-                                              "leanbfire_right_hi_po_start_45"};
+const char* const kCoverBlind[kCoverPoses] = {"", "edgebfire_left_low_po_setl_45", "edgebfire_right_low_po_setl_45", "leanbfire_left_hi_po_setl_60",
+                                              "leanbfire_right_hi_po_setl_45"};
 const char* const kCoverPoseText[kCoverPoses] = {"", "low cover, edge on its left", "low cover, edge on its right", "a corner on its left", "a corner on its right"};
 const float kCoverHeadUp = 0.55f;    // a standing head over the body's place (damage.inc: the head bone)
 const float kCoverLowSideUp = 0.15f; // ... a crouching one's chest, for the sides of low cover
@@ -140,7 +143,7 @@ bool CoverHold(void* thread, Member& member, uint32_t handle, uint32_t target, u
     kit.blindNotBefore = now + kBlindEveryMs;
     const bool holder = CoverLover(member);
     if (Dice(100) >= (uint32_t)(holder ? kBlindHolderPct : kBlindPct[StepOf(member)]) && !LabOption("blindalways")) return true;
-    if (!CoverClip(thread, handle, dict, gun, kCoverBlind[kit.coverPose], ClipWay::Hold)) return true;
+    if (!CoverClip(thread, handle, dict, gun, kCoverBlind[kit.coverPose], ClipWay::Loop)) return true;
     const unsigned long burst = std::min(kBlindMsMost, std::max(kBlindMsLeast, member.skill->burstMs));
     kit.blindShotAt = now + kBlindOutMs;
     kit.blindUntil = kit.blindShotAt + burst;
