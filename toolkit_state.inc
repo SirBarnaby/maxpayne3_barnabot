@@ -92,7 +92,7 @@ struct Kit {
     unsigned long coverSince = 0;  // when it settled into its pose (0: none)
     unsigned long blindEndedAt = 0;  // when its last blindfire burst ended
     bool blindYet = false;         // it has fired blind from this hiding place
-    bool coverStepped = false;     // it has stepped up to its cover's wall from this hiding place (CoverArrive)
+    int coverStepped = 0;          // steps it has taken up to its cover's wall from this hiding place (CoverArrive)
 };
 
 // The animation dictionaries the plugin streams itself (toolkit.inc kAnimDicts): the story gunmen's dodges with a

@@ -4273,7 +4273,7 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
     }
     member.hideUntil = now + takes + waits;
     member.hideEvades = unseen || fightCover;
-    member.tk.coverStepped = false;
+    member.tk.coverStepped = 0;
     member.hideTarget = target;
     member.hideFrom = here;
     member.hideStraight = straight;

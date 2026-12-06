@@ -62,6 +62,9 @@ float CoverGunUp(const Member& member) {
 // run). (Before r380c the wall was judged by the opponent's sight of points past it, which a thick wall or a building
 // never lets through: r379c found "no wall" 29 times, 1 pose.)
 const float kWallLook = 6.0f, kWallProbeUp = 0.7f, kWallStand = 0.45f;
+const int kCoverStepsMost = 2;
+const float kCoverStepPace = 1.0f;             // metres a second trusted for a step up to the wall (walking, aiming)
+const unsigned long kCoverStepStartMs = 1000;  // ... and the time it takes to set off
 float WallAhead(const Spot& here, float heading, float* hidden) {
     *hidden = 0.0f;
     const float from[3] = {here.x, here.y, here.z - kNavBody + kWallProbeUp};
@@ -93,24 +96,26 @@ bool CoverArrive(void* thread, Member& member, uint32_t handle, uint32_t targetH
     const bool log = LabOption("coverlog");
     if (wall >= kWallNone) {
         ++g.tk.coverNoWall;
-        kit.coverStepped = false;
+        kit.coverStepped = 0;
         if (log) Log("squad: %s takes no cover pose: no wall within %.1f m toward the player it hides from", member.name, kWallLook);
         return false;
     }
-    if (wall > kWallSnug && !kit.coverStepped) {  // (then hidden is at least kWallSnug - kWallStand)
+    // (Up to kCoverStepsMost steps: r383c's bots stopped short of the wall after one, 1.5 to 3 m off, as the step's time
+    // ran out at a run's pace while it walked aiming.)
+    if (wall > kWallSnug && kit.coverStepped < kCoverStepsMost) {  // (then hidden is at least kWallSnug - kWallStand)
         Spot to{0.0f, 0.0f, here.z};
         LookPoint(heading, here.x, here.y, &to.x, &to.y, hidden);
-        kit.coverStepped = true;
+        ++kit.coverStepped;
         ++g.tk.coverSteps;
         Call(thread, kTaskGoToCoordWhileAimingAtPed, handle, to.x, to.y, to.z, targetHandle, 2, 1, 0.3f, 0, 1, 0);
         member.moveFrom = here;
         member.moveTo = to;
-        member.moveUntil = now + 500 + (unsigned long)(hidden / kHideRunsAt * 1000.0f) + 600;
+        member.moveUntil = now + kCoverStepStartMs + (unsigned long)(hidden / kCoverStepPace * 1000.0f);
         member.hideUntil = std::max(member.hideUntil, member.moveUntil + 1500);
         if (log) Log("squad: %s steps %.1f m up to its cover's wall (%.1f m off)", member.name, hidden, wall);
         return true;
     }
-    kit.coverStepped = false;
+    kit.coverStepped = 0;
     // The pose from the wall itself, with the cover map's own looks (covermap.h CoverProbe): low cover, or high cover
     // with an edge to lean out of; high cover without one is a dead wall a player could not fire from: no pose. (Before
     // r383c the opponent's sight of the body's head and of points beside it chose: r382c found "a dead wall" 24 times
