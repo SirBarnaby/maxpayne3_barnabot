@@ -224,6 +224,10 @@ def check_cover(texts: dict[str, str]) -> list[str]:
         values = [int(x) for x in re.findall(r"\d+", found.group(1))] if found else []
         if not values or max(values) == 0 or max(values) > COVER_PCT_MOST:
             problems.append(f"squad.cpp: {name} is {values} (some chance, at most {COVER_PCT_MOST} in a hundred)")
+    # (r375c: bots took the cover pose in the open, short of the wall that hid them; the pose is taken only at a wall.)
+    arrive = body_of(texts.get("cover.inc", ""), "bool CoverArrive(")
+    if "WallAhead(" not in arrive or "kWallNone" not in arrive or "if (CoverArrive(thread, member, handle, targetHandle, here, now)) return true;" not in squad:
+        problems.append("cover.inc/squad.cpp: the cover pose no longer waits for the bot to stand at its wall (CoverArrive, WallAhead)")
     # (r373c: the game's pause menu stood over every showcase picture; the showcase shuts it and takes none meanwhile.)
     if "if (ShowcaseMenuUp(thread, now))" not in body_of(texts.get("cover.inc", ""), "void ShowcaseTick("):
         problems.append("cover.inc: ShowcaseTick no longer shuts the pause menu before its pictures (ShowcaseMenuUp)")

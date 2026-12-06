@@ -3980,6 +3980,7 @@ const unsigned long kHideSoughtMs = 1200;  // a place is looked for this often a
 const unsigned long kHideKnownMs = 30000;  // the place it hid in last is tried first for this long
 const int kHideReach = 24, kHideSights = 14;  // per search: walk map points looked at, looks from the opponent's eyes
 const unsigned long kDuckTakesMs = 700;    // after this long a body told to duck is down
+const float kCoverStepThere = 0.3f;         // a step up to the cover's wall is done this near its end
 // Cover in a fight whatever its health (GoesToHide): players reload behind cover and break the line of a shooter who
 // hits them from afar. Once per reload and once per hit the dice say whether this bot does, per skill in a hundred.
 const float kCoverFightFrom = 9.0f;  // only with the opponent at least this far
@@ -3996,7 +3997,7 @@ static_assert(std::size(kReloadCoverPct) == kSkillCount && std::size(kHitCoverPc
 // blindfire from it, let go when it leaves.
 const float kBlindSpread = 2.5f;  // a blindfire shot's spread, times an aimed one's (mind.inc RunBullet)
 float CoverGunUp(const Member& member);
-void CoverArrive(void* thread, Member& member, uint32_t targetHandle, const Spot& here);
+bool CoverArrive(void* thread, Member& member, uint32_t handle, uint32_t targetHandle, const Spot& here, unsigned long now);
 bool CoverHold(void* thread, Member& member, uint32_t handle, uint32_t target, uint32_t targetHandle, const Spot& here, unsigned long now);
 void CoverLeave(void* thread, Member& member, uint32_t handle);
 bool CoverLover(const Member& member);  // (brain.inc: a corridor holder, an anchor)
@@ -4161,6 +4162,7 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
     }
     member.hideUntil = now + takes + waits;
     member.hideEvades = unseen || fightCover;
+    member.tk.coverStepped = false;
     member.hideTarget = target;
     member.hideFrom = here;
     member.hideStraight = straight;
@@ -4179,7 +4181,8 @@ const char* const kHideWhyText[] = {"its health is back", "it is seen there", "t
 // True while the bot is on its way out of sight or waits there.
 bool Hides(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t target, uint32_t targetHandle, unsigned long now) {
     if (!member.hideUntil) return false;
-    const bool arrived = !member.moveUntil || now >= member.moveUntil || BetweenFlat(here, member.moveTo) <= kMoveThere;
+    // (A step up to its cover's wall, CoverArrive, is short: it is there only when right at its end.)
+    const bool arrived = !member.moveUntil || now >= member.moveUntil || BetweenFlat(here, member.moveTo) <= (member.tk.coverStepped ? kCoverStepThere : kMoveThere);
     // Whether it is seen there is judged once its body is down: low cover hides a crouching body, not a standing one.
     const bool settled = member.ducked && now - member.duckedAt >= kDuckTakesMs;
     const bool found = settled && member.lastClear;
@@ -4222,7 +4225,7 @@ bool Hides(void* thread, Member& member, uint32_t handle, const Spot& here, uint
         return true;
     }
     if (arrived && !member.ducked) {
-        CoverArrive(thread, member, targetHandle, here);
+        if (CoverArrive(thread, member, handle, targetHandle, here, now)) return true;  // (a step up to its wall first)
         member.moveUntil = 0;
         member.ducked = true;
         member.duckedAt = now;

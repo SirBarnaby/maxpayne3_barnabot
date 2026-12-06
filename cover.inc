@@ -59,18 +59,61 @@ float CoverGunUp(const Member& member) {
     return member.tk.coverPose == kCoverLowLeft || member.tk.coverPose == kCoverLowRight ? kBlindUpLow : 0.0f;
 }
 
-// At its hiding place, still standing: which pose the place calls for.
-void CoverArrive(void* thread, Member& member, uint32_t targetHandle, const Spot& here) {
+// How far the cover's wall is in front of a place, toward the opponent, at a height over it: the first of the
+// distances kWallLooks at which the opponent would see that height (it is past the wall), and the last one before it
+// that they would not (*hidden: 0 when even the first is seen). kWallNone when they see none (no wall in reach).
+const float kWallLooks[] = {0.45f, 0.7f, 0.95f, 1.25f, 1.6f, 2.0f, 2.5f, 3.0f, 3.6f};
+const float kWallNone = 99.0f;
+const float kWallSnug = 0.95f;  // a wall this near (or nearer) is the body's own cover: no step
+float WallAhead(void* thread, uint32_t targetHandle, const Spot& here, float heading, float up, float* hidden) {
+    *hidden = 0.0f;
+    for (const float far : kWallLooks) {
+        Spot at{0.0f, 0.0f, here.z + up};
+        LookPoint(heading, here.x, here.y, &at.x, &at.y, far);
+        if (Call(thread, kHasPedClearLosToSphere, targetHandle, at.x, at.y, at.z, 0.2f).Bool()) return far;
+        *hidden = far;
+    }
+    return kWallNone;
+}
+
+// At its hiding place, still standing: which pose the place calls for. A player's cover pose is taken right against
+// the wall: a place out of sight with its wall farther than kWallSnug is stepped up to first (once; true while it
+// steps), and with no wall within kWallLooks it takes no pose (only the crouch). (r375c: the pictures showed bots in
+// the pose in the open, a metre or more short of the wall that hid them.)
+bool CoverArrive(void* thread, Member& member, uint32_t handle, uint32_t targetHandle, const Spot& here, unsigned long now) {
     Kit& kit = member.tk;
     kit.coverWanted = kit.coverPose = kCoverNone;
     kit.blindUntil = kit.coverSince = kit.blindEndedAt = 0;
     kit.blindYet = false;
     AnimDict dict;
     const char* gun;
-    if (!targetHandle || !CoverClipsFor(member, &dict, &gun)) return;
+    if (!targetHandle || !CoverClipsFor(member, &dict, &gun)) return false;
     const Spot there = Where(thread, targetHandle);
     const float heading = HeadingTo(here, there);
     const bool low = Call(thread, kHasPedClearLosToSphere, targetHandle, here.x, here.y, here.z + kCoverHeadUp, 0.25f).Bool();
+    float hidden = 0.0f;
+    const float wall = WallAhead(thread, targetHandle, here, heading, low ? kCoverLowSideUp : kCoverHeadUp, &hidden);
+    const bool log = LabOption("coverlog");
+    if (wall >= kWallNone) {
+        ++g.tk.coverNoWall;
+        kit.coverStepped = false;
+        if (log) Log("squad: %s takes no cover pose: no wall within %.1f m toward the player it hides from", member.name, kWallLooks[std::size(kWallLooks) - 1]);
+        return false;
+    }
+    if (wall > kWallSnug && !kit.coverStepped && hidden > 0.0f) {
+        Spot to{0.0f, 0.0f, here.z};
+        LookPoint(heading, here.x, here.y, &to.x, &to.y, hidden);
+        kit.coverStepped = true;
+        ++g.tk.coverSteps;
+        Call(thread, kTaskGoToCoordWhileAimingAtPed, handle, to.x, to.y, to.z, targetHandle, 2, 1, 0.3f, 0, 1, 0);
+        member.moveFrom = here;
+        member.moveTo = to;
+        member.moveUntil = now + 500 + (unsigned long)(hidden / kHideRunsAt * 1000.0f) + 600;
+        member.hideUntil = std::max(member.hideUntil, member.moveUntil + 1500);
+        if (log) Log("squad: %s steps %.1f m up to its cover's wall (%.1f m off)", member.name, hidden, wall);
+        return true;
+    }
+    kit.coverStepped = false;
     Spot left{0.0f, 0.0f, here.z + (low ? kCoverLowSideUp : kCoverHeadUp)}, right = left;
     LookPoint(heading + 90.0f, here.x, here.y, &left.x, &left.y, kCoverEdge);
     LookPoint(heading - 90.0f, here.x, here.y, &right.x, &right.y, kCoverEdge);
@@ -78,6 +121,7 @@ void CoverArrive(void* thread, Member& member, uint32_t targetHandle, const Spot
     const bool rightOpen = Call(thread, kHasPedClearLosToSphere, targetHandle, right.x, right.y, right.z, 0.25f).Bool();
     const bool onLeft = leftOpen != rightOpen ? leftOpen : Dice(2) == 0;
     kit.coverWanted = low ? (onLeft ? kCoverLowLeft : kCoverLowRight) : (onLeft ? kCoverHighLeft : kCoverHighRight);
+    return false;
 }
 
 // Leaving its hiding place: the pose is let go (the game finishes the clip's step; the next order takes over).
@@ -294,10 +338,45 @@ bool ShowcaseMenuUp(void* thread, unsigned long now) {
     }
     return true;
 }
+// The pictures' own camera (a script camera of the game's, kept for the match): beside the bot at the human's
+// would-be place, a little over head height, pointed at the bot's chest, so the human's body is out of the picture
+// (r375c: it stood in front of the bot in most of them). 0 when the game gave none: the human is put there instead.
+const uint32_t kCreateCam = 0xE9BF2A7D, kSetCamCoord = 0x7A8053AF, kPointCamAtPed = 0x81BC4966, kSetCamActive = 0x064659C2,
+               kRenderScriptCams = 0x74337969, kSetCamFov = 0xD3D5D74F;
+const float kShowCamUp = 0.5f, kShowCamFov = 50.0f;
+uint32_t g_showCam = 0;
+bool g_showCamTried = false, g_showCamOn = false;
+void ShowCamOff(void* thread) {
+    if (!g_showCamOn) return;
+    g_showCamOn = false;
+    Call(thread, kRenderScriptCams, 0, 0, 0, 0);
+    Call(thread, kSetCamActive, g_showCam, 0);
+}
+// The camera at `x`, `y` from the bot (its right, its front), looking at it. False when there is none.
+bool ShowCam(void* thread, uint32_t bot, float x, float y) {
+    if (!g_showCamTried) {
+        g_showCamTried = true;
+        const uint32_t name = ScriptText("DEFAULT_SCRIPTED_CAMERA");
+        g_showCam = name ? Call(thread, kCreateCam, name, 0).Int() : 0;
+        Log("squad: showcase: the pictures' camera %s (%u)", g_showCam ? "made" : "not given: the human stands beside the bot instead", g_showCam);
+    }
+    if (!g_showCam) return false;
+    const CommandResult spot = Call(thread, kGetOffsetFromPed, bot, x, y, kShowCamUp);
+    Call(thread, kSetCamCoord, g_showCam, spot.Float(0), spot.Float(1), spot.Float(2));
+    Call(thread, kPointCamAtPed, g_showCam, bot, 0.0f, 0.0f, -0.2f, 0);
+    if (!g_showCamOn) {
+        g_showCamOn = true;
+        Call(thread, kSetCamFov, g_showCam, kShowCamFov);
+        Call(thread, kSetCamActive, g_showCam, 1);
+        Call(thread, kRenderScriptCams, 1, 0, 0, 0);
+    }
+    return true;
+}
 void ShowcaseTick(void* thread, uint32_t player, unsigned long now) {
     if (!LabOption("showcase") || !LabGame()) return;
     if (ShowcaseMenuUp(thread, now)) {
         g_show.slot = kSlots;  // (a move half seen does not count: the next one of its kind is shown)
+        ShowCamOff(thread);
         return;
     }
     if (g_show.slot == kSlots) return;
@@ -306,14 +385,15 @@ void ShowcaseTick(void* thread, uint32_t player, unsigned long now) {
     if (!player || !bot || !Living(thread, bot) || !Living(thread, player) || g_show.shots >= 3) {
         ++g_show.shown[g_show.what];
         g_show.slot = kSlots;
+        ShowCamOff(thread);
         return;
     }
     if (g_show.sideX == 0.0f && g_show.sideY == 0.0f) {
-        // (The first side the bot has a clear line to, so the human does not stand in a wall.)
+        // (The first side the bot has a clear line to, so the camera does not stand in a wall.)
         const float sides[3][2] = {{kShowSide, 0.4f}, {-kShowSide, 0.4f}, {0.8f, -kShowSide}};
         g_show.sideX = sides[2][0], g_show.sideY = sides[2][1];
         for (const auto& side : sides) {
-            const CommandResult at = Call(thread, kGetOffsetFromPed, bot, side[0], side[1], 0.4f);
+            const CommandResult at = Call(thread, kGetOffsetFromPed, bot, side[0], side[1], kShowCamUp);
             if (Call(thread, kHasPedClearLosToSphere, bot, at.Float(0), at.Float(1), at.Float(2), 0.3f).Bool()) {
                 g_show.sideX = side[0], g_show.sideY = side[1];
                 break;
@@ -321,7 +401,8 @@ void ShowcaseTick(void* thread, uint32_t player, unsigned long now) {
         }
     }
     const bool front = g_show.what == kShowBlind && g_show.shots == 2;
-    ShowFrom(thread, player, bot, front ? 0.6f : g_show.sideX, front ? kShowFront : g_show.sideY);
+    const float x = front ? 0.6f : g_show.sideX, y = front ? kShowFront : g_show.sideY;
+    if (!ShowCam(thread, bot, x, y)) ShowFrom(thread, player, bot, x, y);
     if (in >= kShowShotMs[g_show.what][g_show.shots]) {
         char name[24];
         snprintf(name, sizeof name, "sc_%s%02d_%c", kShowName[g_show.what], g_show.shown[g_show.what], 'a' + g_show.shots);
@@ -339,7 +420,8 @@ void CoverSummary() {
         if (CorridorHolder(g.members[i]) && used < sizeof holders) used += (size_t)snprintf(holders + used, sizeof holders - used, "%s%s", used ? ", " : "", g.members[i].name);
     }
     Log("squad: cover in that match: corridor holders %s; poses taken %d (low left %d, low right %d, corner left %d, corner right %d; %d look(s) waited for the "
-        "body to turn, %d clip(s) refused); %d blindfire burst(s) (%d by corridor holders), %d blind bullet(s); %d climb(s) onto ledges with the players' clip",
+        "body to turn, %d clip(s) refused; %d step(s) up to the wall, %d place(s) with no wall near); %d blindfire burst(s) (%d by corridor holders), "
+        "%d blind bullet(s); %d climb(s) onto ledges with the players' clip",
         holders, tk.coverPoses[0] + tk.coverPoses[1] + tk.coverPoses[2] + tk.coverPoses[3], tk.coverPoses[0], tk.coverPoses[1], tk.coverPoses[2], tk.coverPoses[3],
-        tk.coverTurns, tk.coverClipFailed, tk.blindfires, tk.blindByHolders, tk.blindShots, tk.climbClips);
+        tk.coverTurns, tk.coverClipFailed, tk.coverSteps, tk.coverNoWall, tk.blindfires, tk.blindByHolders, tk.blindShots, tk.climbClips);
 }

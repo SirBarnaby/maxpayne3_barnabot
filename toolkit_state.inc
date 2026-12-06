@@ -92,6 +92,7 @@ struct Kit {
     unsigned long coverSince = 0;  // when it settled into its pose (0: none)
     unsigned long blindEndedAt = 0;  // when its last blindfire burst ended
     bool blindYet = false;         // it has fired blind from this hiding place
+    bool coverStepped = false;     // it has stepped up to its cover's wall from this hiding place (CoverArrive)
 };
 
 // The animation dictionaries the plugin streams itself (toolkit.inc kAnimDicts): the story gunmen's dodges with a
@@ -143,6 +144,7 @@ struct KitMatch {
     // Cover the players' way (cover.inc): poses taken by kind (low left, low right, high left, high right), times the
     // pose waited for the body to turn, blindfire bursts and their bullets, climbs onto ledges with the players' clip.
     int coverPoses[4] = {}, coverTurns = 0, coverClipFailed = 0, blindfires = 0, blindShots = 0, blindByHolders = 0, climbClips = 0;
+    int coverSteps = 0, coverNoWall = 0;  // steps up to the cover's wall, hiding places with no wall near (no pose)
     int coverDrill = 0, coverDrillShots = 0;  // lab word coverdrill: the clip shown next, the pictures of the last one taken
     unsigned long coverDrillAt = 0;
     int attachAsked = 0, attachTaken = 0, armourLogged = 0;
