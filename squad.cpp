@@ -3999,7 +3999,7 @@ static_assert(std::size(kReloadCoverPct) == kSkillCount && std::size(kHitCoverPc
 const float kBlindSpread = 2.5f;  // a blindfire shot's spread, times an aimed one's (mind.inc RunBullet)
 float CoverGunUp(const Member& member);
 bool CoverArrive(void* thread, Member& member, uint32_t handle, uint32_t targetHandle, const Spot& here, unsigned long now);
-float WallAhead(void* thread, uint32_t targetHandle, const Spot& here, float heading, float up, float* hidden);
+float WallAhead(const Spot& here, float heading, float* hidden);
 const float kWallNone = 99.0f;  // WallAhead: no wall within its looks
 const float kWallSnug = 0.95f;  // a wall this near (or nearer) is the body's own cover: no step
 // Whether this bot takes the players' cover poses (cover.inc CoverClipsFor, before its clips are known to be loaded).
@@ -4095,7 +4095,7 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
     const bool poses = CoverClipsWanted(member);
     auto take = [&](const Spot& place, const char* what, int* count) {
         float behind = 0.0f;
-        const bool wall = poses && wallLooks < kHideWallLooks && (++wallLooks, WallAhead(thread, targetHandle, place, HeadingTo(place, there), 0.0f, &behind) < kWallNone);
+        const bool wall = poses && wallLooks < kHideWallLooks && (++wallLooks, WallAhead(place, HeadingTo(place, there), &behind) < kWallNone);
         if (!firstFound.how) {
             firstFound.to = place, firstFound.how = what, firstFound.counted = count, firstFound.wayCount = wayCount, firstFound.hidden = wall ? behind : 0.0f;
             std::copy(wayAt, wayAt + wayCount, firstFound.wayAt);

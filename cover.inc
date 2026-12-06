@@ -59,21 +59,22 @@ float CoverGunUp(const Member& member) {
     return member.tk.coverPose == kCoverLowLeft || member.tk.coverPose == kCoverLowRight ? kBlindUpLow : 0.0f;
 }
 
-// How far the cover's wall is in front of a place, toward the opponent, at a height over it: the first of the
-// distances kWallLooks at which the opponent would see that height (it is past the wall), and the last one before it
-// that they would not (*hidden: 0 when even the first is seen). kWallNone when they see none (no wall in reach).
-// (Out to 6 m: a place round a corner is often a few metres short of the corner, r377c: about 30 hiding places in a
-// match with no wall within 3.6 m.)
-const float kWallLooks[] = {0.45f, 0.7f, 0.95f, 1.25f, 1.6f, 2.0f, 2.5f, 3.0f, 3.6f, 4.3f, 5.0f, 6.0f};
-float WallAhead(void* thread, uint32_t targetHandle, const Spot& here, float heading, float up, float* hidden) {
+// How far the cover's wall is in front of a place, toward the opponent: a level line of the game's own probe
+// (worldprobe) at low cover's height over the ground, out to kWallLook. *hidden: where the body stands right at it
+// (kWallStand short of it; 0 when it is that near already). kWallNone when the line meets nothing (or the probe cannot
+// run). (Before r380c the wall was judged by the opponent's sight of points past it, which a thick wall or a building
+// never lets through: r379c found "no wall" 29 times, 1 pose.)
+const float kWallLook = 6.0f, kWallProbeUp = 0.7f, kWallStand = 0.45f;
+float WallAhead(const Spot& here, float heading, float* hidden) {
     *hidden = 0.0f;
-    for (const float far : kWallLooks) {
-        Spot at{0.0f, 0.0f, here.z + up};
-        LookPoint(heading, here.x, here.y, &at.x, &at.y, far);
-        if (Call(thread, kHasPedClearLosToSphere, targetHandle, at.x, at.y, at.z, 0.2f).Bool()) return far;
-        *hidden = far;
-    }
-    return kWallNone;
+    const float from[3] = {here.x, here.y, here.z - kNavBody + kWallProbeUp};
+    float to[3] = {0.0f, 0.0f, from[2]};
+    LookPoint(heading, from[0], from[1], &to[0], &to[1], kWallLook);
+    LineHit hit;
+    if (LineProbe(from, to, kProbeLevel, &hit) != 1) return kWallNone;
+    const float wall = std::sqrt((hit.x - from[0]) * (hit.x - from[0]) + (hit.y - from[1]) * (hit.y - from[1]));
+    *hidden = std::max(0.0f, wall - kWallStand);
+    return wall;
 }
 
 // At its hiding place, still standing: which pose the place calls for. A player's cover pose is taken right against
@@ -92,15 +93,15 @@ bool CoverArrive(void* thread, Member& member, uint32_t handle, uint32_t targetH
     const float heading = HeadingTo(here, there);
     const bool low = Call(thread, kHasPedClearLosToSphere, targetHandle, here.x, here.y, here.z + kCoverHeadUp, 0.25f).Bool();
     float hidden = 0.0f;
-    const float wall = WallAhead(thread, targetHandle, here, heading, low ? kCoverLowSideUp : kCoverHeadUp, &hidden);
+    const float wall = WallAhead(here, heading, &hidden);
     const bool log = LabOption("coverlog");
     if (wall >= kWallNone) {
         ++g.tk.coverNoWall;
         kit.coverStepped = false;
-        if (log) Log("squad: %s takes no cover pose: no wall within %.1f m toward the player it hides from", member.name, kWallLooks[std::size(kWallLooks) - 1]);
+        if (log) Log("squad: %s takes no cover pose: no wall within %.1f m toward the player it hides from", member.name, kWallLook);
         return false;
     }
-    if (wall > kWallSnug && !kit.coverStepped) {  // (then hidden is at least kWallSnug)
+    if (wall > kWallSnug && !kit.coverStepped) {  // (then hidden is at least kWallSnug - kWallStand)
         Spot to{0.0f, 0.0f, here.z};
         LookPoint(heading, here.x, here.y, &to.x, &to.y, hidden);
         kit.coverStepped = true;

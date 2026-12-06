@@ -230,7 +230,7 @@ def check_cover(texts: dict[str, str]) -> list[str]:
         problems.append("cover.inc/squad.cpp: the cover pose no longer waits for the bot to stand at its wall (CoverArrive, WallAhead)")
     # (r377c: most hiding places were metres from any wall; GoesToHide takes the place at its wall.)
     hide = body_of(squad, "bool GoesToHide(")
-    if "WallAhead(thread, targetHandle, place, " not in hide or "closer = hidden;" not in hide or "kHideWallLooks" not in hide:
+    if "WallAhead(place, " not in hide or "closer = hidden;" not in hide or "kHideWallLooks" not in hide:
         problems.append("squad.cpp: GoesToHide no longer takes its hiding place right at the wall (WallAhead)")
     # (r373c: the game's pause menu stood over every showcase picture; the showcase shuts it and takes none meanwhile.)
     if "if (ShowcaseMenuUp(thread, now))" not in body_of(texts.get("cover.inc", ""), "void ShowcaseTick("):
