@@ -244,7 +244,7 @@ void CoverDrillTick(void* thread, uint32_t player, unsigned long now) {
 // Lab word showcase (lab games only): pictures of the first kShowMost cover poses, blindfire bursts, vaults and
 // climbs of each match as they happen in the fight. The human's fighter is kept behind the bot and to its right,
 // looking the way the bot looks, for kShowMs (the camera then shows the bot from behind), and three pictures are taken
-// (MP3Kex.shot: <kind>NN_a, _b, _c). One at a time.
+// (MP3Kex.shot: sc_<kind>NN_a, _b, _c). One at a time.
 const char* const kShowName[kShowKinds] = {"cover", "blind", "vault", "climb"};
 const int kShowMost = 4;
 const unsigned long kShowMs = 1500, kShowShotMs[3] = {150, 600, 1200};
@@ -275,7 +275,7 @@ void ShowcaseTick(void* thread, uint32_t player, unsigned long now) {
     Call(thread, kSetGameplayCamRelativePitch, -8.0f, 1.0f, 0);
     if (g_show.shots < 3 && now - g_show.since >= kShowShotMs[g_show.shots]) {
         char name[24];
-        snprintf(name, sizeof name, "%s%02d_%c", kShowName[g_show.what], g_show.shown[g_show.what], 'a' + g_show.shots);
+        snprintf(name, sizeof name, "sc_%s%02d_%c", kShowName[g_show.what], g_show.shown[g_show.what], 'a' + g_show.shots);
         LabShot(name);
         ++g_show.shots;
     }
