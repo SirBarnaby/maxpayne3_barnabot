@@ -46,7 +46,7 @@ bool CoverClipsFor(const Member& member, AnimDict* dict, const char** gun) {
     const bool sidearm = Sidearm(member);
     *dict = sidearm ? kAnimDefaultCover : kAnimRifleCover;
     *gun = sidearm ? "dflt" : "rifle";
-    return g.tk.animReady[*dict] && !member.special && !LabOption("nocoverclip");
+    return g.tk.animReady[*dict] && CoverClipsWanted(member);
 }
 
 bool CoverClip(void* thread, uint32_t handle, AnimDict dict, const char* gun, const char* what, ClipWay way) {
@@ -62,9 +62,9 @@ float CoverGunUp(const Member& member) {
 // How far the cover's wall is in front of a place, toward the opponent, at a height over it: the first of the
 // distances kWallLooks at which the opponent would see that height (it is past the wall), and the last one before it
 // that they would not (*hidden: 0 when even the first is seen). kWallNone when they see none (no wall in reach).
-const float kWallLooks[] = {0.45f, 0.7f, 0.95f, 1.25f, 1.6f, 2.0f, 2.5f, 3.0f, 3.6f};
-const float kWallNone = 99.0f;
-const float kWallSnug = 0.95f;  // a wall this near (or nearer) is the body's own cover: no step
+// (Out to 6 m: a place round a corner is often a few metres short of the corner, r377c: about 30 hiding places in a
+// match with no wall within 3.6 m.)
+const float kWallLooks[] = {0.45f, 0.7f, 0.95f, 1.25f, 1.6f, 2.0f, 2.5f, 3.0f, 3.6f, 4.3f, 5.0f, 6.0f};
 float WallAhead(void* thread, uint32_t targetHandle, const Spot& here, float heading, float up, float* hidden) {
     *hidden = 0.0f;
     for (const float far : kWallLooks) {
@@ -451,8 +451,8 @@ void CoverSummary() {
         if (CorridorHolder(g.members[i]) && used < sizeof holders) used += (size_t)snprintf(holders + used, sizeof holders - used, "%s%s", used ? ", " : "", g.members[i].name);
     }
     Log("squad: cover in that match: corridor holders %s; poses taken %d (low left %d, low right %d, corner left %d, corner right %d; %d look(s) waited for the "
-        "body to turn, %d clip(s) refused; %d step(s) up to the wall, %d place(s) with no wall near); %d blindfire burst(s) (%d by corridor holders), "
+        "body to turn, %d clip(s) refused; %d place(s) chosen at their wall, %d step(s) up to the wall, %d place(s) with no wall near); %d blindfire burst(s) (%d by corridor holders), "
         "%d blind bullet(s); %d climb(s) onto ledges with the players' clip",
         holders, tk.coverPoses[0] + tk.coverPoses[1] + tk.coverPoses[2] + tk.coverPoses[3], tk.coverPoses[0], tk.coverPoses[1], tk.coverPoses[2], tk.coverPoses[3],
-        tk.coverTurns, tk.coverClipFailed, tk.coverSteps, tk.coverNoWall, tk.blindfires, tk.blindByHolders, tk.blindShots, tk.climbClips);
+        tk.coverTurns, tk.coverClipFailed, tk.coverSnaps, tk.coverSteps, tk.coverNoWall, tk.blindfires, tk.blindByHolders, tk.blindShots, tk.climbClips);
 }

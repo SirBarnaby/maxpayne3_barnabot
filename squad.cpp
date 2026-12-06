@@ -3998,6 +3998,11 @@ static_assert(std::size(kReloadCoverPct) == kSkillCount && std::size(kHitCoverPc
 const float kBlindSpread = 2.5f;  // a blindfire shot's spread, times an aimed one's (mind.inc RunBullet)
 float CoverGunUp(const Member& member);
 bool CoverArrive(void* thread, Member& member, uint32_t handle, uint32_t targetHandle, const Spot& here, unsigned long now);
+float WallAhead(void* thread, uint32_t targetHandle, const Spot& here, float heading, float up, float* hidden);
+const float kWallNone = 99.0f;  // WallAhead: no wall within its looks
+const float kWallSnug = 0.95f;  // a wall this near (or nearer) is the body's own cover: no step
+// Whether this bot takes the players' cover poses (cover.inc CoverClipsFor, before its clips are known to be loaded).
+bool CoverClipsWanted(const Member& member) { return !member.special && !LabOption("nocoverclip"); }
 bool CoverHold(void* thread, Member& member, uint32_t handle, uint32_t target, uint32_t targetHandle, const Spot& here, unsigned long now);
 void CoverLeave(void* thread, Member& member, uint32_t handle);
 bool CoverLover(const Member& member);  // (brain.inc: a corridor holder, an anchor)
@@ -4131,6 +4136,22 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
         return false;
     }
     ++*counted;
+    // The place is taken right at the wall that hides it, as a player takes cover (cover.inc WallAhead, at the height
+    // the place was judged at): the last spot short of the wall toward the opponent. (r375c-r377c: most hiding places
+    // were metres from any wall, so the cover pose was taken in the open or not at all.)
+    Spot wallTo = to;
+    float closer = 0.0f;
+    if (CoverClipsWanted(member)) {
+        float hidden = 0.0f;
+        const float heading = HeadingTo(to, there);
+        if (WallAhead(thread, targetHandle, to, heading, 0.0f, &hidden) < kWallNone && hidden > kWallSnug - 0.5f) {
+            closer = hidden;
+            LookPoint(heading, to.x, to.y, &wallTo.x, &wallTo.y, closer);
+            ++g.tk.coverSnaps;
+            if (LabOption("coverlog")) Log("squad: %s hides %.1f m nearer the opponent, right at the wall that hides it (%s)", member.name, closer, how);
+        }
+    }
+    if (!wayCount) to = wallTo;
     float length = BetweenFlat(here, to);
     bool straight = true;  // the way there is one straight line
     if (wayCount) {
@@ -4147,6 +4168,12 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
             Call(thread, kTaskExtendRoute, point.x, point.y, point.z);
             length += Between(from, point);
             from = point;
+        }
+        if (closer > 0.0f && wayCount - (onStretch ? 1 : 0) < kRouteHolds) {  // (the game's route holds kRouteHolds points)
+            Call(thread, kTaskExtendRoute, wallTo.x, wallTo.y, wallTo.z);
+            length += closer;
+            straight = false;
+            to = wallTo;
         }
         Call(thread, kTaskFollowPointRoute, handle, 3, 0);
     } else if (length <= step + 0.5f && !g.movePlain && !LabOption("moveplain")) {
