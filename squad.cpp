@@ -1916,6 +1916,9 @@ uint32_t ChooseTarget(void* thread, Member& member, uint32_t handle, const Spot&
         SlotInfo info;
         if (slot == member.slot || !BridgeSlot(slot, &info) || !info.active || !info.alive || info.joinState != 0) continue;
         if (huntMe && slot != 0) continue;
+        // (Lab word showcase: the human is nobody's target, so the bots fight each other the way they would and the
+        // pictures, taken from the human's fighter put beside a bot, show that, not a bot turned on the camera: r370c.)
+        if (slot == 0 && LabOption("showcase")) continue;
         if (team >= 0 && info.team == team && !(g.openSeason && team == 0) && !(paranoid && slot != 0 && IsOurs(slot))) {  // a team mate
             const uint32_t mate = BridgeSlotHandle(slot);
             if (Living(thread, mate) && Between(Where(thread, mate), here) <= kFriendNear) ++member.friendsNear;
