@@ -622,6 +622,7 @@ void MindRunFire(void* thread, Member& member, uint32_t handle, unsigned long no
     if (--mi.magLeft <= 0) {
         Call(thread, kReloadPedWeapons, handle);
         mi.reloadUntil = now + ReloadMs(member);
+        OweCover(member, true, now);
         mi.magLeft = MagSize(member);
         ++g.mi.reloads;
     }
@@ -915,6 +916,7 @@ void MindHit(void* thread, Member& member, uint32_t handle, unsigned long now) {
         else ++g.mi.hitsOther;
     }
     if (who != kSlots) {
+        OweCover(member, false, now);
         mi.whoHit = who;
         mi.whoHitUntil = now + kWhoHitMs;
         const bool unseen = who != member.target || !member.lastClear;

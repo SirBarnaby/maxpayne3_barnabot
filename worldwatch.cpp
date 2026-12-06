@@ -12,22 +12,17 @@
 #include "gamedata.h"
 #include "lab.h"
 #include "log.h"
+#include "worldtree.h"
 
 namespace kex {
 
 namespace {
 
-// The tree's first place, as the game's own "put a thing into the tree" (exe+715030) reads it: "mov ecx, [first]" at
-// +4. (Its "take a thing out" follows at exe+715050; the match's clear, exe+714FD0, walks the tree from the same word.)
-const uint32_t kTreeAdd = 0x715030;
-const char kTreeAddBytes[] = "8B 44 24 08 8B 0D ?? ?? ?? ?? 56 8B 74 24 08 50 56 E8 ?? ?? ?? ?? 89 46 6C 5E C2 08";
-// A place of the tree, as the game's own walk through it (exe+8022B0) reads it: four smaller places from +0x10 on, and
-// at +0x24 the holder of its entries (+4 how many, +0xC where they are): 32 bytes an entry, the thing at +0xC.
-const int kPlaceInner = 0x10, kPlaceEntries = 0x24, kEntriesCount = 0x4, kEntriesAt = 0xC, kEntryBytes = 0x20, kEntryThing = 0xC;
-// A thing: the number of its model (+0x66, 16 bits, as exe+3011A3 reads it) and its place in the tree (+0x6C, set by the
-// tree's "put in" and set to -1 by its "take out"). A body's own fields are the bridge's (bridge.h: kPedEventId and the
-// rest).
-const int kThingModel = 0x66, kThingInTree = 0x6C;
+using namespace worldtree;
+
+// A thing: the number of its model (+0x66, 16 bits, as exe+3011A3 reads it; its place in the tree is worldtree.h's). A
+// body's own fields are the bridge's (bridge.h: kPedEventId and the rest).
+const int kThingModel = 0x66;
 // A thing of the object family hung on another (a gun in a hand): how it hangs in the low four bits of +0x352 (2 and up:
 // on something) and what it hangs on at +0x2F4, as the game's own "which body is this object hung on" (native
 // 0x72ADF3FC, exe+497D80) reads them.
@@ -36,11 +31,6 @@ const int kThingHangs = 0x352, kThingHangsOn = 0x2F4;
 // +0x1A8, which its destructor (exe+33DFB0) stops and lets go; its event id is at +0x444 (the game's own "stand-in of
 // this event id", exe+33CEA0, compares that word).
 const int kStandInBody = 0x1A8, kStandInEventId = 0x444;
-// The tree's number of levels below its first place (+0x5C), as the game's own "the place of this handle" (exe+801C70,
-// which its "take a thing out" uses) reads it. A handle: the low four bits say how many levels down, the bits from 12 up
-// which of the four smaller places to take at each level (two bits a level, the deepest level in the lowest bits).
-const int kTreeLevels = 0x5C;
-const uint32_t kOutOfTree = 0xFFFFFFFFu;
 const int kMostPlaces = 8192, kMostThings = 6000, kMostAstrayLines = 12;  // (a line for each of the first few astray things of a match)
 // What the watch logs of a body nobody holds besides the bridge's fields: its health (+0x358, a float, as the game's own
 // "make a body" command reads it) and its second flags word (+0x28).

@@ -35,6 +35,8 @@ struct Mind {
     unsigned long fireUntil = 0;        // standing and spraying legs: the plugin fires its bullets until then ...
     unsigned long foughtAt = 0;         // ... while the thought that kept the leg (MindFight) is the bot's latest
     unsigned long evadeOwedUntil = 0;   // shot by someone it does not see: it gets out of their line (situation 3) by then
+    unsigned long coverOwedUntil = 0;   // a reload or a hit from afar sends it to cover in its fight until then (squad.cpp OweCover)
+    bool coverForReload = false;        // ... for a reload (else for a hit)
     unsigned long legCheckAt = 0;       // ... and the last look at whether the body still moves (a stalled leg is cut)
     Spot legCheckSpot;
     // Its aim settling on one opponent: since when it has had this one in sight.

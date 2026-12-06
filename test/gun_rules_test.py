@@ -203,12 +203,36 @@ def check_moves(texts: dict[str, str]) -> list[str]:
     return problems
 
 
+# Cover in a fight (owner, 2026-12-06: "I dont see them taking cover or blindfiring"): a reload or a hit from afar
+# sends a healthy bot to cover now and then, and its health then does not end its wait there.
+COVER_MUST_HOLD = [
+    ("bool GoesToHide(", "now < mi.coverOwedUntil", "a bot owed cover in its fight is not sent there"),
+    ("bool GoesToHide(", "if (!unseen && !fightCover &&", "the health rule turns a bot sent to cover in a fight away"),
+    ("bool GoesToHide(", "member.hideEvades = unseen || fightCover;", "a healthy bot in cover for a fight leaves at once (its health ends the wait)"),
+]
+COVER_PCT_MOST = 80  # in a hundred: never every reload
+
+
+def check_cover(texts: dict[str, str]) -> list[str]:
+    squad = texts.get("squad.cpp", "")
+    problems = [f"squad.cpp: {broken}" for head, holds, broken in COVER_MUST_HOLD if holds not in body_of(squad, head)]
+    mind = texts.get("mind.inc", "")
+    if mind.count("OweCover(member, ") < 2:
+        problems.append("mind.inc: a reload or a hit no longer rolls the dice for cover in a fight (OweCover)")
+    for name in ("kReloadCoverPct", "kHitCoverPct"):
+        found = re.search(name + r"\[\]\s*=\s*\{([^}]*)\}", squad)
+        values = [int(x) for x in re.findall(r"\d+", found.group(1))] if found else []
+        if not values or max(values) == 0 or max(values) > COVER_PCT_MOST:
+            problems.append(f"squad.cpp: {name} is {values} (some chance, at most {COVER_PCT_MOST} in a hundred)")
+    return problems
+
+
 def check() -> list[str]:
     texts = {path.name: path.read_text() for path in all_sources()}
     mind = texts.get("mind.inc", "")
     run, sprint = number(mind, "kRunGunPace"), number(mind, "kSprintPace")
     problems = [] if run is not None and sprint is not None and run < sprint else [f"mind.inc: kRunGunPace ({run}) is not below the sprint ({sprint})"]
-    return problems + check_calls(texts, sprint if sprint is not None else 4.0) + check_gun(texts.get("gun.inc", "")) + check_moves(texts) + check_bullet_speed(texts)
+    return problems + check_calls(texts, sprint if sprint is not None else 4.0) + check_gun(texts.get("gun.inc", "")) + check_moves(texts) + check_bullet_speed(texts) + check_cover(texts)
 
 
 def main() -> int:

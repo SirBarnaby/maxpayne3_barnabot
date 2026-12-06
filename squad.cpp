@@ -9,6 +9,7 @@
 #include <cstdio>
 #include <cstring>
 #include <ctime>
+#include <iterator>
 #include <numbers>
 #include <vector>
 
@@ -698,7 +699,7 @@ struct Member {
     unsigned long nowhereSince = 0;
     unsigned long hideUntil = 0;      // cover: until then it stays out of its opponent's sight (Hides)
     uint32_t hideTarget = 0;          // ... the opponent it hides from
-    bool hideEvades = false;          // ... out of an unseen shooter's line (situation 3: its health does not end it)
+    bool hideEvades = false;          // ... out of an unseen shooter's line (situation 3), or to cover in a fight: its health does not end it
     Spot hideFrom;                    // ... where it stood before, and steps out to again
     bool hideStraight = false;        // ... and whether the way between the two is a straight one
     bool ducked = false;              // ... it has been told to duck
@@ -882,6 +883,7 @@ struct Squad {
     int nowhere = 0, hides = 0;  // bots started again somewhere else (GoesNowhere); times a bot waited out of sight (Hides)
     int navVaults = 0, navVaultsJumped = 0;  // vaults over waist-high walls on nav routes (NavVault): with the clip, with the game's climb
     int hidesAside = 0, hidesByWay = 0, hidesBack = 0, hidesNone = 0, hidesNav = 0;  // where hurt bots found their place out of sight (GoesToHide)
+    int coverFights = 0, coverReloads = 0;  // ... bots sent to cover in a fight while healthy (of them, to reload)
     int ducksSeen = 0;           // ... and how many of those waiting the game said had ducked
     int hideWhy[5] = {};  // why bots left a place out of sight (HideWhy)
     bool summed = false;         // the log has this match's summary (Summary)
@@ -3973,6 +3975,17 @@ const unsigned long kHideSoughtMs = 1200;  // a place is looked for this often a
 const unsigned long kHideKnownMs = 30000;  // the place it hid in last is tried first for this long
 const int kHideReach = 24, kHideSights = 14;  // per search: walk map points looked at, looks from the opponent's eyes
 const unsigned long kDuckTakesMs = 700;    // after this long a body told to duck is down
+// Cover in a fight whatever its health (GoesToHide): players reload behind cover and break the line of a shooter who
+// hits them from afar. Once per reload and once per hit the dice say whether this bot does, per skill in a hundred.
+const float kCoverFightFrom = 9.0f;  // only with the opponent at least this far
+const int kReloadCoverPct[] = {0, 15, 30, 45, 55, 60};
+const int kHitCoverPct[] = {0, 10, 20, 30, 40, 45};
+const int kHolderCoverPct = 80;      // a corridor holder
+const int kCoverFightsLogged = 8;    // the first of a match each get a line (lab word coverlog: all)
+const unsigned long kHitCoverWithinMs = 1500;
+const unsigned long kCoverFightMs[] = {2500, 3000, 3500, 4000, 4500, 5000};  // it waits there at least this long
+static_assert(std::size(kReloadCoverPct) == kSkillCount && std::size(kHitCoverPct) == kSkillCount && std::size(kCoverFightMs) == kSkillCount,
+              "cover in a fight per skill");
 
 // Cover the players' way (cover.inc, included after mind.inc): the pose a hiding place calls for, held once there,
 // blindfire from it, let go when it leaves.
@@ -3982,6 +3995,14 @@ void CoverArrive(void* thread, Member& member, uint32_t targetHandle, const Spot
 bool CoverHold(void* thread, Member& member, uint32_t handle, uint32_t target, uint32_t targetHandle, const Spot& here, unsigned long now);
 void CoverLeave(void* thread, Member& member, uint32_t handle);
 bool CoverLover(const Member& member);  // (brain.inc: a corridor holder, an anchor)
+// At a reload or a hit (mind.inc), the dice say whether this bot goes to cover in its fight (GoesToHide reads it).
+void OweCover(Member& member, bool reload, unsigned long now) {
+    if (!member.lastClear || !member.health || member.lastDistance < kCoverFightFrom) return;
+    const int step = (int)(member.skill - kSkills);
+    if (Dice(100) >= (uint32_t)(CoverLover(member) ? kHolderCoverPct : reload ? kReloadCoverPct[step] : kHitCoverPct[step])) return;
+    member.mi.coverOwedUntil = reload ? std::max(member.mi.reloadUntil, now + kHitCoverWithinMs) : now + kHitCoverWithinMs;
+    member.mi.coverForReload = reload;
+}
 bool CoverKeeps(const Member& member, unsigned long now);
 
 void StandUp(void* thread, Member& member, uint32_t handle) {
@@ -4006,15 +4027,32 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
     // (A corridor holder, brain.inc CoverLover, keeps to cover: it goes there after any real hit, and waits there as
     // long as a bot of the middle skill at least.)
     const bool holder = CoverLover(member);
-    unsigned long waits = holder ? std::max(kHideMs[member.skill - kSkills], kHideMs[kHolderHidesStep]) : kHideMs[member.skill - kSkills];
+    const int skillStep = (int)(member.skill - kSkills);
+    unsigned long waits = holder ? std::max(kHideMs[skillStep], kHideMs[kHolderHidesStep]) : kHideMs[skillStep];
     if (!waits || member.hideUntil || member.special || now < member.hideNotBefore || LabOption("nohide")) return false;
     // Situation 3 of the rework (mind.inc MindHit): hit by someone it does not see, it gets out of their line to cover
     // whatever its health (after the flick round, when one gives the shooter away it fights instead), and not for long.
     Mind& mi = member.mi;
     const bool unseen = now < mi.evadeOwedUntil && target == mi.whoHit && !member.lastClear && member.lastDistance >= kHideBreak + 1.0f &&
                         !(mi.leg == kLegSpray && now < mi.fireUntil);
-    if (!unseen && (!member.lastClear || !member.health || Well(member.health) >= (holder ? kHolderHides : kHurtHides) || member.lastDistance < kHideBreak + 1.0f)) return false;
+    // Cover in a fight (the owner, 2026-12-06: "I dont see them taking cover or blindfiring"; r364c: 8 poses in a match
+    // of 7 bots, all of them hurt ones): a reload, or a hit from afar, sends a healthy bot to cover too, now and then.
+    // (Owed at the reload or the hit itself: OweCover.)
+    const bool fightCover = !unseen && now < mi.coverOwedUntil && member.lastClear && member.health && member.lastDistance >= kCoverFightFrom;
+    const bool reloading = fightCover && mi.coverForReload;
+    if (!unseen && !fightCover &&
+        (!member.lastClear || !member.health || Well(member.health) >= (holder ? kHolderHides : kHurtHides) || member.lastDistance < kHideBreak + 1.0f))
+        return false;
     if (unseen) mi.evadeOwedUntil = 0, ++g.mi.evadesOwed, waits = std::min(waits, kEvadeWaitsMs);
+    if (fightCover) {
+        mi.coverOwedUntil = 0;
+        waits = std::max(waits, kCoverFightMs[skillStep]);
+        if (reloading) ++g.coverReloads;
+        if (++g.coverFights <= kCoverFightsLogged || LabOption("coverlog")) {
+            Log("squad: %s goes to cover in its fight with the player in slot %u, %.0f m off (%s; health %d)", member.name, (unsigned)target,
+                member.lastDistance, reloading ? "to reload" : "after a hit from afar", member.health);
+        }
+    }
     member.hideNotBefore = now + kHideSoughtMs;
     const Spot there = Where(thread, targetHandle);
     float towardX = there.x - here.x, towardY = there.y - here.y;
@@ -4117,7 +4155,7 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
             member.health, (unsigned)target, how, length, to.x, to.y, to.z);
     }
     member.hideUntil = now + takes + waits;
-    member.hideEvades = unseen;
+    member.hideEvades = unseen || fightCover;
     member.hideTarget = target;
     member.hideFrom = here;
     member.hideStraight = straight;
@@ -5338,6 +5376,7 @@ void Summary() {
             g.hidesAside + g.hidesByWay + g.hidesBack + g.hidesNav, g.hidesAside, g.hidesByWay, g.hidesBack, g.hides, g.ducksSeen, g.hidesNone, g.nowhere,
             g.hideWhy[0], g.hideWhy[1], g.hideWhy[2], g.hideWhy[3], g.hideWhy[4], g.hidesNav);
     }
+    if (g.coverFights) Log("squad: in that match healthy bots went to cover in a fight %d time(s), %d of them to reload", g.coverFights, g.coverReloads);
 }
 
 void SquadSummary() {
@@ -5489,6 +5528,9 @@ void SquadWork(void* thread, unsigned long now) {
         const uint32_t kSetPedHealthLab = 0x0A325D05;
         const int health = Call(thread, kGetPedHealth, player).Int();
         if (health > 0 && health < 150) Call(thread, kSetPedHealthLab, player, 200, 0);
+        // (Lab word humangod: no hit takes the human down either, so a sniper's one shot does not end a picture run: r361.)
+        const uint32_t kSetPedInvincible = 0x1FC771E2;
+        if (health > 0 && LabOption("humangod")) Call(thread, kSetPedInvincible, player, 1);
     }
     // Lab aid "botslive": the same for the bots (to see a partner free a captured human in Dead Men Walking).
     const bool botsLive = LabOption("botslive") || LabFileThere(L"MP3Kex.botslive");  // (or the lab file, during a match)

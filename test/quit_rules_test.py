@@ -64,19 +64,23 @@ MUST_HOLD = [
     ("bool DeleteNow(", "Call(thread, kDeletePed, ref)", "DeleteNow does not call DELETE_PED with the script cell"),
 ]
 # Where script cells and texts come from, and what must hold there (command.cpp).
-# The quit crash of 2026-12-06 (owner) and r245, r274, r298, r310: the game's walk at exe+25A310 met a destroyed thing in
-# the listener list of exe 0x19F9958 (rage's datBase table: its method there takes a word too many off the stack). The
-# list guard empties such a thing's node before the game walks the list: looked at every round out of a match, and at
-# each moment of a leave (listguard.cpp).
-LIST_GUARD_MUST_HOLD = [
-    ("bridge.cpp", "void BridgeWatchSession(", "else ListGuardLook(", "the listener list is not looked at every round once the session leaves the match"),
-    ("bridge.cpp", "void BridgeWatchSession(", "ListGuardStep(GetTickCount())", "the listener list is not looked at during a match"),
-    ("listguard.cpp", "void Look(", "else if (Destroyed(table))", "the list guard does not look for destroyed things"),
-    ("listguard.cpp", "void Look(", "|| walking ||", "the list guard may touch the list while the game walks it"),
-    ("listguard.cpp", "bool Destroyed(", "GameClassOf(table, &destroyed)", "the list guard does not know a destroyed thing by its class (rage's datBase)"),
+# The quit crash of 2026-12-06 (owner) and r245, r274, r298, r310, r365c: as a match closes the game walks its world
+# tree (CWorldRepQuadTree, the one listener of exe 0x19F9958) and met a destroyed fighter's body left in it (rage's
+# datBase table: its method takes a word too many off the stack). The body had been put into the tree twice (r334,
+# r365c), and its deletion took out one entry only. The tree guard takes such entries out with the game's own "take
+# out" (treeguard.cpp): a look a second, four a second while the session leaves, right before the plugin deletes a body, and at each moment of a leave.
+TREE_GUARD_MUST_HOLD = [
+    ("bridge.cpp", "void BridgeWatchSession(", "TreeGuardStep(GetTickCount(), state > kSessionInMatch && state <= kSessionLeft)",
+     "the world's tree is not looked at every round while the session leaves the match"),
+    ("bridge.cpp", "int BodyWatchStep(", 'TreeGuardLook("every bot body gone")', "the world's tree is not looked at once the bots' bodies are gone"),
+    ("treeguard.cpp", "void Look(", 'if (Destroyed(g_entries[start].thing, &table))', "the tree guard does not look for destroyed things"),
+    ("treeguard.cpp", "void Look(", "if (only || SuspectBefore(g_entries[i]))", "the tree guard takes out a doubled entry seen by one look only"),
+    ("treeguard.cpp", "void Look(", "if (g_entries[i].handle == handle) keep = i;", "the tree guard may take out the entry a thing's handle leads to"),
+    ("treeguard.cpp", "bool Destroyed(", "GameClassOf(*table, &destroyed)", "the tree guard does not know a destroyed thing by its class (rage's datBase)"),
     ("worldwatch.cpp", "int KindOf(", '!strcmp(kind.name, "datBase@rage")', "a destroyed thing is not known by rage's datBase table"),
-    ("listguard.cpp", "void Mend(", "WriteMemory(node, uint32_t{0})", "the list guard does not empty a destroyed thing's node"),
-    ("listguard.cpp", "const uint8_t* Owner(", "CheckedCode(kWalkAt, kWalkBytes)", "the list guard does not check the game's walk is the researched one"),
+    ("bridge.cpp", "bool DeleteNow(", "TreeGuardBeforeDelete(PedOfHandle(handle));", "a body's second entries in the world's tree stay when the plugin deletes it"),
+    ("treeguard.cpp", "void TakeOut(", "takeOut(tree, entry.thing, entry.handle)", "the tree guard does not use the game's own take out"),
+    ("treeguard.cpp", "uint8_t* Tree(", "CheckedCode(kTreeTakeOut, kTreeTakeOutBytes)", "the tree guard does not check the game's take out is the researched one"),
 ]
 ARENA_MUST_HOLD = [
     ("char* ArenaSlot(", "ArenaNear(g_textBase)", "the script cells are not looked for in free memory within reach first (ArenaNear)"),
@@ -118,7 +122,7 @@ def check() -> list[str]:
     for head, holds, broken in MUST_HOLD:
         if holds not in body_of(bridge, head):
             problems.append(f"bridge.cpp: {broken}")
-    for file, head, holds, broken in LIST_GUARD_MUST_HOLD:
+    for file, head, holds, broken in TREE_GUARD_MUST_HOLD:
         if file not in texts or holds not in body_of(texts[file], head):
             problems.append(f"{file}: {broken}")
     command = texts["command.cpp"]
