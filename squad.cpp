@@ -882,7 +882,7 @@ struct Squad {
     unsigned long armedMs = 0;
     int nowhere = 0, hides = 0;  // bots started again somewhere else (GoesNowhere); times a bot waited out of sight (Hides)
     int navVaults = 0, navVaultsJumped = 0;  // vaults over waist-high walls on nav routes (NavVault): with the clip, with the game's climb
-    int hidesAside = 0, hidesByWay = 0, hidesBack = 0, hidesNone = 0, hidesNav = 0;  // where hurt bots found their place out of sight (GoesToHide)
+    int hidesAside = 0, hidesByWay = 0, hidesBack = 0, hidesNone = 0, hidesNav = 0, hidesAtWall = 0;  // where hurt bots found their place out of sight (GoesToHide)
     int coverFights = 0, coverReloads = 0;  // ... bots sent to cover in a fight while healthy (of them, to reload)
     int ducksSeen = 0;           // ... and how many of those waiting the game said had ducked
     int hideWhy[5] = {};  // why bots left a place out of sight (HideWhy)
@@ -3978,6 +3978,7 @@ const float kHideApart = 1.5f;             // a place along a walked way lies at
 const float kHideRunsAt = 3.0f;            // the metres a second it is trusted to make on that way
 const unsigned long kHideSoughtMs = 1200;  // a place is looked for this often at most
 const unsigned long kHideKnownMs = 30000;  // the place it hid in last is tried first for this long
+const int kHideWallLooks = 4;              // places out of sight looked at for a wall per search (GoesToHide)
 const int kHideReach = 24, kHideSights = 14;  // per search: walk map points looked at, looks from the opponent's eyes
 const unsigned long kDuckTakesMs = 700;    // after this long a body told to duck is down
 const float kCoverStepThere = 0.3f;         // a step up to the cover's wall is done this near its end
@@ -4078,18 +4079,48 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
     Spot wayAt[kRouteHolds + 1];
     const char* how = nullptr;
     int* counted = nullptr;
+    // A place out of sight is taken at once only when a wall hides it within WallAhead's looks (cover.inc), so that
+    // it can take a player's cover pose there; else the search goes on, for at most kHideWallLooks places, and the
+    // first place found is taken in the end. (r378c: 16 hiding places in a match had no wall within 6 m, 2 poses.)
+    struct Found {
+        Spot to{};
+        const char* how = nullptr;
+        int* counted = nullptr;
+        int wayCount = 0;
+        Spot wayAt[kRouteHolds + 1];
+        float hidden = 0.0f;
+    } firstFound;
+    int wallLooks = 0;
+    float hidden = 0.0f;  // the chosen place's last spot short of its wall (0: no wall, or not looked)
+    const bool poses = CoverClipsWanted(member);
+    auto take = [&](const Spot& place, const char* what, int* count) {
+        float behind = 0.0f;
+        const bool wall = poses && wallLooks < kHideWallLooks && (++wallLooks, WallAhead(thread, targetHandle, place, HeadingTo(place, there), 0.0f, &behind) < kWallNone);
+        if (!firstFound.how) {
+            firstFound.to = place, firstFound.how = what, firstFound.counted = count, firstFound.wayCount = wayCount, firstFound.hidden = wall ? behind : 0.0f;
+            std::copy(wayAt, wayAt + wayCount, firstFound.wayAt);
+        }
+        if (wall || !poses) {
+            to = place, how = what, counted = count, hidden = wall ? behind : 0.0f;
+            if (wall) ++g.hidesAtWall;
+        } else if (wallLooks >= kHideWallLooks) {  // (looked at enough: the first place found)
+            to = firstFound.to, how = firstFound.how, counted = firstFound.counted, hidden = firstFound.hidden, wayCount = firstFound.wayCount;
+            std::copy(firstFound.wayAt, firstFound.wayAt + wayCount, wayAt);
+        }
+        return how != nullptr;
+    };
     // The place it hid in last.
     if (member.hidAt && now - member.hidAt < kHideKnownMs && member.hideTarget == target && BetweenFlat(here, member.hidPlace) <= step + 1.0f &&
         std::fabs(member.hidPlace.z - here.z) < 1.0f && BetweenFlat(here, member.hidPlace) > kMoveThere &&
         Call(thread, kHasPedClearLosToSphere, handle, member.hidPlace.x, member.hidPlace.y, member.hidPlace.z, 0.5f).Bool() &&
         OutOfSight(thread, targetHandle, there, apart, member.hidPlace, &sights)) {
-        to = member.hidPlace, how = "back where it hid before", counted = &g.hidesBack;
+        take(member.hidPlace, "back where it hid before", &g.hidesBack);
     }
     // A step to a side, straight or falling back.
     for (int i = 0; i < 4 && !how; ++i) {
         Spot place{};
         if (!MovePlace(thread, handle, here, towardX, towardY, i & 1 ? -first : first, i < 2 ? 0.0f : -kMoveBias, step, &place)) continue;
-        if (OutOfSight(thread, targetHandle, there, apart, place, &sights)) to = place, how = "a step aside", counted = &g.hidesAside;
+        if (OutOfSight(thread, targetHandle, there, apart, place, &sights)) take(place, "a step aside", &g.hidesAside);
     }
     // On the nav data: the nearest places by way that its sight table hides from the opponent (and the game's own sight
     // line agrees), along the way the search went there (on foot: the game's moves cannot vault).
@@ -4104,7 +4135,7 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
             wayCount = NavReachWay(reach[i], way, kRouteHolds + 1);
             if (wayCount < 2 || way[wayCount - 1] != reach[i] || !OutOfSight(thread, targetHandle, there, apart, place, &sights)) continue;
             for (int k = 0; k < wayCount; ++k) wayAt[k] = NavSpot(way[k]);
-            to = place, how = "behind cover of the nav data", counted = &g.hidesNav;
+            take(place, "behind cover of the nav data", &g.hidesNav);
         }
         if (!how) wayCount = 0;
     }
@@ -4117,7 +4148,7 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
             if (BetweenFlat(here, place) < kHideApart || !OutOfSight(thread, targetHandle, there, apart, place, &sights)) continue;
             wayCount = WalkMapWayTo(reach[i], way, kRouteHolds + 1);
             for (int k = 0; k < wayCount; ++k) wayAt[k] = WalkMapSpot(way[k]);
-            if (wayCount >= 2) to = place, how = "along a walked way", counted = &g.hidesByWay;
+            if (wayCount >= 2) take(place, "along a walked way", &g.hidesByWay);
         }
         if (!how) wayCount = 0;
     }
@@ -4128,7 +4159,11 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
         const float along = i >= 4 ? -1.0f : i < 2 ? 0.0f : -kMoveBias;
         const float far = std::min(kHideWithin, i == 4 ? step : 2.0f * step);
         if (!MovePlace(thread, handle, here, towardX, towardY, side, along, far, &place)) continue;
-        if (OutOfSight(thread, targetHandle, there, apart, place, &sights)) to = place, how = i >= 4 ? "straight back" : "two steps aside", counted = &g.hidesAside;
+        if (OutOfSight(thread, targetHandle, there, apart, place, &sights)) take(place, i >= 4 ? "straight back" : "two steps aside", &g.hidesAside);
+    }
+    if (!how && firstFound.how) {
+        to = firstFound.to, how = firstFound.how, counted = firstFound.counted, hidden = firstFound.hidden, wayCount = firstFound.wayCount;
+        std::copy(firstFound.wayAt, firstFound.wayAt + wayCount, wayAt);
     }
     if (!how) {
         ++g.hidesNone;
@@ -4141,12 +4176,10 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
     // were metres from any wall, so the cover pose was taken in the open or not at all.)
     Spot wallTo = to;
     float closer = 0.0f;
-    if (CoverClipsWanted(member)) {
-        float hidden = 0.0f;
-        const float heading = HeadingTo(to, there);
-        if (WallAhead(thread, targetHandle, to, heading, 0.0f, &hidden) < kWallNone && hidden > kWallSnug - 0.5f) {
+    {
+        if (hidden > kWallSnug - 0.5f) {
             closer = hidden;
-            LookPoint(heading, to.x, to.y, &wallTo.x, &wallTo.y, closer);
+            LookPoint(HeadingTo(to, there), to.x, to.y, &wallTo.x, &wallTo.y, closer);
             ++g.tk.coverSnaps;
             if (LabOption("coverlog")) Log("squad: %s hides %.1f m nearer the opponent, right at the wall that hides it (%s)", member.name, closer, how);
         }
@@ -5413,6 +5446,7 @@ void Summary() {
             g.hideWhy[0], g.hideWhy[1], g.hideWhy[2], g.hideWhy[3], g.hideWhy[4], g.hidesNav);
     }
     if (g.coverFights) Log("squad: in that match healthy bots went to cover in a fight %d time(s), %d of them to reload", g.coverFights, g.coverReloads);
+    if (g.hidesAtWall) Log("squad: in that match %d hiding place(s) were chosen for a wall that hides them", g.hidesAtWall);
 }
 
 void SquadSummary() {
