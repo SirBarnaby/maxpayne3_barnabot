@@ -884,7 +884,7 @@ struct Squad {
     unsigned long armedMs = 0;
     int nowhere = 0, hides = 0;  // bots started again somewhere else (GoesNowhere); times a bot waited out of sight (Hides)
     int navVaults = 0, navVaultsJumped = 0;  // vaults over waist-high walls on nav routes (NavVault): with the clip, with the game's climb
-    int hidesAside = 0, hidesByWay = 0, hidesBack = 0, hidesNone = 0, hidesNav = 0, hidesAtWall = 0, hidesCoverMap = 0;  // where hurt bots found their place out of sight (GoesToHide)
+    int hidesAside = 0, hidesByWay = 0, hidesBack = 0, hidesNone = 0, hidesNav = 0, hidesAtWall = 0, hidesCoverMap = 0, hidesDeadWall = 0;  // where hurt bots found their place out of sight (GoesToHide)
     int coverFights = 0, coverReloads = 0;  // ... bots sent to cover in a fight while healthy (of them, to reload)
     int ducksSeen = 0;           // ... and how many of those waiting the game said had ducked
     int hideWhy[5] = {};  // why bots left a place out of sight (HideWhy)
@@ -4118,8 +4118,20 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
     float hidden = 0.0f;  // the chosen place's last spot short of its wall (0: no wall, or not looked)
     const bool poses = CoverClipsWanted(member);
     auto take = [&](const Spot& place, const char* what, int* count) {
+        // (A wall counts only where a player fires from it, at the spot right at it: low cover, or high cover with an
+        // edge (covermap.h CoverProbe). r382c: 24 bots reached a dead wall, no pose in the match.)
         float behind = 0.0f;
-        const bool wall = poses && wallLooks < kHideWallLooks && (++wallLooks, WallAhead(place, HeadingTo(place, there), &behind) < kWallNone);
+        bool wall = false;
+        if (poses && wallLooks < kHideWallLooks) {
+            ++wallLooks;
+            const float heading = HeadingTo(place, there);
+            if (WallAhead(place, heading, &behind) < kWallNone) {
+                Spot atWall{0.0f, 0.0f, place.z};
+                LookPoint(heading, place.x, place.y, &atWall.x, &atWall.y, behind);
+                wall = CoverMapFiresFrom(CoverProbe(atWall, heading));
+                if (!wall) ++g.hidesDeadWall;
+            }
+        }
         if (!firstFound.how) {
             firstFound.to = place, firstFound.how = what, firstFound.counted = count, firstFound.wayCount = wayCount, firstFound.hidden = wall ? behind : 0.0f;
             std::copy(wayAt, wayAt + wayCount, firstFound.wayAt);
@@ -5486,6 +5498,7 @@ void Summary() {
     }
     if (g.coverFights) Log("squad: in that match healthy bots went to cover in a fight %d time(s), %d of them to reload", g.coverFights, g.coverReloads);
     if (g.hidesAtWall) Log("squad: in that match %d hiding place(s) were chosen for a wall that hides them", g.hidesAtWall);
+    if (g.hidesDeadWall) Log("squad: in that match %d hiding place(s) were passed over for a dead wall", g.hidesDeadWall);
     if (g.hidesCoverMap) Log("squad: in that match %d hiding place(s) were cover spots of the cover map", g.hidesCoverMap);
 }
 

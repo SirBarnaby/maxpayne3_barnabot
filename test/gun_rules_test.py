@@ -235,8 +235,13 @@ def check_cover(texts: dict[str, str]) -> list[str]:
     # (Owner 2026-12-06: cover "towards a dead wall"; the cover map and the dead-wall rule.)
     if "CoverSpotFits(thread, targetHandle, there, apart, place, kind, &sights)" not in hide or "CoverMapAt(" not in hide:
         problems.append("squad.cpp: GoesToHide no longer looks for cover spots of the cover map (CoverMapAt, CoverSpotFits)")
-    if "if (!low && !leftOpen && !rightOpen)" not in arrive:
-        problems.append("cover.inc: CoverArrive takes a pose at a dead wall again (no side open to the opponent)")
+    if "CoverProbe(here, heading)" not in arrive or "if (!CoverMapFiresFrom(kind))" not in arrive:
+        problems.append("cover.inc: CoverArrive takes a pose at a dead wall again (CoverProbe, CoverMapFiresFrom)")
+    # (r382c: the opponent's sight lines called every wall dead; the wall's own shape decides, also when hiding.)
+    if "kHasPedClearLosToSphere" in arrive:
+        problems.append("cover.inc: CoverArrive judges the wall by the opponent's sight again (r382c: 24 dead walls, 0 poses)")
+    if "CoverMapFiresFrom(CoverProbe(atWall, heading))" not in hide:
+        problems.append("squad.cpp: GoesToHide prefers a wall without asking whether a player fires from it (CoverProbe)")
     # (r373c: the game's pause menu stood over every showcase picture; the showcase shuts it and takes none meanwhile.)
     if "if (ShowcaseMenuUp(thread, now))" not in body_of(texts.get("cover.inc", ""), "void ShowcaseTick("):
         problems.append("cover.inc: ShowcaseTick no longer shuts the pause menu before its pictures (ShowcaseMenuUp)")

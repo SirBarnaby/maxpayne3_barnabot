@@ -28,9 +28,6 @@ const char* const kCoverHide[kCoverPoses] = {"", "edge_left_low_hide", "edge_rig
 const char* const kCoverBlind[kCoverPoses] = {"", "edgebfire_left_low_po_setl_45", "edgebfire_right_low_po_setl_45", "leanbfire_left_hi_po_setl_60",
                                               "leanbfire_right_hi_po_setl_45"};
 const char* const kCoverPoseText[kCoverPoses] = {"", "low cover, edge on its left", "low cover, edge on its right", "a corner on its left", "a corner on its right"};
-const float kCoverHeadUp = 0.55f;    // a standing head over the body's place (damage.inc: the head bone)
-const float kCoverLowSideUp = 0.15f; // ... a crouching one's chest, for the sides of low cover
-const float kCoverEdge = 0.75f;      // the sides looked at this far to the left and right
 const float kBlindUpLow = 0.75f;     // a blindfire shot over low cover leaves from this high over the body's place
 const float kBlindWithin = 35.0f;    // blindfire only at an opponent this near
 const unsigned long kBlindOutMs = 350, kBlindMsLeast = 900, kBlindMsMost = 2200, kBlindEveryMs = 3500;
@@ -91,7 +88,6 @@ bool CoverArrive(void* thread, Member& member, uint32_t handle, uint32_t targetH
     if (!targetHandle || !CoverClipsFor(member, &dict, &gun)) return false;
     const Spot there = Where(thread, targetHandle);
     const float heading = HeadingTo(here, there);
-    const bool low = Call(thread, kHasPedClearLosToSphere, targetHandle, here.x, here.y, here.z + kCoverHeadUp, 0.25f).Bool();
     float hidden = 0.0f;
     const float wall = WallAhead(here, heading, &hidden);
     const bool log = LabOption("coverlog");
@@ -115,18 +111,23 @@ bool CoverArrive(void* thread, Member& member, uint32_t handle, uint32_t targetH
         return true;
     }
     kit.coverStepped = false;
-    Spot left{0.0f, 0.0f, here.z + (low ? kCoverLowSideUp : kCoverHeadUp)}, right = left;
-    LookPoint(heading + 90.0f, here.x, here.y, &left.x, &left.y, kCoverEdge);
-    LookPoint(heading - 90.0f, here.x, here.y, &right.x, &right.y, kCoverEdge);
-    const bool leftOpen = Call(thread, kHasPedClearLosToSphere, targetHandle, left.x, left.y, left.z, 0.25f).Bool();
-    const bool rightOpen = Call(thread, kHasPedClearLosToSphere, targetHandle, right.x, right.y, right.z, 0.25f).Bool();
-    // (High cover with no side open to the opponent is a dead wall: a player could not fire from it. No pose.)
-    if (!low && !leftOpen && !rightOpen) {
-        ++g.tk.coverDead;
-        if (log) Log("squad: %s takes no cover pose: a dead wall (no side open to the player it hides from)", member.name);
+    // The pose from the wall itself, with the cover map's own looks (covermap.h CoverProbe): low cover, or high cover
+    // with an edge to lean out of; high cover without one is a dead wall a player could not fire from: no pose. (Before
+    // r383c the opponent's sight of the body's head and of points beside it chose: r382c found "a dead wall" 24 times
+    // and took no pose at all in a match; the sight line is not the wall's shape.)
+    const CoverKind kind = CoverProbe(here, heading);
+    if (kind == CoverKind::None) {
+        ++g.tk.coverNoWall;
+        if (log) Log("squad: %s takes no cover pose: its wall (%.1f m off) is not low or high cover where it stands", member.name, wall);
         return false;
     }
-    const bool onLeft = leftOpen != rightOpen ? leftOpen : Dice(2) == 0;
+    if (!CoverMapFiresFrom(kind)) {
+        ++g.tk.coverDead;
+        if (log) Log("squad: %s takes no cover pose: a dead wall (high, no edge to lean out of toward the player it hides from)", member.name);
+        return false;
+    }
+    const bool low = kind == CoverKind::Low;
+    const bool onLeft = kind == CoverKind::HighLeft || (kind != CoverKind::HighRight && Dice(2) == 0);
     kit.coverWanted = low ? (onLeft ? kCoverLowLeft : kCoverLowRight) : (onLeft ? kCoverHighLeft : kCoverHighRight);
     return false;
 }

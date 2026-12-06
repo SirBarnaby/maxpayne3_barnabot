@@ -64,21 +64,28 @@ bool EdgeOpen(const Spot& at, float way, float side, float wall, int* probes) {
     return Room(x, y, headZ, way, wall + kEdgeAhead, probes) >= wall + kEdgeAhead;
 }
 
+// The cover at `at` toward `way`: None when no wall stands within kCoverReach at low cover's height; *failed is set
+// when the probe cannot run.
+CoverKind Classify(const Spot& at, float way, int* probes, bool* failed) {
+    const float low = Room(at.x, at.y, at.z - kNavBody + kLowUp, way, kCoverReach, probes);
+    if (low < 0.0f) {
+        *failed = true;
+        return CoverKind::None;
+    }
+    if (low >= kCoverReach) return CoverKind::None;
+    if (Room(at.x, at.y, at.z - kNavBody + kHeadUp, way, low + kHighMore, probes) >= low + kHighMore) return CoverKind::Low;
+    const bool left = EdgeOpen(at, way, 90.0f, low, probes), right = EdgeOpen(at, way, -90.0f, low, probes);
+    return left && right ? CoverKind::HighBoth : left ? CoverKind::HighLeft : right ? CoverKind::HighRight : CoverKind::HighDead;
+}
+
 // Looks at one point; false when the probe cannot run.
 bool Look(int point, int* probes) {
     const Spot at = WalkMapSpot(point);
     uint32_t mask = kLooked;
-    bool good = false;
+    bool good = false, failed = false;
     for (int k = 0; k < kWays; ++k) {
-        const float way = (float)k * kWayStep;
-        const float low = Room(at.x, at.y, at.z - kNavBody + kLowUp, way, kCoverReach, probes);
-        if (low < 0.0f) return false;
-        if (low >= kCoverReach) continue;
-        CoverKind kind = CoverKind::Low;
-        if (Room(at.x, at.y, at.z - kNavBody + kHeadUp, way, low + kHighMore, probes) < low + kHighMore) {
-            const bool left = EdgeOpen(at, way, 90.0f, low, probes), right = EdgeOpen(at, way, -90.0f, low, probes);
-            kind = left && right ? CoverKind::HighBoth : left ? CoverKind::HighLeft : right ? CoverKind::HighRight : CoverKind::HighDead;
-        }
+        const CoverKind kind = Classify(at, (float)k * kWayStep, probes, &failed);
+        if (failed) return false;
         mask |= (uint32_t)kind << (3 * k);
         good = good || CoverMapFiresFrom(kind);
     }
@@ -184,5 +191,12 @@ CoverKind CoverMapAt(int point, float heading) {
 
 int CoverMapLooked() { return g_looked; }
 int CoverMapGood() { return g_good; }
+
+CoverKind CoverProbe(const Spot& at, float heading) {
+    int probes = 0;
+    bool failed = false;
+    const CoverKind kind = Classify(at, heading, &probes, &failed);
+    return failed ? CoverKind::None : kind;
+}
 
 }  // namespace kex

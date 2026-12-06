@@ -28,6 +28,9 @@ void CoverMapSave();
 // The cover at a walk map point toward a heading (degrees, the game's way: 0 north, 90 west), the nearest of its
 // eight ways within 30 degrees; None when it was not looked at yet or there is none.
 CoverKind CoverMapAt(int point, float heading);
+// The cover right at `at` (a body's place, kNavBody over its floor) toward a heading, looked at now with the same
+// looks as the map's (at most 6 probes); None when no wall is within reach or the probe cannot run.
+CoverKind CoverProbe(const Spot& at, float heading);
 // Whether a player could fire from that cover toward the heading: low, or high with an edge.
 inline bool CoverMapFiresFrom(CoverKind kind) { return kind == CoverKind::Low || kind >= CoverKind::HighLeft; }
 // Points looked at, and points with any cover a player fires from.
