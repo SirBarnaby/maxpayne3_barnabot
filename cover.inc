@@ -297,13 +297,19 @@ const char* const kShowName[kShowKinds] = {"cover", "blind", "vault", "climb", "
 static_assert(std::size(kShowName) == kShowKinds, "a picture name per kind");
 const int kShowMost = 4;
 // The pictures' times after the start, per kind: a vault, a climb, a dodge and a roll are over in about a second.
-const unsigned long kShowShotMs[kShowKinds][3] = {{400, 1000, 1600}, {450, 850, 1300}, {120, 350, 650}, {150, 500, 900},
-                                                  {150, 400, 750},   {120, 350, 650},  {150, 400, 700}, {150, 450, 800}};
+// (At least kShowShotApartMs apart: the plugin looks for a wanted picture every 300 ms, so a name written sooner
+// after the last replaces it, r376c. The camera stays kShowCamHoldMs past the last name for the same reason: r376c's
+// last pictures showed the human's own view.)
+constexpr unsigned long kShowShotMs[kShowKinds][3] = {{400, 1000, 1600}, {450, 850, 1300}, {100, 450, 800}, {150, 500, 900},
+                                                  {100, 450, 800},   {100, 450, 800},  {100, 450, 800}, {150, 500, 850}};
+constexpr unsigned long kShowShotApartMs = 340, kShowCamHoldMs = 800;
+static_assert(kShowShotMs[2][1] - kShowShotMs[2][0] >= kShowShotApartMs && kShowShotMs[2][2] - kShowShotMs[2][1] >= kShowShotApartMs, "pictures apart");
 const float kShowSide = 3.6f, kShowFront = 5.5f;
 struct Showcase {
     uint32_t slot = kSlots;
     ShowWhat what = kShowCover;
     unsigned long since = 0;
+    unsigned long lastShotAt = 0;  // when the last picture's name was written
     int shots = 0;
     float sideX = kShowSide, sideY = 0.0f;  // where the human stands, as an offset from the bot (chosen at the start)
     int shown[kShowKinds] = {};
@@ -372,6 +378,28 @@ bool ShowCam(void* thread, uint32_t bot, float x, float y) {
     }
     return true;
 }
+// Whether the bot shown plays its cover clip as its picture is taken (IS_PED_PLAYING_ANIM): the log line tells a pose
+// the picture does not show from one the game never played.
+const uint32_t kIsPedPlayingAnim = 0x0C504868;
+void ShowClipCheck(void* thread, uint32_t bot, const char* name) {
+    for (int i = 0; i < g.count; ++i) {
+        const Member& member = g.members[i];
+        if (member.slot != g_show.slot) continue;
+        AnimDict dict;
+        const char* gun;
+        const int pose = member.tk.coverPose;
+        if (!pose || !CoverClipsFor(member, &dict, &gun)) {
+            Log("squad: showcase: %s: %s holds no cover pose now", name, member.name);
+            return;
+        }
+        char clip[72];
+        snprintf(clip, sizeof clip, "mped_%s_cvr_%s", gun, member.tk.blindUntil ? kCoverBlind[pose] : kCoverHide[pose]);
+        const uint32_t dictText = ScriptText(kAnimDicts[dict]), clipText = ScriptText(clip);
+        const bool playing = dictText && clipText && Call(thread, kIsPedPlayingAnim, bot, dictText, clipText).Bool();
+        Log("squad: showcase: %s: %s %s %s", name, member.name, playing ? "plays" : "does NOT play", clip);
+        return;
+    }
+}
 void ShowcaseTick(void* thread, uint32_t player, unsigned long now) {
     if (!LabGame() || !LabOption("showcase")) return;
     if (ShowcaseMenuUp(thread, now)) {
@@ -382,6 +410,7 @@ void ShowcaseTick(void* thread, uint32_t player, unsigned long now) {
     if (g_show.slot == kSlots) return;
     const uint32_t bot = BridgeSlotHandle(g_show.slot);
     const unsigned long in = now - g_show.since;
+    if (g_show.shots >= 3 && now - g_show.lastShotAt < kShowCamHoldMs) return;  // (the last picture is not taken yet)
     if (!player || !bot || !Living(thread, bot) || !Living(thread, player) || g_show.shots >= 3) {
         ++g_show.shown[g_show.what];
         g_show.slot = kSlots;
@@ -408,6 +437,8 @@ void ShowcaseTick(void* thread, uint32_t player, unsigned long now) {
         snprintf(name, sizeof name, "sc_%s%02d_%c", kShowName[g_show.what], g_show.shown[g_show.what], 'a' + g_show.shots);
         LabShot(name);
         ++g_show.shots;
+        g_show.lastShotAt = now;
+        if (g_show.what == kShowCover || g_show.what == kShowBlind) ShowClipCheck(thread, bot, name);
     }
 }
 
