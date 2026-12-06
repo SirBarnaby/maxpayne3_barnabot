@@ -100,7 +100,7 @@ bool CoverArrive(void* thread, Member& member, uint32_t handle, uint32_t targetH
         if (log) Log("squad: %s takes no cover pose: no wall within %.1f m toward the player it hides from", member.name, kWallLooks[std::size(kWallLooks) - 1]);
         return false;
     }
-    if (wall > kWallSnug && !kit.coverStepped && hidden > 0.0f) {
+    if (wall > kWallSnug && !kit.coverStepped) {  // (then hidden is at least kWallSnug)
         Spot to{0.0f, 0.0f, here.z};
         LookPoint(heading, here.x, here.y, &to.x, &to.y, hidden);
         kit.coverStepped = true;
@@ -363,9 +363,9 @@ bool ShowCam(void* thread, uint32_t bot, float x, float y) {
     if (!g_showCam) return false;
     const CommandResult spot = Call(thread, kGetOffsetFromPed, bot, x, y, kShowCamUp);
     Call(thread, kSetCamCoord, g_showCam, spot.Float(0), spot.Float(1), spot.Float(2));
-    Call(thread, kPointCamAtPed, g_showCam, bot, 0.0f, 0.0f, -0.2f, 0);
     if (!g_showCamOn) {
         g_showCamOn = true;
+        Call(thread, kPointCamAtPed, g_showCam, bot, 0.0f, 0.0f, -0.2f, 0);  // (it keeps pointing at the bot)
         Call(thread, kSetCamFov, g_showCam, kShowCamFov);
         Call(thread, kSetCamActive, g_showCam, 1);
         Call(thread, kRenderScriptCams, 1, 0, 0, 0);
@@ -373,7 +373,7 @@ bool ShowCam(void* thread, uint32_t bot, float x, float y) {
     return true;
 }
 void ShowcaseTick(void* thread, uint32_t player, unsigned long now) {
-    if (!LabOption("showcase") || !LabGame()) return;
+    if (!LabGame() || !LabOption("showcase")) return;
     if (ShowcaseMenuUp(thread, now)) {
         g_show.slot = kSlots;  // (a move half seen does not count: the next one of its kind is shown)
         ShowCamOff(thread);
