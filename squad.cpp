@@ -32,6 +32,7 @@
 #include "nav.h"
 #include "walkmap.h"
 #include "worldprobe.h"
+#include "covermap.h"
 
 namespace kex {
 
@@ -372,6 +373,7 @@ const float kProgress = 2.0f;
 const unsigned long kNoProgressMs = 5000, kLeaveAloneMs = 25000;
 // The walk map (walkmap.h): how a bot follows a route on it.
 const unsigned long kFeedEveryMs = 150, kPlanAgainMs = 2500, kSaveEveryMs = 300000, kTrailLegMs = 25000;
+const int kCoverMapProbes = 60;  // level probes for the cover map per feed (covermap.h)
 const unsigned long kNoWayAgainMs = 3000;  // a way found missing is not looked for again this soon ...
 const float kNoWaySame = 2.0f;             // ... from and to about the same places (m)
 const float kAtPoint = 1.0f;     // a route point counts as reached this near (flat)
@@ -882,7 +884,7 @@ struct Squad {
     unsigned long armedMs = 0;
     int nowhere = 0, hides = 0;  // bots started again somewhere else (GoesNowhere); times a bot waited out of sight (Hides)
     int navVaults = 0, navVaultsJumped = 0;  // vaults over waist-high walls on nav routes (NavVault): with the clip, with the game's climb
-    int hidesAside = 0, hidesByWay = 0, hidesBack = 0, hidesNone = 0, hidesNav = 0, hidesAtWall = 0;  // where hurt bots found their place out of sight (GoesToHide)
+    int hidesAside = 0, hidesByWay = 0, hidesBack = 0, hidesNone = 0, hidesNav = 0, hidesAtWall = 0, hidesCoverMap = 0;  // where hurt bots found their place out of sight (GoesToHide)
     int coverFights = 0, coverReloads = 0;  // ... bots sent to cover in a fight while healthy (of them, to reload)
     int ducksSeen = 0;           // ... and how many of those waiting the game said had ducked
     int hideWhy[5] = {};  // why bots left a place out of sight (HideWhy)
@@ -4032,6 +4034,28 @@ bool OutOfSight(void* thread, uint32_t targetHandle, const Spot& there, float ap
     return !Call(thread, kHasPedClearLosToSphere, targetHandle, place.x, place.y, place.z, 0.5f).Bool();
 }
 
+// Whether a cover spot of the cover map (covermap.h) fits against the opponent standing `there`: not so near them that
+// it must fight at once, its body out of their sight behind the cover (crouched behind low cover), and open to them
+// where it fires from (a standing head over low cover; a side of high cover it leans out of). Each look from the
+// opponent's eyes is taken off `sights`. (The owner, 2026-12-06: "cover behind a table, where behind it is a wall. So,
+// covering towards a dead wall. No point.")
+const float kCrouchedUp = -0.35f, kRisenUp = 0.55f, kLeanAside = 0.75f;
+bool CoverSpotFits(void* thread, uint32_t targetHandle, const Spot& there, float apart, const Spot& place, CoverKind kind, int* sights) {
+    if (*sights <= 1 || Between(place, there) < std::max(kHideBreak + 1.0f, 0.6f * apart)) return false;
+    *sights -= 2;
+    auto seen = [&](float x, float y, float up, float radius) { return Call(thread, kHasPedClearLosToSphere, targetHandle, x, y, place.z + up, radius).Bool(); };
+    if (kind == CoverKind::Low) return !seen(place.x, place.y, kCrouchedUp, 0.3f) && seen(place.x, place.y, kRisenUp, 0.25f);
+    if (seen(place.x, place.y, 0.0f, 0.5f)) return false;
+    const float heading = HeadingTo(place, there);
+    for (const float side : {90.0f, -90.0f}) {
+        if ((side > 0.0f && kind == CoverKind::HighRight) || (side < 0.0f && kind == CoverKind::HighLeft)) continue;
+        Spot out{};
+        LookPoint(heading + side, place.x, place.y, &out.x, &out.y, kLeanAside);
+        if (seen(out.x, out.y, kRisenUp, 0.25f)) return true;
+    }
+    return false;
+}
+
 // A hurt bot that its opponent can see looks for a place out of their sight and sets off for it. True: it is on
 // its way (Hides takes it from there).
 bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t target, uint32_t targetHandle, unsigned long now) {
@@ -4115,6 +4139,21 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
         Call(thread, kHasPedClearLosToSphere, handle, member.hidPlace.x, member.hidPlace.y, member.hidPlace.z, 0.5f).Bool() &&
         OutOfSight(thread, targetHandle, there, apart, member.hidPlace, &sights)) {
         take(member.hidPlace, "back where it hid before", &g.hidesBack);
+    }
+    // A cover spot of the cover map within reach on the walk map: cover toward the opponent that a player fires from
+    // (CoverSpotFits), the nearest by way first.
+    if (!how && poses && CoverMapGood() && PointRoutes() && RouteRoom() && !LabOption("nocovermap")) {
+        int reach[kHideReach];
+        const int reached = WalkMapReach((int)member.slot, here, kHideWithin, reach, kHideReach);
+        for (int i = 0; i < reached && !how && sights > 1; ++i) {
+            const Spot place = WalkMapSpot(reach[i]);
+            const CoverKind kind = CoverMapAt(reach[i], HeadingTo(place, there));
+            if (!CoverMapFiresFrom(kind) || BetweenFlat(here, place) < kHideApart || !CoverSpotFits(thread, targetHandle, there, apart, place, kind, &sights)) continue;
+            wayCount = WalkMapWayTo(reach[i], way, kRouteHolds + 1);
+            for (int k = 0; k < wayCount; ++k) wayAt[k] = WalkMapSpot(way[k]);
+            if (wayCount >= 2) take(place, "a cover spot of the cover map", &g.hidesCoverMap);
+        }
+        if (!how) wayCount = 0;
     }
     // A step to a side, straight or falling back.
     for (int i = 0; i < 4 && !how; ++i) {
@@ -5447,6 +5486,7 @@ void Summary() {
     }
     if (g.coverFights) Log("squad: in that match healthy bots went to cover in a fight %d time(s), %d of them to reload", g.coverFights, g.coverReloads);
     if (g.hidesAtWall) Log("squad: in that match %d hiding place(s) were chosen for a wall that hides them", g.hidesAtWall);
+    if (g.hidesCoverMap) Log("squad: in that match %d hiding place(s) were cover spots of the cover map", g.hidesCoverMap);
 }
 
 void SquadSummary() {
@@ -5490,6 +5530,7 @@ void SquadWork(void* thread, unsigned long now) {
         Summary();
         BridgeMatchOver();
         WalkMapSave();
+        CoverMapSave();
         RecordsSave();
         ProfileSave();
         MatchMeEnd();
@@ -5564,6 +5605,7 @@ void SquadWork(void* thread, unsigned long now) {
         else Log("squad: %s; bots find their ways on the walk map", why);
         LogicFolder(L"walk", folder);
         WalkMapOpen(folder, g.level);
+        CoverMapOpen(folder, g.level);
         BrainMatchStart();
         if (WalkMapPutBack()) Log("squad: walk map: %d level link(s) that bots had taken out one way are put back (older file)", WalkMapPutBack());
         if (WalkMapNoNavMesh()) {
@@ -5676,6 +5718,11 @@ void SquadWork(void* thread, unsigned long now) {
         g.lastFeed = now;
         if (watch > 0) Watch(thread, player, (uint32_t)watch);
         LeaveTrail(thread, 0, watch > 0 ? 0 : player, now);
+        {
+            // (The cover map is looked at a little at a time: a map's few thousand points in a few minutes of a match.)
+            PerfScope coverScope(PerfPart::CoverMap);
+            if (!LabOption("nocovermap")) CoverMapStep(kCoverMapProbes);
+        }
         for (int i = 0; i < g.count; ++i) {
             const Member& member = g.members[i];
             LeaveTrail(thread, (int)member.slot, member.step == Step::Fighting && !member.hurt ? BridgeSlotHandle(member.slot) : 0, now);
@@ -5685,6 +5732,7 @@ void SquadWork(void* thread, unsigned long now) {
         g.lastSave = now;
         PerfScope saveScope(PerfPart::WalkSave);
         WalkMapSave();
+        CoverMapSave();
         RecordsSave();
         ProfileSave();
         Log("squad: walk map of level %d: %d point(s), %d link(s)", g.level, WalkMapPoints(), WalkMapLinks());

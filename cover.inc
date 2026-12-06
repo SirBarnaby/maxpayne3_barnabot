@@ -120,6 +120,12 @@ bool CoverArrive(void* thread, Member& member, uint32_t handle, uint32_t targetH
     LookPoint(heading - 90.0f, here.x, here.y, &right.x, &right.y, kCoverEdge);
     const bool leftOpen = Call(thread, kHasPedClearLosToSphere, targetHandle, left.x, left.y, left.z, 0.25f).Bool();
     const bool rightOpen = Call(thread, kHasPedClearLosToSphere, targetHandle, right.x, right.y, right.z, 0.25f).Bool();
+    // (High cover with no side open to the opponent is a dead wall: a player could not fire from it. No pose.)
+    if (!low && !leftOpen && !rightOpen) {
+        ++g.tk.coverDead;
+        if (log) Log("squad: %s takes no cover pose: a dead wall (no side open to the player it hides from)", member.name);
+        return false;
+    }
     const bool onLeft = leftOpen != rightOpen ? leftOpen : Dice(2) == 0;
     kit.coverWanted = low ? (onLeft ? kCoverLowLeft : kCoverLowRight) : (onLeft ? kCoverHighLeft : kCoverHighRight);
     return false;
@@ -452,8 +458,8 @@ void CoverSummary() {
         if (CorridorHolder(g.members[i]) && used < sizeof holders) used += (size_t)snprintf(holders + used, sizeof holders - used, "%s%s", used ? ", " : "", g.members[i].name);
     }
     Log("squad: cover in that match: corridor holders %s; poses taken %d (low left %d, low right %d, corner left %d, corner right %d; %d look(s) waited for the "
-        "body to turn, %d clip(s) refused; %d place(s) chosen at their wall, %d step(s) up to the wall, %d place(s) with no wall near); %d blindfire burst(s) (%d by corridor holders), "
+        "body to turn, %d clip(s) refused; %d place(s) chosen at their wall, %d step(s) up to the wall, %d place(s) with no wall near, %d dead wall(s)); %d blindfire burst(s) (%d by corridor holders), "
         "%d blind bullet(s); %d climb(s) onto ledges with the players' clip",
         holders, tk.coverPoses[0] + tk.coverPoses[1] + tk.coverPoses[2] + tk.coverPoses[3], tk.coverPoses[0], tk.coverPoses[1], tk.coverPoses[2], tk.coverPoses[3],
-        tk.coverTurns, tk.coverClipFailed, tk.coverSnaps, tk.coverSteps, tk.coverNoWall, tk.blindfires, tk.blindByHolders, tk.blindShots, tk.climbClips);
+        tk.coverTurns, tk.coverClipFailed, tk.coverSnaps, tk.coverSteps, tk.coverNoWall, tk.coverDead, tk.blindfires, tk.blindByHolders, tk.blindShots, tk.climbClips);
 }

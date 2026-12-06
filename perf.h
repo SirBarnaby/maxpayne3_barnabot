@@ -13,7 +13,7 @@ namespace kex {
 // (Route, Hide, Leg, Sight: parts of Think; Bullet: of SquadFrame.)
 enum class PerfPart : int {
     Squad, Think, Choose, Menu, Rows, Chat, Board, Bridge, WalkSave, Unlock, Waits, Session, LobbyStep, SessionRead, SessionUi, SessionTail, Frame, Trace,
-    SquadFrame, Route, Hide, Leg, Sight, Bullet, Outfit, Count
+    SquadFrame, Route, Hide, Leg, Sight, Bullet, Outfit, CoverMap, Count
 };
 
 uint64_t PerfNow();

@@ -145,7 +145,7 @@ struct KitMatch {
     // pose waited for the body to turn, blindfire bursts and their bullets, climbs onto ledges with the players' clip.
     int coverPoses[4] = {}, coverTurns = 0, coverClipFailed = 0, blindfires = 0, blindShots = 0, blindByHolders = 0, climbClips = 0;
     int coverSteps = 0, coverNoWall = 0;  // steps up to the cover's wall, hiding places with no wall near (no pose)
-    int coverSnaps = 0;                   // hiding places moved up to the wall that hides them as they were chosen (GoesToHide)
+    int coverSnaps = 0, coverDead = 0;                   // hiding places moved up to the wall that hides them as they were chosen (GoesToHide)
     int coverDrill = 0, coverDrillShots = 0;  // lab word coverdrill: the clip shown next, the pictures of the last one taken
     unsigned long coverDrillAt = 0;
     int attachAsked = 0, attachTaken = 0, armourLogged = 0;

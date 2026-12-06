@@ -1,0 +1,188 @@
+#include "covermap.h"
+
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cwchar>
+
+#include "log.h"
+#include "nav.h"
+#include "worldprobe.h"
+
+namespace kex {
+
+namespace {
+const int kMaxPoints = 16000;  // (walkmap.cpp's own most)
+const int kWays = 8;
+const float kWayStep = 360.0f / kWays;
+// The looks, over the point's floor (walk map spots stand kNavBody over it): a wall at low cover's height within
+// kCoverReach is cover that way; one that also stands at a standing head's height (within kHighMore past the low one)
+// is high cover. An edge: a step of kEdgeAside to a side is clear, and from there the way ahead is clear for
+// kEdgeAhead past the wall.
+const float kLowUp = 0.7f, kHeadUp = 1.6f, kCoverReach = 1.2f, kHighMore = 0.35f, kEdgeAside = 0.75f, kEdgeAhead = 1.4f;
+const int kFileVersion = 1;
+const uint32_t kLooked = 0x80000000u;
+
+uint32_t* g_cover = nullptr;  // per walk map point: 3 bits a way (CoverKind), kLooked once looked at
+float* g_at = nullptr;        // ... and where the point was when it was looked at (x, y, z)
+int g_next = 0, g_looked = 0, g_good = 0;
+bool g_changed = false, g_noProbe = false;
+wchar_t g_file[300] = L"", g_ready[300] = L"";
+
+bool Ready() {
+    if (!g_cover) {
+        g_cover = (uint32_t*)calloc(kMaxPoints, sizeof(uint32_t));
+        g_at = (float*)calloc((size_t)kMaxPoints * 3, sizeof(float));
+    }
+    return g_cover && g_at;
+}
+
+void Ahead(float heading, float x0, float y0, float far, float* x, float* y) {
+    const float r = heading * 0.01745329f;
+    *x = x0 - std::sin(r) * far;
+    *y = y0 + std::cos(r) * far;
+}
+
+// The distance to the first thing on a level line from (x, y, z) toward a heading, `far` when none; -1: no probe.
+float Room(float x, float y, float z, float heading, float far, int* probes) {
+    const float from[3] = {x, y, z};
+    float to[3] = {0.0f, 0.0f, z};
+    Ahead(heading, x, y, far, &to[0], &to[1]);
+    LineHit hit;
+    ++*probes;
+    const int met = LineProbe(from, to, kProbeLevel, &hit);
+    if (met < 0) return -1.0f;
+    return met ? std::sqrt((hit.x - x) * (hit.x - x) + (hit.y - y) * (hit.y - y)) : far;
+}
+
+// Whether the side of high cover at `side` degrees off the way is an edge to lean out of.
+bool EdgeOpen(const Spot& at, float way, float side, float wall, int* probes) {
+    const float headZ = at.z - kNavBody + kHeadUp;
+    if (Room(at.x, at.y, headZ, way + side, kEdgeAside, probes) < kEdgeAside) return false;
+    float x, y;
+    Ahead(way + side, at.x, at.y, kEdgeAside, &x, &y);
+    return Room(x, y, headZ, way, wall + kEdgeAhead, probes) >= wall + kEdgeAhead;
+}
+
+// Looks at one point; false when the probe cannot run.
+bool Look(int point, int* probes) {
+    const Spot at = WalkMapSpot(point);
+    uint32_t mask = kLooked;
+    bool good = false;
+    for (int k = 0; k < kWays; ++k) {
+        const float way = (float)k * kWayStep;
+        const float low = Room(at.x, at.y, at.z - kNavBody + kLowUp, way, kCoverReach, probes);
+        if (low < 0.0f) return false;
+        if (low >= kCoverReach) continue;
+        CoverKind kind = CoverKind::Low;
+        if (Room(at.x, at.y, at.z - kNavBody + kHeadUp, way, low + kHighMore, probes) < low + kHighMore) {
+            const bool left = EdgeOpen(at, way, 90.0f, low, probes), right = EdgeOpen(at, way, -90.0f, low, probes);
+            kind = left && right ? CoverKind::HighBoth : left ? CoverKind::HighLeft : right ? CoverKind::HighRight : CoverKind::HighDead;
+        }
+        mask |= (uint32_t)kind << (3 * k);
+        good = good || CoverMapFiresFrom(kind);
+    }
+    g_cover[point] = mask;
+    g_at[3 * point] = at.x, g_at[3 * point + 1] = at.y, g_at[3 * point + 2] = at.z;
+    ++g_looked;
+    if (good) ++g_good;
+    g_changed = true;
+    return true;
+}
+
+bool Read(const wchar_t* path, int level) {
+    FILE* file = _wfopen(path, L"rb");
+    if (!file) return false;
+    int version = 0, fileLevel = 0, count = 0;
+    if (fscanf(file, "KEXCOVER %d %d %d", &version, &fileLevel, &count) != 3 || version != kFileVersion || fileLevel != level) {
+        fclose(file);
+        return false;
+    }
+    const int points = WalkMapPoints();
+    for (int i = 0; i < count; ++i) {
+        int point = 0;
+        float x = 0, y = 0, z = 0;
+        unsigned mask = 0;
+        if (fscanf(file, "%d %f %f %f %x", &point, &x, &y, &z, &mask) != 5) break;
+        if (point < 0 || point >= points || !(mask & kLooked)) continue;
+        // (Only while the walk map's point is still where it was: a point list from another walk map does not count.)
+        const Spot at = WalkMapSpot(point);
+        if (std::fabs(at.x - x) > 0.05f || std::fabs(at.y - y) > 0.05f || std::fabs(at.z - z) > 0.05f) continue;
+        g_cover[point] = mask;
+        g_at[3 * point] = x, g_at[3 * point + 1] = y, g_at[3 * point + 2] = z;
+        ++g_looked;
+        for (int k = 0; k < kWays; ++k) {
+            if (CoverMapFiresFrom((CoverKind)((mask >> (3 * k)) & 7u))) {
+                ++g_good;
+                break;
+            }
+        }
+    }
+    fclose(file);
+    return true;
+}
+}  // namespace
+
+void CoverMapOpen(const wchar_t* folder, int level) {
+    if (!Ready()) return;
+    CoverMapSave();
+    for (int i = 0; i < kMaxPoints; ++i) g_cover[i] = 0;
+    g_next = g_looked = g_good = 0;
+    g_changed = false;
+    swprintf(g_file, sizeof g_file / sizeof g_file[0], L"%lslevel%d.cover", folder, level);
+    swprintf(g_ready, sizeof g_ready / sizeof g_ready[0], L"%lsready\\level%d.cover", folder, level);
+    const bool own = Read(g_file, level);
+    if (!own) Read(g_ready, level);
+    Log("squad: cover map of level %d: %d of %d walk map point(s) looked at already (%s), %d with cover a player fires from", level, g_looked,
+        WalkMapPoints(), own ? "its file" : "the mod's file or none", g_good);
+}
+
+bool CoverMapStep(int probes) {
+    if (!Ready() || g_noProbe) return false;
+    const int points = WalkMapPoints();
+    int used = 0;
+    for (int seen = 0; seen < points && used < probes; ++seen) {
+        if (g_next >= points) g_next = 0;
+        const int point = g_next++;
+        if (g_cover[point] & kLooked) continue;
+        if (!Look(point, &used)) {
+            g_noProbe = true;
+            Log("squad: cover map: the game's level probe cannot be used; no cover map");
+            return false;
+        }
+    }
+    return true;
+}
+
+void CoverMapSave() {
+    if (!g_cover || !g_changed || !g_file[0]) return;
+    wchar_t temp[320];
+    swprintf(temp, sizeof temp / sizeof temp[0], L"%ls.new", g_file);
+    FILE* file = _wfopen(temp, L"wb");
+    if (!file) return;
+    int level = 0;
+    const wchar_t* name = wcsrchr(g_file, L'\\');
+    if (name) swscanf(name, L"\\level%d", &level);
+    fprintf(file, "KEXCOVER %d %d %d\n", kFileVersion, level, g_looked);
+    for (int i = 0; i < kMaxPoints; ++i) {
+        if (g_cover[i] & kLooked) fprintf(file, "%d %.2f %.2f %.2f %x\n", i, g_at[3 * i], g_at[3 * i + 1], g_at[3 * i + 2], g_cover[i]);
+    }
+    const bool written = !ferror(file);
+    fclose(file);
+    if (!written) return;
+    _wremove(g_file);
+    if (_wrename(temp, g_file) == 0) g_changed = false;
+}
+
+CoverKind CoverMapAt(int point, float heading) {
+    if (!g_cover || point < 0 || point >= kMaxPoints || !(g_cover[point] & kLooked)) return CoverKind::None;
+    float h = std::fmod(heading, 360.0f);
+    if (h < 0.0f) h += 360.0f;
+    const int k = (int)std::lround(h / kWayStep) % kWays;
+    return (CoverKind)((g_cover[point] >> (3 * k)) & 7u);
+}
+
+int CoverMapLooked() { return g_looked; }
+int CoverMapGood() { return g_good; }
+
+}  // namespace kex

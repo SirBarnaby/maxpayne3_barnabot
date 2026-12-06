@@ -29,7 +29,7 @@ const struct {
     {"board", kOutermost}, {"bridge", kOutermost}, {"walk save", 0}, {"unlock keys", 0}, {"bridge waits", 0}, {"session watch", 0},
     {"lobby step", 0}, {"session read", 0}, {"session ui", 0}, {"session tail", 0}, {"frame", kOutermost}, {"trace", kBots},
     {"squad frame", kBots | kBotsAll}, {"routes", kBots}, {"hiding", kBots}, {"fight legs", kBots}, {"sight lines", kBots},
-    {"own bullets", kBots}, {"outfits", kBots},
+    {"own bullets", kBots}, {"outfits", kBots}, {"cover map", 0},
 };
 static_assert(sizeof kParts / sizeof kParts[0] == (int)PerfPart::Count, "a row per part");
 

@@ -232,6 +232,11 @@ def check_cover(texts: dict[str, str]) -> list[str]:
     hide = body_of(squad, "bool GoesToHide(")
     if "WallAhead(place, " not in hide or "closer = hidden;" not in hide or "kHideWallLooks" not in hide:
         problems.append("squad.cpp: GoesToHide no longer takes its hiding place right at the wall (WallAhead)")
+    # (Owner 2026-12-06: cover "towards a dead wall"; the cover map and the dead-wall rule.)
+    if "CoverSpotFits(thread, targetHandle, there, apart, place, kind, &sights)" not in hide or "CoverMapAt(" not in hide:
+        problems.append("squad.cpp: GoesToHide no longer looks for cover spots of the cover map (CoverMapAt, CoverSpotFits)")
+    if "if (!low && !leftOpen && !rightOpen)" not in arrive:
+        problems.append("cover.inc: CoverArrive takes a pose at a dead wall again (no side open to the opponent)")
     # (r373c: the game's pause menu stood over every showcase picture; the showcase shuts it and takes none meanwhile.)
     if "if (ShowcaseMenuUp(thread, now))" not in body_of(texts.get("cover.inc", ""), "void ShowcaseTick("):
         problems.append("cover.inc: ShowcaseTick no longer shuts the pause menu before its pictures (ShowcaseMenuUp)")
