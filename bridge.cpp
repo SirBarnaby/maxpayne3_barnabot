@@ -94,6 +94,7 @@ struct Bot {
     bool swapping = false;
     unsigned long waitingSince = 0;  // co-op: since when the mode script has held it for "joined, waiting" (BridgeCoopStep)
     uint32_t waitingState = 0;       // (the join state it has held since then)
+    unsigned long madeAt = 0;        // when its body was last made (GetTickCount); 0: never
 };
 
 Bot g_bots[kSlots];                  // script thread only
@@ -621,6 +622,7 @@ bool TakeOut(void* thread, uint32_t handle, bool leaving = false, int* falling =
 
 // Makes the body the mode script asked for. The game does not create a body under an event id that still has one,
 // so a corpse that is still lying there is removed first; that can take a moment, hence the tries.
+void FreshBodyMade(uint32_t slot);
 void MakeOwedBody(void* thread, uint32_t slot) {
     if (g_leaving) return;
     Bot& bot = g_bots[slot];
@@ -682,7 +684,8 @@ void MakeOwedBody(void* thread, uint32_t slot) {
         }
     }
     const bool made = HasNewBody(thread, handle, bot);
-    if (made) bot.bodyOwed = bot.swapping = false, bot.modelBefore = 0;
+    if (made) bot.bodyOwed = bot.swapping = false, bot.modelBefore = 0, bot.madeAt = GetTickCount();
+    if (made) FreshBodyMade(slot);
     if (made && WorldWatchOn()) WorldWatchNote(PedOfHandle(handle), "slot %u's new body made (try %d)", (unsigned)slot, bot.bodyTries);
     if (made || bot.bodyTries == 1 || bot.bodyTries % 20 == 0) {
         Log("bridge: slot %u's new body at (%.1f, %.1f, %.1f): %s (try %d)", (unsigned)slot, bot.spot[0], bot.spot[1], bot.spot[2],
@@ -1201,6 +1204,72 @@ int BodyWatchStep(void* thread, unsigned long now, unsigned long everyMs) {
     return left;
 }
 
+// Lab words freshdrill and quitfresh: the owner's crash of 2026-12-06 came when the quit question took out a bot body
+// the game had made 110 ms before (every other body went at once, and the game still met a destroyed thing in its
+// world list as it cleared the match). freshdrill takes the bodies out as for the question (without leaving) a set time
+// after a bot body is made, the time going round kFreshDrillAfterMs, every kFreshDrillEveryMs; with worldwatch the log
+// then shows any destroyed thing left in the world's list. quitfresh really leaves that way, once, after
+// kQuitFreshAfterMs of a match: the pause menu is opened and QUIT chosen first (Esc, Up), and the question is asked
+// (Enter) and answered YES (Enter) right after the next bot body is made. Lab games only (keys through the lab's key
+// file, LogicLabKey).
+namespace {
+const unsigned long kFreshDrillAfterMs[] = {0, 100, 250, 600};
+const unsigned long kFreshDrillEveryMs = 20000, kQuitFreshAfterMs = 300000;
+unsigned long g_freshDrillAt = 0, g_freshDrillLast = 0, g_quitFreshAt = 0, g_matchSeenAt = 0;
+int g_freshDrills = 0, g_quitFreshStep = 0;
+void FreshBodyMade(uint32_t slot) {
+    if (!LabGame() || g_leaving) return;
+    const unsigned long now = GetTickCount();
+    if (LabOption("freshdrill") && !g_freshDrillAt && (!g_freshDrillLast || now - g_freshDrillLast >= kFreshDrillEveryMs)) {
+        const unsigned long after = kFreshDrillAfterMs[g_freshDrills % (sizeof kFreshDrillAfterMs / sizeof kFreshDrillAfterMs[0])];
+        g_freshDrillAt = now + after;
+        if (!g_freshDrillAt) g_freshDrillAt = 1;
+        Log("bridge: lab: fresh drill %d: slot %u's body was just made; the bodies are taken out in %lu ms", g_freshDrills + 1, (unsigned)slot, after);
+    }
+    if (g_quitFreshStep == 2) {
+        g_quitFreshStep = 3;
+        g_quitFreshAt = now + 60;
+        Log("bridge: lab: quit fresh: slot %u's body was just made; the quit question is asked in 60 ms", (unsigned)slot);
+    }
+}
+bool FreshDrillDue() {
+    if (!g_freshDrillAt || g_leaving || (long)(GetTickCount() - g_freshDrillAt) < 0) return false;
+    g_freshDrillAt = 0;
+    g_freshDrillLast = GetTickCount();
+    g_keepRagdoll = false;
+    Log("bridge: lab: fresh drill %d: the bodies are taken out as for the quit question", ++g_freshDrills);
+    return true;
+}
+// One step of quitfresh a script round (BridgeWatchSession, in a match).
+void QuitFreshStep(unsigned long now) {
+    if (!LabGame() || !LabOption("quitfresh")) return;
+    if (!g_matchSeenAt) g_matchSeenAt = now;
+    switch (g_quitFreshStep) {
+        case 0:
+            if (now - g_matchSeenAt < kQuitFreshAfterMs || !LogicLabKey(1, 200)) return;  // Esc: the pause menu
+            Log("bridge: lab: quit fresh: the pause menu is opened");
+            g_quitFreshStep = 1, g_quitFreshAt = now + 1500;
+            return;
+        case 1:
+            if ((long)(now - g_quitFreshAt) < 0 || !LogicLabKey(200, 100)) return;  // Up: QUIT, the menu's last line
+            Log("bridge: lab: quit fresh: QUIT chosen; waiting for a bot body to be made");
+            g_quitFreshStep = 2;
+            return;
+        case 3:
+            if ((long)(now - g_quitFreshAt) < 0 || !LogicLabKey(28, 60)) return;  // Enter: the question
+            Log("bridge: lab: quit fresh: Enter (the question)");
+            g_quitFreshStep = 4, g_quitFreshAt = now + 450;
+            return;
+        case 4:
+            if ((long)(now - g_quitFreshAt) < 0 || !LogicLabKey(28, 120)) return;  // Enter: YES
+            Log("bridge: lab: quit fresh: Enter (YES)");
+            g_quitFreshStep = 5;
+            return;
+        default: return;
+    }
+}
+}  // namespace
+
 // The bots' bodies are taken out for the quit question (or a lab drill of it, which is no leave for the career), and
 // watched from now on (BodyWatchStep).
 void TakeOutForQuestion(void* thread, bool drill) {
@@ -1289,11 +1358,12 @@ void BridgeWatchSession(void* thread) {
     }
     const bool asked = askedLast;
     PerfScope tail(PerfPart::SessionTail);
+    if (state == kSessionInMatch) QuitFreshStep(nowMs);
     if (asked && !g_leaving) {
         Log("bridge: the game asks the player whether to quit the match (its warning screen is up)");
         calmSince = 0;
         TakeOutForQuestion(thread, false);
-    } else if (state == kSessionInMatch && QuitDrillDue()) {
+    } else if (state == kSessionInMatch && (QuitDrillDue() || FreshDrillDue())) {
         calmSince = 0;
         TakeOutForQuestion(thread, true);
     } else if (g_quitAsked && g_leaving) {

@@ -32,7 +32,12 @@ const uint32_t kGetIsPlayerInBulletTime = 0x8E5084AD, kGetIsPlayerShootDodging =
 // whoever the one who set it off can see, so a human in the bot's sight gets the slow motion for the Burst's time
 // (the game's own time scale, at most kSlowMotionMostMs; the bot itself is slowed with them, as in the game). Put back
 // at its end, when the human goes down, when the player leaves, and at the start of every match whatever it was.
+// The look is the game's own bullet time on the human, as its Gang Wars stand-off gives every player
+// (ACTIVATE_BULLET_TIME(0, 1.0, 1) / DEACTIVATE_BULLET_TIME(0, 0), the mode script's own words): the colours, the sound
+// and the slow world a player knows from a Bullet Time (lab word nobtnative: the time scale alone, as before). The
+// human's own bullet time is then not taken for one it set off itself (ToolkitMatchTick).
 const uint32_t kSetTimeScale = 0xA7F84694, kGetTimeScale = 0x8CFD581F;
+const uint32_t kActivateBulletTime = 0xFF9FE21C, kDeactivateBulletTime = 0x3C85EF7C;
 const float kSlowMotionScale = 0.45f;
 const unsigned long kSlowMotionMostMs = 3500;
 const uint32_t kSetCurrentPedWeapon = 0xB8278882;  // (body, weapon, 1)
@@ -450,16 +455,16 @@ const BurstKind kBursts[kBurstKinds] = {
 // The three a persona likes, first first; plain bots differ by their place.
 const Burst kBurstLikes[][3] = {
     {Burst::BigDog, Burst::TriggerHappy, Burst::BulletTime},        // plain
-    {Burst::Unstoppable, Burst::TriggerHappy, Burst::BigDog},       // rusher
+    {Burst::TriggerHappy, Burst::FreshBlood, Burst::BigDog},        // rusher
     {Burst::BigDog, Burst::WeaponDealer, Burst::TriggerHappy},      // anchor
     {Burst::Sneaky, Burst::Paranoia, Burst::BigDog},                // flanker
     {Burst::BulletTime, Burst::Intuition, Burst::TriggerHappy},     // marksman
-    {Burst::BigDog, Burst::Unstoppable, Burst::TriggerHappy},       // objective
+    {Burst::BigDog, Burst::WeaponDealer, Burst::TriggerHappy},      // objective
     {Burst::BigDog, Burst::WeaponDealer, Burst::Paranoia},          // team player
     {Burst::BulletTime, Burst::TriggerHappy, Burst::Intuition},     // duelist
     {Burst::WeaponDealer, Burst::FreshBlood, Burst::BigDog},        // scavenger
     {Burst::TriggerHappy, Burst::DoubleDealer, Burst::BigDog},      // grenadier
-    {Burst::Unstoppable, Burst::FreshBlood, Burst::BigDog},         // brawler
+    {Burst::FreshBlood, Burst::TriggerHappy, Burst::BigDog},        // brawler
     {Burst::BigDog, Burst::TriggerHappy, Burst::BigDog},            // newcomer
     {Burst::Intuition, Burst::BulletTime, Burst::TriggerHappy},     // avenger
     {Burst::Paranoia, Burst::Sneaky, Burst::BulletTime},            // wildcard
@@ -487,22 +492,35 @@ bool BurstsOn() { return SettingsNow().bursts && !LabOption("nobursts"); }
 const int kGameStreak[] = {1, 2, 5, 3, 14, 4, 9, 10, 7, 0};
 static_assert(sizeof kGameStreak / sizeof kGameStreak[0] == kBurstKinds, "game number per Burst");
 
+// A bot's Burst: the first its persona likes that its level has and that fewer than kBurstShare other bots of the match
+// already play; when its likes are all taken, the least played of the Bursts the game shows that its level has (the
+// owner saw the same one or two Bursts all match, 2026-12-06). Unstoppable, the plugin's own, is no persona's.
+const int kBurstShare = 2;
+bool BurstFits(Burst burst, int level) {
+    const BurstKind& kind = kBursts[(int)burst];
+    return !(kind.teams && g.deathmatch) && (level >= kind.ranks[0] || LabOption("anyrank"));
+}
 void ChooseBurst(Member& member) {
     Kit& kit = member.tk;
     const int level = LevelOf(member.skill, member.name);
     const Persona taste = TasteOf(member);
     const Burst* likes = taste == Persona::Plain ? kPlainBursts[(&member - g.members) % 4] : kBurstLikes[(int)taste];
-    kit.burst = Burst::BigDog;
-    for (int i = 0; i < 3; ++i) {
-        const BurstKind& kind = kBursts[(int)likes[i]];
-        if ((kind.teams && g.deathmatch) || (level < kind.ranks[0] && !LabOption("anyrank"))) continue;
-        kit.burst = likes[i];
-        break;
+    int played[kBurstKinds] = {};
+    for (int i = 0; i < g.count; ++i) {
+        if (&g.members[i] != &member && g.members[i].tk.burst != Burst::None) ++played[(int)g.members[i].tk.burst];
     }
+    kit.burst = Burst::None;
+    for (int i = 0; i < 3 && kit.burst == Burst::None; ++i) {
+        if (BurstFits(likes[i], level) && (played[(int)likes[i]] < kBurstShare || LabOption("burstlikes"))) kit.burst = likes[i];
+    }
+    for (int i = 0; i < kBurstKinds && kit.burst == Burst::None; ++i) {
+        if (kGameStreak[i] && BurstFits((Burst)i, level) && played[i] < kBurstShare) kit.burst = (Burst)i;
+    }
+    if (kit.burst == Burst::None) kit.burst = BurstFits(likes[0], level) ? likes[0] : Burst::BigDog;
     kit.burstLevels = 0;
     for (const int rank : kBursts[(int)kit.burst].ranks) kit.burstLevels += level >= rank || LabOption("anyrank") ? 1 : 0;
     if (!kit.burstLevels) kit.burstLevels = 1;
-    Log("squad: %s plays with the Burst %s (%d of its 3 levels)", member.name, kBursts[(int)kit.burst].name, kit.burstLevels);
+    Log("squad: %s plays with the Burst %s (%d of its 3 levels; level %d)", member.name, kBursts[(int)kit.burst].name, kit.burstLevels, level);
 }
 
 void ToolkitAdrenaline(Member& member, float amount) {
@@ -569,6 +587,30 @@ void EndBurst(void* thread, Member& member, uint32_t handle) {
     kit.active = Burst::None;
 }
 
+// A bot's running Bullet Time and the human: once the human is in its sight within kBulletTimeReach (at its start or
+// any moment while it runs; lab word btslowany: wherever the human is), the human's game goes into the slow motion
+// until the Burst ends, at most kSlowMotionMostMs. True when it did so now.
+bool BulletTimeOnHuman(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
+    Kit& kit = member.tk;
+    if (kit.btOnHuman || g.tk.slowMotionUntil || LabOption("nobtslow") || !g.player || !Living(thread, g.player) || !Against(member, 0)) return false;
+    if (!LabOption("btslowany") &&
+        (Between(Where(thread, g.player), here) > kBulletTimeReach || !Call(thread, kHasPedClearLosToPed, handle, g.player).Bool())) return false;
+    kit.btOnHuman = true;
+    const bool native = !LabOption("nobtnative") && Call(thread, kActivateBulletTime, 0, 1.0f, 1).ok;
+    if (!Call(thread, kSetTimeScale, kSlowMotionScale).ok && !native) return false;
+    g.tk.nativeSlow = native;
+    g.tk.slowMotionUntil = std::min(kit.activeUntil, now + kSlowMotionMostMs);
+    if (!g.tk.slowMotionUntil) g.tk.slowMotionUntil = 1;
+    ++g.tk.slowMotions;
+    if (native) ++g.tk.nativeSlows;
+    if (LabOption("burstshot") && g.dm.burstShots < 6) g.dm.burstShotAt = now + 400;
+    const CommandResult scale = Call(thread, kGetTimeScale);
+    Log("squad: %s's Bullet Time has the human in its sight: the game's bullet time on the human %s, the game runs at %.2f for %lu ms "
+        "(the game says %.2f, human in bullet time %d)", member.name, native ? "on" : "off", kSlowMotionScale, g.tk.slowMotionUntil - now,
+        scale.ok ? scale.Float() : -1.0f, (int)Call(thread, kGetIsPlayerInBulletTime, Call(thread, kGetPlayerId).Int()).Bool());
+    return true;
+}
+
 // Plays the bot's Burst at this level (1 to 3).
 void StartBurst(void* thread, Member& member, uint32_t handle, const Spot& here, int level, unsigned long now) {
     Kit& kit = member.tk;
@@ -584,19 +626,8 @@ void StartBurst(void* thread, Member& member, uint32_t handle, const Spot& here,
     switch (kit.burst) {
         case Burst::BulletTime:
             kit.sureUntil = until;
-            // (Lab word btslowany: whether the human is in sight or not, to see the slow motion and its end in a lab match.)
-            if (!LabOption("nobtslow") && g.player && Living(thread, g.player) && Against(member, 0) &&
-                (LabOption("btslowany") ||
-                 (Between(Where(thread, g.player), here) <= kBulletTimeReach && Call(thread, kHasPedClearLosToPed, handle, g.player).Bool()))) {
-                if (Call(thread, kSetTimeScale, kSlowMotionScale).ok) {
-                    g.tk.slowMotionUntil = std::min(until, now + kSlowMotionMostMs);
-                    ++g.tk.slowMotions;
-                    ++touched;
-                    const CommandResult scale = Call(thread, kGetTimeScale);
-                    Log("squad: %s's Bullet Time has the human in its sight: the game runs at %.2f for %lu ms (the game says %.2f)", member.name, kSlowMotionScale,
-                        g.tk.slowMotionUntil - now, scale.ok ? scale.Float() : -1.0f);
-                }
-            }
+            kit.btOnHuman = false;
+            if (BulletTimeOnHuman(thread, member, handle, here, now)) ++touched;
             for (int i = 0; i < g.count; ++i) {
                 Member& other = g.members[i];
                 if (&other == &member || other.step != Step::Fighting || other.hurt || !Against(member, other.slot)) continue;
@@ -728,8 +759,10 @@ void ToolkitBurst(void* thread, Member& member, uint32_t handle, const Spot& her
     bool wants = false, urgent = false;
     switch (kit.burst) {
         case Burst::BulletTime:
+            // (Kept for the human, as a player keeps it for the one who matters: on another bot only when in trouble.)
             wants = fight && member.lastDistance <= member.weapon->shootWithin * 1.5f;
             urgent = wants && (well < 0.4f || member.foesSeen >= 2);
+            if (wants && target != 0 && !urgent && g.player && Against(member, 0) && !LabOption("btanyone")) wants = false;
             break;
         case Burst::Paranoia: wants = fight && member.foesSeen >= 2; break;
         case Burst::Sneaky:
@@ -1336,6 +1369,8 @@ const unsigned long kToolkitLookMs = 250, kHumanSlowsMs = 400, kHumanDodgeMs = 6
 void ToolkitSlowMotionOff(void* thread, bool force, const char* why) {
     if (!g.tk.slowMotionUntil && !force) return;
     g.tk.slowMotionUntil = 0;
+    if (g.tk.nativeSlow || force) Call(thread, kDeactivateBulletTime, 0, 0);
+    g.tk.nativeSlow = false;
     Call(thread, kSetTimeScale, 1.0f);
     const CommandResult scale = Call(thread, kGetTimeScale);
     if (LabOption("burstlog") || force) Log("squad: the game's time back to normal (%s; the game says %.2f)", why, scale.ok ? scale.Float() : -1.0f);
@@ -1368,7 +1403,14 @@ void ToolkitMatchTick(void* thread, uint32_t player, unsigned long now) {
             if (slow && LabOption("burstlog")) Log("squad: the human is in bullet time");
         }
         if (Call(thread, kGetIsPlayerShootDodging, id).Bool()) g.tk.humanDodgeUntil = now + kHumanDodgeMs;
-        if (slow && !LabOption("noslow")) {
+        for (int i = 0; i < g.count && !g.tk.slowMotionUntil; ++i) {
+            Member& member = g.members[i];
+            if (member.tk.active != Burst::BulletTime || member.tk.btOnHuman || member.step != Step::Fighting || member.hurt) continue;
+            const uint32_t body = BridgeSlotHandle(member.slot);
+            if (body && Living(thread, body)) BulletTimeOnHuman(thread, member, body, member.at, now);
+        }
+        // (A bullet time the bots' own Burst put on the human is not the human's.)
+        if (slow && !g.tk.nativeSlow && !LabOption("noslow")) {
             const Spot human = Where(thread, player);
             for (int i = 0; i < g.count; ++i) {
                 Member& member = g.members[i];
@@ -1398,9 +1440,9 @@ void ToolkitSummary() {
     for (int i = 0; i < kBurstKinds; ++i) {
         if (tk.bursts[i]) used += (size_t)snprintf(bursts + used, sizeof bursts - used, "%s%s %d", used ? ", " : "", kBursts[i].name, tk.bursts[i]);
     }
-    Log("squad: toolkit in that match (aiming option %d): attachments %d asked, %d shown by the game; Bursts used: %s (%d played by the game too); rolls by the game's command %d (%d of %d looked at moved the bot); "
+    Log("squad: toolkit in that match (aiming option %d): attachments %d asked, %d shown by the game; Bursts used: %s (%d played by the game too; the human in a bot's Bullet Time %d time(s), %d with the game's bullet time); rolls by the game's command %d (%d of %d looked at moved the bot); "
         "grabs %d (%d hurt, %d did nothing)%s; crouched to fire %d time(s) (%d seen)%s; lines %d (%d heard playing)%s; smoke %d, duck taunts %d",
-        tk.aim, tk.attachAsked, tk.attachTaken, bursts, tk.gameBursts, tk.rolls - tk.animRolls, tk.rollsMoved[0], tk.rollsJudged[0], tk.grapples,
+        tk.aim, tk.attachAsked, tk.attachTaken, bursts, tk.gameBursts, tk.slowMotions, tk.nativeSlows, tk.rolls - tk.animRolls, tk.rollsMoved[0], tk.rollsJudged[0], tk.grapples,
         tk.grapplesHurt, tk.grapplesMissed, tk.grappleOff ? ", given up" : "", tk.crouches, tk.crouchesSeen, tk.crouchOff ? ", given up" : "", tk.voices,
         tk.voicesPlayed, tk.speechOff ? ", given up" : "", tk.smokes, tk.duckTaunts);
     int ready = 0;

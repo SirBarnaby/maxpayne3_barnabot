@@ -34,9 +34,12 @@ const float kCoverEdge = 0.75f;      // the sides looked at this far to the left
 const float kBlindUpLow = 0.75f;     // a blindfire shot over low cover leaves from this high over the body's place
 const float kBlindWithin = 35.0f;    // blindfire only at an opponent this near
 const unsigned long kBlindOutMs = 350, kBlindMsLeast = 900, kBlindMsMost = 2200, kBlindEveryMs = 3500;
-const int kBlindPct[] = {0, 15, 25, 35, 45, 50};  // in a hundred per look, by skill; a corridor holder kBlindHolderPct
+const int kBlindPct[] = {10, 25, 40, 50, 60, 65};  // in a hundred per look, by skill; a corridor holder kBlindHolderPct
+// The first look from a new hiding place always fires blind when it can (the owner saw none in a match, 2026-12-06);
+// the pose is held at least kCoverLeastMs, healed or not, and kCoverAfterBlindMs past a blindfire (CoverKeeps).
+const unsigned long kCoverLeastMs = 3500, kCoverAfterBlindMs = 1200, kBlindFirstMs = 500;
 static_assert(sizeof kBlindPct / sizeof kBlindPct[0] == kSkillCount, "blindfire chance per skill");
-const int kBlindHolderPct = 70;
+const int kBlindHolderPct = 80;
 const int kCoverLogged = 4;
 
 bool CoverClipsFor(const Member& member, AnimDict* dict, const char** gun) {
@@ -60,7 +63,8 @@ float CoverGunUp(const Member& member) {
 void CoverArrive(void* thread, Member& member, uint32_t targetHandle, const Spot& here) {
     Kit& kit = member.tk;
     kit.coverWanted = kit.coverPose = kCoverNone;
-    kit.blindUntil = 0;
+    kit.blindUntil = kit.coverSince = kit.blindEndedAt = 0;
+    kit.blindYet = false;
     AnimDict dict;
     const char* gun;
     if (!targetHandle || !CoverClipsFor(member, &dict, &gun)) return;
@@ -81,8 +85,16 @@ void CoverLeave(void* thread, Member& member, uint32_t handle) {
     Kit& kit = member.tk;
     const bool on = kit.coverPose != kCoverNone;
     kit.coverWanted = kit.coverPose = kCoverNone;
-    kit.blindUntil = 0;
+    kit.blindUntil = kit.coverSince = 0;
     if (on) Call(thread, kClearPedTasks, handle);
+}
+
+// Whether the bot stays in its pose although healed: for kCoverLeastMs after it settled, while it fires blind, and a
+// moment after.
+bool CoverKeeps(const Member& member, unsigned long now) {
+    const Kit& kit = member.tk;
+    if (!kit.coverPose) return false;
+    return now - kit.coverSince < kCoverLeastMs || kit.blindUntil || (kit.blindEndedAt && now - kit.blindEndedAt < kCoverAfterBlindMs);
 }
 
 // Ducked in its hiding place (Hides): settles into the pose once it faces the opponent, and fires blind from it now
@@ -109,7 +121,9 @@ bool CoverHold(void* thread, Member& member, uint32_t handle, uint32_t target, u
         }
         if (kit.coverWanted >= kCoverHighLeft) Call(thread, kSetPedDucking, handle, 0);  // (a corner's lean is a standing pose)
         kit.coverPose = kit.coverWanted;
-        kit.blindNotBefore = now + 800 + Dice(1200);
+        kit.coverSince = now;
+        kit.blindNotBefore = now + kBlindFirstMs + Dice(700);
+        LabShowcase(member, kShowCover, now);
         const int taken = ++tk.coverPoses[kit.coverPose - 1];
         if (log || taken + tk.coverPoses[(kit.coverPose + 1) % 4] <= kCoverLogged) {
             Log("squad: %s takes cover the players' way: %s (%s clips)", member.name, kCoverPoseText[kit.coverPose], gun);
@@ -119,6 +133,7 @@ bool CoverHold(void* thread, Member& member, uint32_t handle, uint32_t target, u
     if (kit.blindUntil) {
         if (now >= kit.blindUntil) {
             kit.blindUntil = 0;
+            kit.blindEndedAt = now;
             CoverClip(thread, handle, dict, gun, kCoverHide[kit.coverPose], ClipWay::Loop);
             kit.blindNotBefore = now + kBlindEveryMs + Dice(kBlindEveryMs);
             return true;
@@ -142,7 +157,7 @@ bool CoverHold(void* thread, Member& member, uint32_t handle, uint32_t target, u
     }
     kit.blindNotBefore = now + kBlindEveryMs;
     const bool holder = CoverLover(member);
-    if (Dice(100) >= (uint32_t)(holder ? kBlindHolderPct : kBlindPct[StepOf(member)]) && !LabOption("blindalways")) return true;
+    if (kit.blindYet && Dice(100) >= (uint32_t)(holder ? kBlindHolderPct : kBlindPct[StepOf(member)]) && !LabOption("blindalways")) return true;
     if (!CoverClip(thread, handle, dict, gun, kCoverBlind[kit.coverPose], ClipWay::Loop)) return true;
     const unsigned long burst = std::min(kBlindMsMost, std::max(kBlindMsLeast, member.skill->burstMs));
     kit.blindShotAt = now + kBlindOutMs;
@@ -150,6 +165,8 @@ bool CoverHold(void* thread, Member& member, uint32_t handle, uint32_t target, u
     member.hideUntil = std::max(member.hideUntil, kit.blindUntil + 600);
     member.thinkAt = kit.blindShotAt;
     const int fires = ++tk.blindfires;
+    kit.blindYet = true;
+    LabShowcase(member, kShowBlind, now);
     if (holder) ++tk.blindByHolders;
     if (log || fires <= kCoverLogged) {
         Log("squad: %s fires blind from %s at the player in slot %u, %.0f m off (%lu ms)%s", member.name, kCoverPoseText[kit.coverPose], (unsigned)target,
@@ -222,6 +239,46 @@ void CoverDrillTick(void* thread, uint32_t player, unsigned long now) {
     ++tk.coverDrill;
     tk.coverDrillAt = now;
     shotsTaken = 0;
+}
+
+// Lab word showcase (lab games only): pictures of the first kShowMost cover poses, blindfire bursts, vaults and
+// climbs of each match as they happen in the fight. The human's fighter is kept behind the bot and to its right,
+// looking the way the bot looks, for kShowMs (the camera then shows the bot from behind), and three pictures are taken
+// (MP3Kex.shot: <kind>NN_a, _b, _c). One at a time.
+const char* const kShowName[kShowKinds] = {"cover", "blind", "vault", "climb"};
+const int kShowMost = 4;
+const unsigned long kShowMs = 1500, kShowShotMs[3] = {150, 600, 1200};
+struct Showcase {
+    uint32_t slot = kSlots;
+    ShowWhat what = kShowCover;
+    unsigned long since = 0;
+    int shots = 0;
+    int shown[kShowKinds] = {};
+} g_show;
+void LabShowcase(const Member& member, ShowWhat what, unsigned long now) {
+    if (!LabOption("showcase") || !LabGame() || g_show.slot != kSlots || g_show.shown[what] >= kShowMost || !g.player) return;
+    g_show.slot = member.slot, g_show.what = what, g_show.since = now ? now : 1, g_show.shots = 0;
+    Log("squad: showcase: %s%02d of %s", kShowName[what], g_show.shown[what], member.name);
+}
+void ShowcaseTick(void* thread, uint32_t player, unsigned long now) {
+    if (g_show.slot == kSlots) return;
+    const uint32_t bot = BridgeSlotHandle(g_show.slot);
+    if (!player || !bot || !Living(thread, bot) || !Living(thread, player) || now - g_show.since >= kShowMs) {
+        ++g_show.shown[g_show.what];
+        g_show.slot = kSlots;
+        return;
+    }
+    const CommandResult spot = Call(thread, kGetOffsetFromPed, bot, 1.1f, -2.6f, 0.4f);
+    Call(thread, kSetPedCoordsNoOffset, player, spot.Float(0), spot.Float(1), spot.Float(2));
+    Call(thread, kSetPedHeading, player, Call(thread, kGetPedHeading, bot).Float());
+    Call(thread, kSetGameplayCamRelativeHeading, 0.0f, 1.0f, 0);
+    Call(thread, kSetGameplayCamRelativePitch, -8.0f, 1.0f, 0);
+    if (g_show.shots < 3 && now - g_show.since >= kShowShotMs[g_show.shots]) {
+        char name[24];
+        snprintf(name, sizeof name, "%s%02d_%c", kShowName[g_show.what], g_show.shown[g_show.what], 'a' + g_show.shots);
+        LabShot(name);
+        ++g_show.shots;
+    }
 }
 
 // The match's summary: the corridor holders, the poses taken, blindfire, climbs with the players' clip.

@@ -14,4 +14,8 @@ void LogicFolder(const wchar_t* name, wchar_t* out);
 // of the game shows what the bot is doing. 0, or no file ever: nobody.
 int LogicWatchSlot(unsigned long now);
 
+// Lab aid: asks the lab's key reader (ghost.h) to hold this DirectInput key down for `ms`, by the key file next to
+// the plugin. Only in a game the lab started (lab.h LabGame); false when another key still waits to be read.
+bool LogicLabKey(unsigned key, unsigned ms);
+
 }  // namespace kex

@@ -278,25 +278,28 @@ void WatchPace(unsigned long now) {
     ticks = 0;
 }
 
+bool LogicLabKey(unsigned key, unsigned ms) {
+    if (!LabGame()) return false;
+    wchar_t path[MAX_PATH];
+    LogicFile(L"MP3Kex.key", path);
+    HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
+    if (file == INVALID_HANDLE_VALUE) return false;  // a key request is already waiting
+    char text[24];
+    const int length = snprintf(text, sizeof text, "%u %u", key, ms);
+    DWORD written = 0;
+    WriteFile(file, text, (DWORD)(length > 0 ? length : 0), &written, nullptr);
+    CloseHandle(file);
+    return true;
+}
+
 void KeepAwake(unsigned long now) {
     static unsigned long last = 0;
     static bool left = false;
-    if (!LabOption("awake") || !g_self) return;
+    if (!LabOption("awake")) return;
     if (!last) last = now;
     if (now - last < 45000) return;
     last = now;
-    wchar_t path[MAX_PATH];
-    DWORD length = GetModuleFileNameW(g_self, path, MAX_PATH);
-    while (length && path[length - 1] != L'\\') --length;
-    if (!length || length + 12 >= MAX_PATH) return;
-    lstrcpyW(path + length, L"MP3Kex.key");
-    HANDLE file = CreateFileW(path, GENERIC_WRITE, 0, nullptr, CREATE_NEW, 0, nullptr);
-    if (file == INVALID_HANDLE_VALUE) return;  // a key request is already waiting
-    left = !left;
-    const char* text = left ? "30 300" : "32 300";
-    DWORD written = 0;
-    WriteFile(file, text, 6, &written, nullptr);
-    CloseHandle(file);
+    if (LogicLabKey(left ? 32 : 30, 300)) left = !left;
 }
 
 // The lab's switch files: a file of one of these names next to the plugin changes a game the lab started while it lies

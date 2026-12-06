@@ -2536,6 +2536,9 @@ bool TurnsToClimb(void* thread, Member& member, uint32_t handle, const Spot& her
 }
 
 bool PlayAnim(void* thread, uint32_t handle, AnimDict dict, const char* clip);  // (toolkit.inc)
+// Lab word showcase (cover.inc): pictures of the first of each in a match.
+enum ShowWhat { kShowCover, kShowBlind, kShowVault, kShowClimb, kShowKinds };
+void LabShowcase(const Member& member, ShowWhat what, unsigned long now);
 bool Sidearm(const Member& member);
 bool Vault(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
     const int walkingTo = WalkingTo(member);
@@ -2560,6 +2563,7 @@ bool Vault(void* thread, Member& member, uint32_t handle, const Spot& here, unsi
         else Call(thread, kTaskJump, handle, true);
         Log("squad: %s climbs onto the ledge at (%.1f, %.1f, %.1f), %.1f m up (route point %d of %d)%s", member.name, to.x, to.y, to.z, up, i,
             member.routeCount, byClip ? ", the players' climb" : "");
+        LabShowcase(member, kShowClimb, now);
         member.vaultAt = now + kVaultLiftMs;
         member.vaultTo = to;
         member.routeNext = member.routeLeg = i;
@@ -2600,7 +2604,12 @@ bool NavVault(void* thread, Member& member, uint32_t handle, const Spot& here, u
     member.lastOrder = now;
     member.holdUntil = now + kNavVaultTakesMs;
     member.standSince = member.stillSince = member.movedAt = now;
-    ++(clip ? g.navVaults : g.navVaultsJumped);
+    const int vaults = ++(clip ? g.navVaults : g.navVaultsJumped);
+    if (vaults <= 6 || LabOption("vaultlog")) {
+        Log("squad: %s vaults over a waist-high wall at (%.1f, %.1f, %.1f) on its way to (%.1f, %.1f, %.1f)%s", member.name, via.x, via.y, via.z, to.x, to.y,
+            to.z, clip ? ", the players' vault" : ", the game's climb (no clip)");
+    }
+    LabShowcase(member, kShowVault, now);
     return true;
 }
 
@@ -3790,7 +3799,7 @@ bool TakeCover(void* thread, Member& member, uint32_t handle, const Spot& here, 
 const unsigned long kMoveTakesMs = 1500;
 const float kMoveThere = 0.8f, kMovedAtLeast = 0.7f, kMoveBias = 0.6f;
 const float kRangeNear = 0.3f, kRangeFar = 0.75f;  // the distance that suits a weapon, as parts of its shooting distance
-const float kHurtHides = 0.6f;  // health, as a part of full, below which a bot that has learned to breaks the line of sight
+const float kHurtHides = 0.75f;  // health, as a part of full, below which a bot that has learned to breaks the line of sight
 const float kHolderHides = 0.9f;  // ... and a corridor holder (CoverLover) below this
 const int kHolderHidesStep = 3;   // a corridor holder waits out of sight at least as long as a bot of this skill step
 const int kHitTurns = 10;       // health lost on the move that makes it turn round
@@ -3955,6 +3964,7 @@ bool GoesNowhere(void* thread, Member& member, uint32_t handle, const Spot& here
 // to fire a burst; still hurt, it goes back in. It gives the place up when the opponent comes round or close, and
 // at once when it is well again.
 const float kHideWell = 0.85f, kHideBreak = 5.0f;
+const float kHolderWell = 0.97f;  // a corridor holder (who hides below kHolderHides) counts as healed only at this
 const unsigned long kEvadeWaitsMs = 2500;  // out of an unseen shooter's line (situation 3), it waits there at most this long
 const float kHideWithin = 9.0f;            // how long a way it takes to a place out of sight
 const float kHideApart = 1.5f;             // a place along a walked way lies at least this far from where it stands
@@ -3972,6 +3982,7 @@ void CoverArrive(void* thread, Member& member, uint32_t targetHandle, const Spot
 bool CoverHold(void* thread, Member& member, uint32_t handle, uint32_t target, uint32_t targetHandle, const Spot& here, unsigned long now);
 void CoverLeave(void* thread, Member& member, uint32_t handle);
 bool CoverLover(const Member& member);  // (brain.inc: a corridor holder, an anchor)
+bool CoverKeeps(const Member& member, unsigned long now);
 
 void StandUp(void* thread, Member& member, uint32_t handle) {
     CoverLeave(thread, member, handle);
@@ -4131,7 +4142,10 @@ bool Hides(void* thread, Member& member, uint32_t handle, const Spot& here, uint
     const bool found = settled && member.lastClear;
     // (Another opponent is no reason to come out while that one cannot see it either.)
     const bool other = target != member.hideTarget && member.lastClear;
-    const bool healed = !member.hideEvades && Well(member.health) >= kHideWell, near = member.lastDistance < kHideBreak && target == member.hideTarget;
+    // (Healed is no reason to leave a pose just taken: the owner saw no blindfire in a whole match, 2026-12-06, as a
+    // bot's health came back over kHideWell before its first chance to fire blind. CoverKeeps holds it there.)
+    const bool healed = !member.hideEvades && Well(member.health) >= (CoverLover(member) ? kHolderWell : kHideWell) && !CoverKeeps(member, now),
+               near = member.lastDistance < kHideBreak && target == member.hideTarget;
     if (other || now >= member.hideUntil || healed || near || found) {
         const HideWhy why = healed ? HideWhy::Healed : found ? HideWhy::Seen : near ? HideWhy::Near : other ? HideWhy::Other : HideWhy::TimeUp;
         ++g.hideWhy[(int)why];
@@ -5537,6 +5551,7 @@ void SquadWork(void* thread, unsigned long now) {
     ToolkitDiveTick(thread, now);
     ToolkitFlightTick(thread, now);
     CoverDrillTick(thread, player, now);
+    ShowcaseTick(thread, player, now);
     if (!g.md.coop) BrainTick(thread, now);  // (no teams of bots and opponents in co-op)
     ModesTick(thread, now);
     LooksWork(thread, now);

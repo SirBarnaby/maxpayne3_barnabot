@@ -45,6 +45,7 @@ struct Kit {
     Burst active = Burst::None;    // the one running now, its level, and until when
     int activeLevel = 0;
     unsigned long activeUntil = 0, lastBurstAt = 0, noTargetSince = 0;
+    bool btOnHuman = false;  // its running Bullet Time has had the human in its sight (the slow motion was played once)
     // What others' Bursts (and the human's bullet time) do to it, until then.
     unsigned long slowUntil = 0, paranoidUntil = 0, sneakyUntil = 0, intuitionUntil = 0, dealerUntil = 0, sureUntil = 0;
     bool slowRate = false;         // its trigger is the slowed one now
@@ -88,6 +89,9 @@ struct Kit {
     // blindfire burst over or round the cover: until when, its next shot, and when the next may start.
     int coverWanted = 0, coverPose = 0;
     unsigned long blindUntil = 0, blindShotAt = 0, blindNotBefore = 0;
+    unsigned long coverSince = 0;  // when it settled into its pose (0: none)
+    unsigned long blindEndedAt = 0;  // when its last blindfire burst ended
+    bool blindYet = false;         // it has fired blind from this hiding place
 };
 
 // The animation dictionaries the plugin streams itself (toolkit.inc kAnimDicts): the story gunmen's dodges with a
@@ -156,5 +160,7 @@ struct KitMatch {
     bool humanSlow = false;        // the human's bullet time was on at the last look
     unsigned long slowMotionUntil = 0;  // a bot's Bullet Time slows the human's game until then (0: it does not)
     int slowMotions = 0;
+    bool nativeSlow = false;       // the slow motion is the game's own bullet time on the human (ACTIVATE_BULLET_TIME)
+    int nativeSlows = 0;
     bool probesSet = false;        // the lab's probes were set up for this match
 };

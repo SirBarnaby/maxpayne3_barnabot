@@ -48,7 +48,7 @@ int NavPointAt(const Spot& at, float within);
 struct NavCosts {
     float open = 3.0f;              // times the openness of the place (route sweep 2026-12-03: ways 1% longer, a tenth less open ground)
     float seen = 3.0f;              // when one of the threats sees the place
-    float vault = 2.5f;             // a vault, on top of its length (the time it takes); below 0: no vaults
+    float vault = 1.0f;             // a vault, on top of its length (the time it takes; players vault freely); below 0: no vaults
     float guessed = 1.0f;           // a link fighters walked that the survey cannot tell, times its length
     float tight = 1.0f;             // a link that runs beside a wall (its room), per metre; a third of it with a little more room
     const Spot* threats = nullptr;  // where enemies are known or thought to be
