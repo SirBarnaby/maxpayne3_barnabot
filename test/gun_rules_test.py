@@ -248,6 +248,9 @@ def check_cover(texts: dict[str, str]) -> list[str]:
     # (r382c: vault pictures showed the inside of a wall; the camera's side is checked with the level probe each time.)
     if "ShowSideClear(thread, bot, g_show.sideX, g_show.sideY)" not in body_of(texts.get("cover.inc", ""), "void ShowcaseTick("):
         problems.append("cover.inc: ShowcaseTick no longer keeps the camera on a side clear of walls (ShowSideClear)")
+    # (r384c: a bot took low cover facing up a flight of stairs; rising ground is no low cover.)
+    if "Rising(at, way, low, probes)" not in body_of(texts.get("covermap.cpp", ""), "CoverKind Classify("):
+        problems.append("covermap.cpp: stairs count as low cover again (Rising)")
     return problems
 
 

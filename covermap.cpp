@@ -20,7 +20,8 @@ const float kWayStep = 360.0f / kWays;
 // is high cover. An edge: a step of kEdgeAside to a side is clear, and from there the way ahead is clear for
 // kEdgeAhead past the wall.
 const float kLowUp = 0.7f, kHeadUp = 1.6f, kCoverReach = 1.2f, kHighMore = 0.35f, kEdgeAside = 0.75f, kEdgeAhead = 1.4f;
-const int kFileVersion = 1;
+const float kTopIn = 0.15f, kTopApart = 0.6f, kRiseMost = 0.2f;  // Rising
+const int kFileVersion = 2;  // (2: stairs are no low cover, r384c)
 const uint32_t kLooked = 0x80000000u;
 
 uint32_t* g_cover = nullptr;  // per walk map point: 3 bits a way (CoverKind), kLooked once looked at
@@ -64,6 +65,27 @@ bool EdgeOpen(const Spot& at, float way, float side, float wall, int* probes) {
     return Room(x, y, headZ, way, wall + kEdgeAhead, probes) >= wall + kEdgeAhead;
 }
 
+// The ground's height under a point (from a standing head's height down to below the floor); `below` when none.
+float Ground(float x, float y, float top, float below, int* probes) {
+    const float from[3] = {x, y, top}, to[3] = {x, y, below};
+    LineHit hit;
+    ++*probes;
+    return LineProbe(from, to, kProbeLevel, &hit) == 1 ? hit.z : below;
+}
+
+// Whether what stands `low` ahead at low cover's height is ground that goes on rising (stairs, a slope) rather than
+// something to crouch behind: its top just past its face, and again kTopApart farther on, kRiseMost higher. (r384c: a
+// bot took low cover facing up a flight of stairs.)
+bool Rising(const Spot& at, float way, float low, int* probes) {
+    const float floor = at.z - kNavBody, top = floor + kHeadUp, below = floor - 0.6f;
+    float x, y;
+    Ahead(way, at.x, at.y, low + kTopIn, &x, &y);
+    const float nearTop = Ground(x, y, top, below, probes);
+    Ahead(way, at.x, at.y, low + kTopIn + kTopApart, &x, &y);
+    const float farTop = Ground(x, y, top, below, probes);
+    return farTop > nearTop + kRiseMost;
+}
+
 // The cover at `at` toward `way`: None when no wall stands within kCoverReach at low cover's height; *failed is set
 // when the probe cannot run.
 CoverKind Classify(const Spot& at, float way, int* probes, bool* failed) {
@@ -73,7 +95,8 @@ CoverKind Classify(const Spot& at, float way, int* probes, bool* failed) {
         return CoverKind::None;
     }
     if (low >= kCoverReach) return CoverKind::None;
-    if (Room(at.x, at.y, at.z - kNavBody + kHeadUp, way, low + kHighMore, probes) >= low + kHighMore) return CoverKind::Low;
+    if (Room(at.x, at.y, at.z - kNavBody + kHeadUp, way, low + kHighMore, probes) >= low + kHighMore)
+        return Rising(at, way, low, probes) ? CoverKind::None : CoverKind::Low;
     const bool left = EdgeOpen(at, way, 90.0f, low, probes), right = EdgeOpen(at, way, -90.0f, low, probes);
     return left && right ? CoverKind::HighBoth : left ? CoverKind::HighLeft : right ? CoverKind::HighRight : CoverKind::HighDead;
 }
