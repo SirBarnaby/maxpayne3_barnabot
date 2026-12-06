@@ -386,6 +386,15 @@ bool ShowCam(void* thread, uint32_t bot, float x, float y) {
     }
     return true;
 }
+// Whether a camera at that side of the bot (its own frame, kShowCamUp over its place) sees it: the game's level probe
+// from its chest to a third past the camera meets nothing.
+bool ShowSideClear(void* thread, uint32_t bot, float x, float y) {
+    const CommandResult body = Call(thread, kGetOffsetFromPed, bot, 0.0f, 0.0f, 0.3f);
+    const CommandResult past = Call(thread, kGetOffsetFromPed, bot, 1.3f * x, 1.3f * y, kShowCamUp);
+    const float from[3] = {body.Float(0), body.Float(1), body.Float(2)}, to[3] = {past.Float(0), past.Float(1), past.Float(2)};
+    LineHit hit;
+    return LineProbe(from, to, kProbeLevel, &hit) == 0;
+}
 // Whether the bot shown plays its cover clip as its picture is taken (IS_PED_PLAYING_ANIM): the log line tells a pose
 // the picture does not show from one the game never played.
 const uint32_t kIsPedPlayingAnim = 0x0C504868;
@@ -425,13 +434,15 @@ void ShowcaseTick(void* thread, uint32_t player, unsigned long now) {
         ShowCamOff(thread);
         return;
     }
-    if (g_show.sideX == 0.0f && g_show.sideY == 0.0f) {
-        // (The first side the bot has a clear line to, so the camera does not stand in a wall.)
-        const float sides[3][2] = {{kShowSide, 0.4f}, {-kShowSide, 0.4f}, {0.8f, -kShowSide}};
-        g_show.sideX = sides[2][0], g_show.sideY = sides[2][1];
+    // The camera's side: the first round the bot that the game's level probe finds clear from its body (and a little
+    // past), looked at again whenever the bot has moved so that a wall stands between. (r382c: vault pictures showed
+    // the inside of a wall or a bed: the side was chosen once, by the bot's sight, before it went over.)
+    if ((g_show.sideX == 0.0f && g_show.sideY == 0.0f) || !ShowSideClear(thread, bot, g_show.sideX, g_show.sideY)) {
+        const float sides[][2] = {{kShowSide, 0.4f}, {-kShowSide, 0.4f}, {0.8f, -kShowSide}, {-0.8f, -kShowSide},
+                                  {0.7f * kShowSide, 0.7f * kShowSide}, {-0.7f * kShowSide, 0.7f * kShowSide}};
+        if (g_show.sideX == 0.0f && g_show.sideY == 0.0f) g_show.sideX = sides[2][0], g_show.sideY = sides[2][1];
         for (const auto& side : sides) {
-            const CommandResult at = Call(thread, kGetOffsetFromPed, bot, side[0], side[1], kShowCamUp);
-            if (Call(thread, kHasPedClearLosToSphere, bot, at.Float(0), at.Float(1), at.Float(2), 0.3f).Bool()) {
+            if (ShowSideClear(thread, bot, side[0], side[1])) {
                 g_show.sideX = side[0], g_show.sideY = side[1];
                 break;
             }
