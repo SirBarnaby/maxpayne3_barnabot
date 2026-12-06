@@ -1217,7 +1217,8 @@ int BodyWatchStep(void* thread, unsigned long now, unsigned long everyMs) {
 // file, LogicLabKey).
 namespace {
 const unsigned long kFreshDrillAfterMs[] = {0, 100, 250, 600};
-const unsigned long kFreshDrillEveryMs = 20000, kQuitFreshAfterMs = 300000;
+// (quitfresh after 2.5 minutes: with the game's clock at twice real time a match can end by itself after 5, lab r366c and r367c.)
+const unsigned long kFreshDrillEveryMs = 20000, kQuitFreshAfterMs = 150000;
 unsigned long g_freshDrillAt = 0, g_freshDrillLast = 0, g_quitFreshAt = 0, g_matchSeenAt = 0;
 int g_freshDrills = 0, g_quitFreshStep = 0;
 void FreshBodyMade(uint32_t slot) {
