@@ -20,6 +20,7 @@
 #include "natives.h"
 #include "scripttick.h"
 #include "squad.h"
+#include "listguard.h"
 #include "worldwatch.h"
 
 namespace kex {
@@ -1196,6 +1197,7 @@ int BodyWatchStep(void* thread, unsigned long now, unsigned long everyMs) {
     if (!left) {
         Log("bridge: every bot body gone %lu ms after they were taken out (%s)", now - w.since, w.why);
         WorldWatchLook("every bot body gone");
+        ListGuardLook("every bot body gone");
     } else if (again || left != w.left || placed != w.placed) {
         Log("bridge: %d bot body(ies) still held %lu ms after they were taken out (%s: %s), %d with a ragdoll in the physics world%s", left, now - w.since,
             w.why, which, placed, again ? "; handed over again" : "");
@@ -1322,8 +1324,12 @@ void BridgeWatchSession(void* thread) {
     int32_t state = -1;
     {
         PerfScope part(PerfPart::SessionRead);
-        if (!ReadMemory((const uint8_t*)GetModuleHandleW(nullptr) + kSessionAt, &session) || !session || !ReadMemory(session, &state)) return;
+        if (!ReadMemory((const uint8_t*)GetModuleHandleW(nullptr) + kSessionAt, &session) || !session || !ReadMemory(session, &state)) state = -1;
     }
+    // (While the session is out of a match the game may be clearing it: the list is looked at every round then.)
+    if (state < 0 || state == kSessionInMatch) ListGuardStep(GetTickCount());
+    else ListGuardLook(state == kSessionLeaving || state == kSessionLeft ? "the session says the player leaves" : nullptr);
+    if (state < 0) return;
     bool any = false;
     for (uint32_t slot = 1; slot < kSlots && !any; ++slot) any = g_bots[slot].in;
     if (!any) {

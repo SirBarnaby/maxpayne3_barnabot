@@ -64,6 +64,20 @@ MUST_HOLD = [
     ("bool DeleteNow(", "Call(thread, kDeletePed, ref)", "DeleteNow does not call DELETE_PED with the script cell"),
 ]
 # Where script cells and texts come from, and what must hold there (command.cpp).
+# The quit crash of 2026-12-06 (owner) and r245, r274, r298, r310: the game's walk at exe+25A310 met a destroyed thing in
+# the listener list of exe 0x19F9958 (rage's datBase table: its method there takes a word too many off the stack). The
+# list guard empties such a thing's node before the game walks the list: looked at every round out of a match, and at
+# each moment of a leave (listguard.cpp).
+LIST_GUARD_MUST_HOLD = [
+    ("bridge.cpp", "void BridgeWatchSession(", "else ListGuardLook(", "the listener list is not looked at every round once the session leaves the match"),
+    ("bridge.cpp", "void BridgeWatchSession(", "ListGuardStep(GetTickCount())", "the listener list is not looked at during a match"),
+    ("listguard.cpp", "void Look(", "else if (Destroyed(table))", "the list guard does not look for destroyed things"),
+    ("listguard.cpp", "void Look(", "|| walking ||", "the list guard may touch the list while the game walks it"),
+    ("listguard.cpp", "bool Destroyed(", "GameClassOf(table, &destroyed)", "the list guard does not know a destroyed thing by its class (rage's datBase)"),
+    ("worldwatch.cpp", "int KindOf(", '!strcmp(kind.name, "datBase@rage")', "a destroyed thing is not known by rage's datBase table"),
+    ("listguard.cpp", "void Mend(", "WriteMemory(node, uint32_t{0})", "the list guard does not empty a destroyed thing's node"),
+    ("listguard.cpp", "const uint8_t* Owner(", "CheckedCode(kWalkAt, kWalkBytes)", "the list guard does not check the game's walk is the researched one"),
+]
 ARENA_MUST_HOLD = [
     ("char* ArenaSlot(", "ArenaNear(g_textBase)", "the script cells are not looked for in free memory within reach first (ArenaNear)"),
     ("char* ArenaSlot(", "ArenaInImage(g_textBase, &g_textSlots)", "no fallback for the script cells when no memory within reach is free (ArenaInImage)"),
@@ -104,6 +118,9 @@ def check() -> list[str]:
     for head, holds, broken in MUST_HOLD:
         if holds not in body_of(bridge, head):
             problems.append(f"bridge.cpp: {broken}")
+    for file, head, holds, broken in LIST_GUARD_MUST_HOLD:
+        if file not in texts or holds not in body_of(texts[file], head):
+            problems.append(f"{file}: {broken}")
     command = texts["command.cpp"]
     for head, holds, broken in ARENA_MUST_HOLD:
         if holds not in body_of(command, head):

@@ -20,6 +20,11 @@
 
 namespace kex {
 
+// The game's class with this method table, from the table's own type record ("CPed"): its name, null when the table is
+// no class of the game's; `destroyed` says whether it is rage's datBase, the table the game's destructors leave in a
+// destroyed thing. Reads only; the classes are remembered (shared with the watch). Script thread only.
+const char* GameClassOf(uint32_t table, bool* destroyed);
+
 // Whether the watch is on (a lab game with the lab word): a note whose words cost work is made only then.
 bool WorldWatchOn();
 

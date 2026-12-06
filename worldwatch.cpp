@@ -627,6 +627,12 @@ LONG CALLBACK OnFault(EXCEPTION_POINTERS* info) {
 
 bool WorldWatchOn() { return Enabled(); }
 
+const char* GameClassOf(uint32_t table, bool* destroyed) {
+    const int kind = KindOf(table);
+    *destroyed = kind >= 0 && g_kinds[kind].destroyed;
+    return kind >= 0 ? g_kinds[kind].name : nullptr;
+}
+
 void WorldWatchStep(unsigned long now) {
     if (now - g_lastLook < kLookEveryMs || !Enabled()) return;
     LookNow(nullptr, now);
