@@ -241,39 +241,69 @@ void CoverDrillTick(void* thread, uint32_t player, unsigned long now) {
     shotsTaken = 0;
 }
 
-// Lab word showcase (lab games only): pictures of the first kShowMost cover poses, blindfire bursts, vaults and
-// climbs of each match as they happen in the fight. The human's fighter is kept behind the bot and to its right,
-// looking the way the bot looks, for kShowMs (the camera then shows the bot from behind), and three pictures are taken
-// (MP3Kex.shot: sc_<kind>NN_a, _b, _c). One at a time.
-const char* const kShowName[kShowKinds] = {"cover", "blind", "vault", "climb"};
+// Lab word showcase (lab games only): pictures of the first kShowMost of each thing a player can do (cover poses,
+// blindfire bursts, vaults, climbs, shootdodges, rolls, melee strikes, grenade throws) as bots do it in the fight.
+// The human's fighter is put beside the bot, looking at it across its line of fight (the camera then shows the bot
+// from the side, in front of its cover or its wall, and the human's own body off to the left of the picture), on the
+// first side the bot can see (right, left, else behind it), for the kind's time, and three pictures are taken
+// (MP3Kex.shot: sc_<kind>NN_a, _b, _c). The last picture of a blindfire is taken from in front, where the one it
+// fires at stands (the gun over the cover). One at a time. (Before 2026-12-06 the human stood behind the bot: the owner
+// could not see a vault or a blindfire in those pictures.)
+const char* const kShowName[kShowKinds] = {"cover", "blind", "vault", "climb", "dodge", "roll", "melee", "grenade"};
+static_assert(std::size(kShowName) == kShowKinds, "a picture name per kind");
 const int kShowMost = 4;
-const unsigned long kShowMs = 1500, kShowShotMs[3] = {150, 600, 1200};
+// The pictures' times after the start, per kind: a vault, a climb, a dodge and a roll are over in about a second.
+const unsigned long kShowShotMs[kShowKinds][3] = {{400, 1000, 1600}, {450, 850, 1300}, {120, 350, 650}, {150, 500, 900},
+                                                  {150, 400, 750},   {120, 350, 650},  {150, 400, 700}, {150, 450, 800}};
+const float kShowSide = 3.6f, kShowFront = 5.5f;
 struct Showcase {
     uint32_t slot = kSlots;
     ShowWhat what = kShowCover;
     unsigned long since = 0;
     int shots = 0;
+    float sideX = kShowSide, sideY = 0.0f;  // where the human stands, as an offset from the bot (chosen at the start)
     int shown[kShowKinds] = {};
 } g_show;
 void LabShowcase(const Member& member, ShowWhat what, unsigned long now) {
     if (!LabOption("showcase") || !LabGame() || g_show.slot != kSlots || g_show.shown[what] >= kShowMost || !g.player) return;
-    g_show.slot = member.slot, g_show.what = what, g_show.since = now ? now : 1, g_show.shots = 0;
+    g_show.slot = member.slot, g_show.what = what, g_show.since = now ? now : 1, g_show.shots = 0, g_show.sideX = 0.0f, g_show.sideY = 0.0f;
     Log("squad: showcase: %s%02d of %s", kShowName[what], g_show.shown[what], member.name);
+}
+// The human put at `x`, `y` from the bot (its right, its front), facing the bot.
+void ShowFrom(void* thread, uint32_t player, uint32_t bot, float x, float y) {
+    const CommandResult spot = Call(thread, kGetOffsetFromPed, bot, x, y, 0.2f);
+    Call(thread, kSetPedCoordsNoOffset, player, spot.Float(0), spot.Float(1), spot.Float(2));
+    float heading = Call(thread, kGetPedHeading, bot).Float() + std::atan2(x, -y) * 180.0f / std::numbers::pi_v<float>;
+    while (heading >= 360.0f) heading -= 360.0f;
+    while (heading < 0.0f) heading += 360.0f;
+    Call(thread, kSetPedHeading, player, heading);
+    Call(thread, kSetGameplayCamRelativeHeading, 0.0f, 1.0f, 0);
+    Call(thread, kSetGameplayCamRelativePitch, -6.0f, 1.0f, 0);
 }
 void ShowcaseTick(void* thread, uint32_t player, unsigned long now) {
     if (g_show.slot == kSlots) return;
     const uint32_t bot = BridgeSlotHandle(g_show.slot);
-    if (!player || !bot || !Living(thread, bot) || !Living(thread, player) || now - g_show.since >= kShowMs) {
+    const unsigned long in = now - g_show.since;
+    if (!player || !bot || !Living(thread, bot) || !Living(thread, player) || g_show.shots >= 3) {
         ++g_show.shown[g_show.what];
         g_show.slot = kSlots;
         return;
     }
-    const CommandResult spot = Call(thread, kGetOffsetFromPed, bot, 1.1f, -2.6f, 0.4f);
-    Call(thread, kSetPedCoordsNoOffset, player, spot.Float(0), spot.Float(1), spot.Float(2));
-    Call(thread, kSetPedHeading, player, Call(thread, kGetPedHeading, bot).Float());
-    Call(thread, kSetGameplayCamRelativeHeading, 0.0f, 1.0f, 0);
-    Call(thread, kSetGameplayCamRelativePitch, -8.0f, 1.0f, 0);
-    if (g_show.shots < 3 && now - g_show.since >= kShowShotMs[g_show.shots]) {
+    if (g_show.sideX == 0.0f && g_show.sideY == 0.0f) {
+        // (The first side the bot has a clear line to, so the human does not stand in a wall.)
+        const float sides[3][2] = {{kShowSide, 0.4f}, {-kShowSide, 0.4f}, {0.8f, -kShowSide}};
+        g_show.sideX = sides[2][0], g_show.sideY = sides[2][1];
+        for (const auto& side : sides) {
+            const CommandResult at = Call(thread, kGetOffsetFromPed, bot, side[0], side[1], 0.4f);
+            if (Call(thread, kHasPedClearLosToSphere, bot, at.Float(0), at.Float(1), at.Float(2), 0.3f).Bool()) {
+                g_show.sideX = side[0], g_show.sideY = side[1];
+                break;
+            }
+        }
+    }
+    const bool front = g_show.what == kShowBlind && g_show.shots == 2;
+    ShowFrom(thread, player, bot, front ? 0.6f : g_show.sideX, front ? kShowFront : g_show.sideY);
+    if (in >= kShowShotMs[g_show.what][g_show.shots]) {
         char name[24];
         snprintf(name, sizeof name, "sc_%s%02d_%c", kShowName[g_show.what], g_show.shown[g_show.what], 'a' + g_show.shots);
         LabShot(name);

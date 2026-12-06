@@ -1078,6 +1078,7 @@ bool RollFrom(void* thread, Member& member, uint32_t handle, const Spot& here, c
     kit.rollFrom = here;
     kit.rollByAnim = byAnim;
     ++g.tk.rolls;
+    LabShowcase(member, kShowRoll, now);
     member.holdUntil = now + (byAnim ? kAnimRollTakesMs : kRollTakesMs);
     member.lastOrder = 0;
     return true;

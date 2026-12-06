@@ -239,6 +239,7 @@ bool ToolkitDive(void* thread, Member& member, uint32_t handle, const Spot& here
     ++tk.dives;
     member.mi.forceDiveUntil = 0;
     ++tk.diveWays[way];
+    LabShowcase(member, kShowDodge, now);
     if (LabOption("divelog")) Log("squad: %s shootdodges (%s), %.0f m from its opponent", member.name, clip, length);
     return true;
 }

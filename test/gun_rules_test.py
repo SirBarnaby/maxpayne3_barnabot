@@ -44,7 +44,7 @@ HEADING_ALLOWED = {
     ("body.cpp", "Create"): "the human's own fighter as it is made",
     ("bridge.cpp", "ResurrectHandler"): "a living bot's body put at the spawn point the mode script chose",
     ("squad.cpp", "Watch"): "the lab's watch, which moves the human's fighter (lab games only)",
-    ("cover.inc", "ShowcaseTick"): "the lab's showcase pictures, which move the human's fighter behind a bot (lab games only)",
+    ("cover.inc", "ShowFrom"): "the lab's showcase pictures, which move the human's fighter beside a bot (lab games only)",
 }
 # Bullets fired outside GunShot: (file, function), the owner they must have, and why.
 BULLET_ALLOWED = {("mind.inc", "ClockHumanShot"): ("g.player", "the lab clock's bullet of the human's body, the yardstick for the bots'")}

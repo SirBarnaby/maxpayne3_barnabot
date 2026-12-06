@@ -940,6 +940,10 @@ struct Squad {
 
 Squad g;
 
+// Lab word showcase (cover.inc): pictures of the first of each of what a player can do, as bots do it in a match.
+enum ShowWhat { kShowCover, kShowBlind, kShowVault, kShowClimb, kShowDodge, kShowRoll, kShowMelee, kShowGrenade, kShowKinds };
+void LabShowcase(const Member& member, ShowWhat what, unsigned long now);
+
 // Whether a part of the brain that 2.0 changed works as 1.2.0's did: all of them with the setting brain = classic,
 // one at a time with that part's lab word (to compare the two).
 bool Classic(const char* word) { return g.classic || LabOption(word); }
@@ -1730,6 +1734,7 @@ bool ThrowGrenade(void* thread, Member& member, uint32_t handle, const Spot& her
         miss, byAnim ? "; with the players' throw" : "");
     --member.grenades;
     threwAt = now;
+    LabShowcase(member, kShowGrenade, now);
     member.lastOrder = now;
     member.holdUntil = now + byAnim + stays;
     if (!byAnim) Call(thread, kTaskShootAtPed, handle, targetHandle, (int)stays, kFiringPattern, 1, 0, 0);
@@ -2538,9 +2543,6 @@ bool TurnsToClimb(void* thread, Member& member, uint32_t handle, const Spot& her
 }
 
 bool PlayAnim(void* thread, uint32_t handle, AnimDict dict, const char* clip);  // (toolkit.inc)
-// Lab word showcase (cover.inc): pictures of the first of each in a match.
-enum ShowWhat { kShowCover, kShowBlind, kShowVault, kShowClimb, kShowKinds };
-void LabShowcase(const Member& member, ShowWhat what, unsigned long now);
 bool Sidearm(const Member& member);
 bool Vault(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
     const int walkingTo = WalkingTo(member);
@@ -4626,6 +4628,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
             if (!ToolkitGrapple(thread, member, handle, target, targetHandle, targetHealth, now)) {
                 Call(thread, kTaskMeleeLite, handle, targetHandle, 1);
                 member.lastMelee = member.lastOrder = now;
+                LabShowcase(member, kShowMelee, now);
             }
         } else if (MindOn()) {
             MindFight(thread, member, handle, here, target, targetHandle, sameTarget, now);  // (on the move and firing: mind.inc)
