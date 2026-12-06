@@ -493,8 +493,8 @@ const int kGameStreak[] = {1, 2, 5, 3, 14, 4, 9, 10, 7, 0};
 static_assert(sizeof kGameStreak / sizeof kGameStreak[0] == kBurstKinds, "game number per Burst");
 
 // A bot's Burst: the first its persona likes that its level has and that fewer than kBurstShare other bots of the match
-// already play; when its likes are all taken, the least played of the Bursts the game shows that its level has (the
-// owner saw the same one or two Bursts all match, 2026-12-06). Unstoppable, the plugin's own, is no persona's.
+// already play; when its likes are all taken, the first in the game's own order of the Bursts the game shows that its
+// level has and fewer than kBurstShare play (the owner saw the same one or two Bursts all match, 2026-12-06). Unstoppable, the plugin's own, is no persona's.
 const int kBurstShare = 2;
 bool BurstFits(Burst burst, int level) {
     const BurstKind& kind = kBursts[(int)burst];
