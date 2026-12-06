@@ -224,6 +224,9 @@ def check_cover(texts: dict[str, str]) -> list[str]:
         values = [int(x) for x in re.findall(r"\d+", found.group(1))] if found else []
         if not values or max(values) == 0 or max(values) > COVER_PCT_MOST:
             problems.append(f"squad.cpp: {name} is {values} (some chance, at most {COVER_PCT_MOST} in a hundred)")
+    # (r373c: the game's pause menu stood over every showcase picture; the showcase shuts it and takes none meanwhile.)
+    if "if (ShowcaseMenuUp(thread, now))" not in body_of(texts.get("cover.inc", ""), "void ShowcaseTick("):
+        problems.append("cover.inc: ShowcaseTick no longer shuts the pause menu before its pictures (ShowcaseMenuUp)")
     return problems
 
 

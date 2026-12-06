@@ -280,7 +280,26 @@ void ShowFrom(void* thread, uint32_t player, uint32_t bot, float x, float y) {
     Call(thread, kSetGameplayCamRelativeHeading, 0.0f, 1.0f, 0);
     Call(thread, kSetGameplayCamRelativePitch, -6.0f, 1.0f, 0);
 }
+// The game's own pause menu can be open over the match in a lab game (r373c: every picture showed it, no key of the
+// lab had opened it): Esc closes it, and no picture is taken while it is up.
+const uint32_t kIsPauseMenuActive = 0xD3600591;
+const unsigned long kShowMenuEscEveryMs = 2000;
+bool ShowcaseMenuUp(void* thread, unsigned long now) {
+    static unsigned long escAt = 0;
+    static int seen = 0;
+    if (!Call(thread, kIsPauseMenuActive).Bool()) return false;
+    if (now - escAt >= kShowMenuEscEveryMs && LogicLabKey(1, 120)) {
+        escAt = now;
+        if (++seen <= 10) Log("squad: showcase: the pause menu is open over the match; Esc closes it (%d)", seen);
+    }
+    return true;
+}
 void ShowcaseTick(void* thread, uint32_t player, unsigned long now) {
+    if (!LabOption("showcase") || !LabGame()) return;
+    if (ShowcaseMenuUp(thread, now)) {
+        g_show.slot = kSlots;  // (a move half seen does not count: the next one of its kind is shown)
+        return;
+    }
     if (g_show.slot == kSlots) return;
     const uint32_t bot = BridgeSlotHandle(g_show.slot);
     const unsigned long in = now - g_show.since;
