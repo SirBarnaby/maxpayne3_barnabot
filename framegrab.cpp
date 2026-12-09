@@ -115,25 +115,79 @@ struct MappedFrame {
 
 }  // namespace
 
-bool GrabHalfFrame(IDXGISwapChain* chain, std::vector<uint8_t>& out, UINT& width, UINT& height) {
-    MappedFrame frame(chain);
-    if (!frame.mapped) return false;
-    width = frame.desc.Width / 2, height = frame.desc.Height / 2;
+bool FrameCopier::Start(IDXGISwapChain* chain) {
+    if (pending_) return false;
+    ID3D11Texture2D* back = nullptr;
+    if (FAILED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&back))) || !back) return false;
+    D3D11_TEXTURE2D_DESC desc;
+    back->GetDesc(&desc);
+    ID3D11Device* device = nullptr;
+    back->GetDevice(&device);
+    const bool same = device == device_ && desc.Width == desc_.Width && desc.Height == desc_.Height && desc.Format == desc_.Format &&
+                      desc.SampleDesc.Count == desc_.SampleDesc.Count;
+    if (!same) {
+        // (A new device or frame size: new textures. The old ones belong to a device the game has let go of, or to
+        // this one at another size.)
+        Release(copy_), Release(flat_), Release(context_), Release(device_);
+        device_ = device, device = nullptr;
+        desc_ = desc;
+        if (device_) device_->GetImmediateContext(&context_);
+        D3D11_TEXTURE2D_DESC one = desc;
+        one.SampleDesc = {1, 0};
+        one.MiscFlags = 0;
+        if (desc.SampleDesc.Count > 1) {
+            one.Usage = D3D11_USAGE_DEFAULT, one.BindFlags = D3D11_BIND_RENDER_TARGET, one.CPUAccessFlags = 0;
+            if (!device_ || FAILED(device_->CreateTexture2D(&one, nullptr, &flat_))) flat_ = nullptr;
+        }
+        one.Usage = D3D11_USAGE_STAGING, one.BindFlags = 0, one.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        if (!device_ || FAILED(device_->CreateTexture2D(&one, nullptr, &copy_))) copy_ = nullptr;
+    }
+    Release(device);
+    const bool ok = context_ && copy_ && (desc_.SampleDesc.Count == 1 || flat_);
+    if (ok) {
+        if (flat_) context_->ResolveSubresource(flat_, 0, back, 0, desc_.Format);
+        context_->CopyResource(copy_, flat_ ? static_cast<ID3D11Resource*>(flat_) : back);
+        pending_ = true;
+    }
+    back->Release();
+    return ok;
+}
+
+bool FrameCopier::Take(RawFrame& out) {
+    if (!pending_) return false;
+    D3D11_MAPPED_SUBRESOURCE map{};
+    const HRESULT result = context_->Map(copy_, 0, D3D11_MAP_READ, D3D11_MAP_FLAG_DO_NOT_WAIT, &map);
+    if (result == DXGI_ERROR_WAS_STILL_DRAWING) return false;
+    pending_ = false;
+    if (FAILED(result)) return false;
+    out.width = desc_.Width, out.height = desc_.Height, out.format = desc_.Format, out.pitch = desc_.Width * 4;
+    out.bytes.resize(size_t(out.pitch) * out.height);
+    for (UINT y = 0; y < out.height; ++y) memcpy(&out.bytes[size_t(out.pitch) * y], static_cast<const uint8_t*>(map.pData) + size_t(map.RowPitch) * y, out.pitch);
+    context_->Unmap(copy_, 0);
+    return true;
+}
+
+void HalfBgr(const RawFrame& frame, std::vector<uint8_t>& out, UINT& width, UINT& height) {
+    width = frame.width / 2, height = frame.height / 2;
     out.resize(size_t(width) * height * 3);
-    const auto* pixels = static_cast<const uint8_t*>(frame.map.pData);
+    const bool bgra = frame.format == DXGI_FORMAT_B8G8R8A8_UNORM || frame.format == DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ||
+                      frame.format == DXGI_FORMAT_B8G8R8X8_UNORM || frame.format == DXGI_FORMAT_B8G8R8X8_UNORM_SRGB;
     for (UINT y = 0; y < height; ++y) {
-        const uint8_t* top = pixels + size_t(frame.map.RowPitch) * (2 * y);
-        const uint8_t* bottom = top + frame.map.RowPitch;
+        const uint8_t* top = frame.bytes.data() + size_t(frame.pitch) * (2 * y);
+        const uint8_t* bottom = top + frame.pitch;
         uint8_t* row = &out[size_t(width) * 3 * y];
         for (UINT x = 0; x < width; ++x) {
             // (The mean of the 2x2 pixels the half-size pixel stands for.)
             uint8_t a[3], b[3], c[3], d[3];
-            ToBgr(frame.desc.Format, top + 8 * x, a), ToBgr(frame.desc.Format, top + 8 * x + 4, b);
-            ToBgr(frame.desc.Format, bottom + 8 * x, c), ToBgr(frame.desc.Format, bottom + 8 * x + 4, d);
+            if (bgra) {
+                for (int k = 0; k < 3; ++k) a[k] = top[8 * x + k], b[k] = top[8 * x + 4 + k], c[k] = bottom[8 * x + k], d[k] = bottom[8 * x + 4 + k];
+            } else {
+                ToBgr(frame.format, top + 8 * x, a), ToBgr(frame.format, top + 8 * x + 4, b);
+                ToBgr(frame.format, bottom + 8 * x, c), ToBgr(frame.format, bottom + 8 * x + 4, d);
+            }
             for (int k = 0; k < 3; ++k) row[3 * x + k] = uint8_t((a[k] + b[k] + c[k] + d[k] + 2) / 4);
         }
     }
-    return true;
 }
 
 void SaveFrame(IDXGISwapChain* chain, const char* folder, const char* name) {

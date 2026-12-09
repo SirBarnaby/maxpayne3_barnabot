@@ -19,13 +19,12 @@ namespace {
 
 const DWORD kLookEveryMs = 300;                  // how often the request file is looked for
 const DWORD kEveryLeastMs = 100, kEveryMostMs = 2000, kEveryDefaultMs = 250;
-const size_t kWaitingMost = 12;                  // pictures waiting for the side thread; more are dropped
+const size_t kWaitingMost = 8;                   // pictures waiting for the side thread; more are dropped
 const DWORD kReportEveryMs = 30000;
 const float kJpegQuality = 0.72f;
 
 struct Picture {
-    std::vector<uint8_t> bgr;
-    UINT width = 0, height = 0;
+    RawFrame frame;  // (made half size and BGR on the side thread)
     char path[MAX_PATH + 64] = "";
 };
 
@@ -42,8 +41,11 @@ int g_number = 0;
 long g_taken = 0, g_dropped = 0;
 volatile LONG g_failed = 0;  // (the side thread counts here too)
 double g_grabMs = 0;
+FrameCopier g_copier;
 
-bool WriteJpeg(IWICImagingFactory* factory, const Picture& picture) {
+bool WriteJpeg(IWICImagingFactory* factory, const Picture& picture, std::vector<uint8_t>& bgr) {
+    UINT width = 0, height = 0;
+    HalfBgr(picture.frame, bgr, width, height);
     IWICStream* stream = nullptr;
     IWICBitmapEncoder* encoder = nullptr;
     IWICBitmapFrameEncode* frame = nullptr;
@@ -64,11 +66,11 @@ bool WriteJpeg(IWICImagingFactory* factory, const Picture& picture) {
         value.fltVal = kJpegQuality;
         if (options) options->Write(1, &name, &value);
         if (FAILED(frame->Initialize(options))) break;
-        if (FAILED(frame->SetSize(picture.width, picture.height))) break;
+        if (FAILED(frame->SetSize(width, height))) break;
         WICPixelFormatGUID format = GUID_WICPixelFormat24bppBGR;
         if (FAILED(frame->SetPixelFormat(&format)) || format != GUID_WICPixelFormat24bppBGR) break;
-        const UINT stride = picture.width * 3;
-        if (FAILED(frame->WritePixels(picture.height, stride, stride * picture.height, const_cast<BYTE*>(picture.bgr.data())))) break;
+        const UINT stride = width * 3;
+        if (FAILED(frame->WritePixels(height, stride, stride * height, bgr.data()))) break;
         ok = SUCCEEDED(frame->Commit()) && SUCCEEDED(encoder->Commit());
     } while (false);
     if (options) options->Release();
@@ -85,6 +87,7 @@ DWORD WINAPI Writer(LPVOID) {
         Log("film: the system's picture encoder is not available; no footage");
         factory = nullptr;
     }
+    std::vector<uint8_t> bgr;  // (kept between pictures)
     for (;;) {
         WaitForSingleObject(g_wake, 1000);
         for (;;) {
@@ -97,7 +100,7 @@ DWORD WINAPI Writer(LPVOID) {
             }
             LeaveCriticalSection(&g_lock);
             if (!any) break;
-            if (!factory || !WriteJpeg(factory, picture)) InterlockedIncrement(&g_failed);
+            if (!factory || !WriteJpeg(factory, picture, bgr)) InterlockedIncrement(&g_failed);
         }
     }
 }
@@ -142,7 +145,7 @@ void LookForRequest(const char* folder) {
             snprintf(path, sizeof path, "%sshots\\film\\%s", folder, g_name);
             CreateDirectoryA(path, nullptr);
             Start();
-            Log("film '%s': a picture every %lu ms at half size", g_name, static_cast<unsigned long>(g_everyMs));
+            Log("film '%s': a picture every %lu ms at half size (no wait for the graphics card)", g_name, static_cast<unsigned long>(g_everyMs));
         }
     }
 }
@@ -155,35 +158,39 @@ void FilmFrame(IDXGISwapChain* chain, const char* folder) {
         g_lastLook = now;
         LookForRequest(folder);
     }
-    if (!g_name[0] || now - g_lastFrame < g_everyMs) return;
-    g_lastFrame = now;
-    EnterCriticalSection(&g_lock);
-    const bool full = g_waiting.size() >= kWaitingMost;
-    LeaveCriticalSection(&g_lock);
-    if (full) {
-        ++g_dropped;  // (no frame copy while the writer is behind: the copy is what costs the game)
-        return;
-    }
-    Picture picture;
+    if (!g_name[0] && !g_copier.Pending()) return;
     LARGE_INTEGER from, to, rate;
     QueryPerformanceCounter(&from);
-    const bool got = GrabHalfFrame(chain, picture.bgr, picture.width, picture.height);
+    if (g_copier.Pending()) {
+        // (The copy asked for on an earlier frame, once the graphics card has made it: the game never waits for it.)
+        Picture picture;
+        if (!g_copier.Take(picture.frame)) {
+            if (g_copier.Pending()) return;  // (not made yet)
+            InterlockedIncrement(&g_failed);
+        } else if (g_name[0]) {
+            snprintf(picture.path, sizeof picture.path, "%sshots\\film\\%s\\f%05d.jpg", folder, g_name, ++g_number);
+            EnterCriticalSection(&g_lock);
+            g_waiting.push_back(std::move(picture));
+            LeaveCriticalSection(&g_lock);
+            ++g_taken;
+            SetEvent(g_wake);
+        }
+    } else if (now - g_lastFrame >= g_everyMs) {
+        g_lastFrame = now;
+        EnterCriticalSection(&g_lock);
+        const bool full = g_waiting.size() >= kWaitingMost;
+        LeaveCriticalSection(&g_lock);
+        if (full) ++g_dropped;  // (the writer is behind: no copy)
+        else if (!g_copier.Start(chain)) InterlockedIncrement(&g_failed);
+    } else {
+        return;
+    }
     QueryPerformanceCounter(&to);
     QueryPerformanceFrequency(&rate);
     g_grabMs += 1000.0 * double(to.QuadPart - from.QuadPart) / double(rate.QuadPart);
-    if (!got) {
-        InterlockedIncrement(&g_failed);
-        return;
-    }
-    snprintf(picture.path, sizeof picture.path, "%sshots\\film\\%s\\f%05d.jpg", folder, g_name, ++g_number);
-    EnterCriticalSection(&g_lock);
-    g_waiting.push_back(std::move(picture));
-    LeaveCriticalSection(&g_lock);
-    ++g_taken;
-    SetEvent(g_wake);
     if (now - g_lastReport >= kReportEveryMs) {
         if (g_lastReport) {
-            Log("film '%s': %ld picture(s) taken, %ld dropped (the writer was behind), %ld not written; copying a frame took %.1f ms on average", g_name,
+            Log("film '%s': %ld picture(s) taken, %ld dropped (the writer was behind), %ld not written; the game spent %.1f ms a picture on them", g_name,
                 g_taken, g_dropped, static_cast<long>(g_failed), g_taken ? g_grabMs / double(g_taken) : 0.0);
         }
         g_lastReport = now;
