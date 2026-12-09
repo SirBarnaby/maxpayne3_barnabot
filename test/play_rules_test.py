@@ -1,0 +1,84 @@
+#!/usr/bin/env python3
+"""Max Payne 3 KEX: the faults the owner reported on 2026-12-09 stay fixed (a check of the logic library's code).
+
+The owner's own game of 2026-12-07 counted 153 standing bursts in 9 minutes, 16 of 46 hits from out of sight not
+answered, every death screen mark on the same spot of the right hip, and New York Minute bots on the single best
+weapon of their kind. This reads the code and fails when:
+
+  - a skill above Fugitive stands for a burst by choice (kMindSkills' first column), or a skill from Dead on Arrival
+    up does not always turn on a shooter it did not see (its flick column under 100);
+  - the A-D strafing leg or the count of fighting bots standing still while firing is gone;
+  - the death record is given the body's own place instead of the hit's (DeathRecordHit must use RecordPlace);
+  - Bullet Time is kept back because of who the opponent is (a test of slot 0, the human, in its case);
+  - the strong bots' weapon choice takes the single best of its kind again (WeaponWanted must use WeaponTakenBy);
+  - the spectate film's lab player is not left out of the bots' targets, or the film's request file is written
+    outside the spectate code.
+
+Usage:  play_rules_test.py   (from anywhere; exit status 0 when all is well)
+"""
+from __future__ import annotations
+
+import re
+import sys
+
+from code_reading import ROOT, all_sources, body_of
+
+
+def mind_rows(text: str) -> list[list[str]]:
+    block = re.search(r"const MindSkill kMindSkills\[\] = \{(.*?)\n\};", text, re.S)
+    if not block:
+        return []
+    return [re.findall(r"[\d.]+f?", row.split("//")[0]) for row in re.findall(r"^\s*\{([^}]*)\},", block.group(1), re.M)]
+
+
+def check() -> list[str]:
+    problems: list[str] = []
+    mind = (ROOT / "mind.inc").read_text()
+    rows = mind_rows(mind)
+    if len(rows) != 6:
+        problems.append(f"mind.inc: kMindSkills has {len(rows)} rows, 6 expected")
+    for skill, row in enumerate(rows):
+        stand, flick = int(row[0]), int(row[8])
+        if skill > 0 and stand:
+            problems.append(f"mind.inc: skill {skill} stands for a burst in {stand}% of its legs (owner 2026-12-09: the movement never stops)")
+        if skill >= 2 and flick < 100:
+            problems.append(f"mind.inc: skill {skill} turns on an unseen shooter only {flick}% of the time")
+    for needed in ("kStrafePct", "strafeLegs", "stillFiringMs", "heldTurns"):
+        if needed not in mind:
+            problems.append(f"mind.inc: {needed} is gone (A-D strafing, the still-while-firing count, held shots turning the body)")
+    damage = (ROOT / "damage.inc").read_text()
+    record = body_of(damage, "void DeathRecordHit(")
+    if "RecordPlace(" not in record or re.search(r"Spot at = Where\(thread, player\)", record):
+        problems.append("damage.inc: DeathRecordHit must give the game the hit's own place (RecordPlace), not the body's")
+    toolkit = (ROOT / "toolkit.inc").read_text()
+    bt = re.search(r"case Burst::BulletTime:(.*?)break;", toolkit, re.S)
+    if not bt or re.search(r"target != 0|Against\(member, 0\)", bt.group(1)):
+        problems.append("toolkit.inc: Bullet Time is chosen by who the opponent is (it is for the bot's own good)")
+    squad = (ROOT / "squad.cpp").read_text()
+    wanted = body_of(squad, "const Weapon* WeaponWanted(")
+    if "WeaponTakenBy(" not in wanted or "kMetaPicks" not in wanted:
+        problems.append("squad.cpp: WeaponWanted no longer spreads the strong bots over the best few weapons")
+    if not re.search(r'slot == 0 && HumanOutOfPlay\(\)\) continue;', squad):
+        problems.append("squad.cpp: the spectate film's lab player is not left out of the bots' targets")
+    for path in all_sources():
+        if path.name in ("spectate.inc", "film.cpp") or not re.search(r'L?"MP3Kex\.film"', path.read_text()):
+            continue
+        problems.append(f"{path.name}: names MP3Kex.film; only the spectate code (lab word spectate) writes it")
+    spectate = (ROOT / "spectate.inc").read_text()
+    if "bool Spectating() { return g.humanOut && LabOption(\"spectate\"); }" not in spectate:
+        problems.append("spectate.inc: Spectating() must ask for the lab word in a game the lab started (g.humanOut)")
+    if not re.search(r'g\.humanOut = LabGame\(\) && \(LabOption\("showcase"\) \|\| LabOption\("spectate"\)\);', squad):
+        problems.append("squad.cpp: g.humanOut must be set only in a game the lab started (LabGame)")
+    return problems
+
+
+def main() -> int:
+    problems = check()
+    for problem in problems:
+        print(problem)
+    print(f"play_rules_test: {'ok' if not problems else 'FAILED'}: {len(problems)} problem(s)")
+    return 1 if problems else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

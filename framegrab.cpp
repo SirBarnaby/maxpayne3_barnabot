@@ -62,19 +62,25 @@ bool WriteBmp(const char* path, DXGI_FORMAT format, const uint8_t* pixels, UINT 
 
 }  // namespace
 
-void SaveFrame(IDXGISwapChain* chain, const char* folder, const char* name) {
+namespace {
+
+// The frame copied where the processor can read it, and mapped: the caller reads `map` and then calls Done.
+struct MappedFrame {
     ID3D11Texture2D *back = nullptr, *flat = nullptr, *copy = nullptr;
     ID3D11Device* device = nullptr;
     ID3D11DeviceContext* context = nullptr;
-    do {
+    D3D11_TEXTURE2D_DESC desc{};
+    D3D11_MAPPED_SUBRESOURCE map{};
+    bool mapped = false;
+    const char* why = nullptr;  // (why it could not be read, when it could not)
+    explicit MappedFrame(IDXGISwapChain* chain) {
         if (FAILED(chain->GetBuffer(0, __uuidof(ID3D11Texture2D), reinterpret_cast<void**>(&back))) || !back) {
-            Log("picture '%s': the frame is not a Direct3D 11 one", name);
-            break;
+            why = "the frame is not a Direct3D 11 one";
+            return;
         }
         back->GetDevice(&device);
-        if (!device) break;
+        if (!device) return;
         device->GetImmediateContext(&context);
-        D3D11_TEXTURE2D_DESC desc;
         back->GetDesc(&desc);
         ID3D11Texture2D* source = back;
         if (desc.SampleDesc.Count > 1) {
@@ -83,7 +89,7 @@ void SaveFrame(IDXGISwapChain* chain, const char* folder, const char* name) {
             one.Usage = D3D11_USAGE_DEFAULT;
             one.BindFlags = D3D11_BIND_RENDER_TARGET;
             one.CPUAccessFlags = 0, one.MiscFlags = 0;
-            if (FAILED(device->CreateTexture2D(&one, nullptr, &flat))) break;
+            if (FAILED(device->CreateTexture2D(&one, nullptr, &flat))) return;
             context->ResolveSubresource(flat, 0, back, 0, desc.Format);
             source = flat;
         }
@@ -93,21 +99,55 @@ void SaveFrame(IDXGISwapChain* chain, const char* folder, const char* name) {
         staging.BindFlags = 0, staging.MiscFlags = 0;
         staging.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         if (FAILED(device->CreateTexture2D(&staging, nullptr, &copy))) {
-            Log("picture '%s': no copy of the frame could be made (format %d)", name, int(desc.Format));
-            break;
+            why = "no copy of the frame could be made";
+            return;
         }
         context->CopyResource(copy, source);
-        D3D11_MAPPED_SUBRESOURCE map;
-        if (FAILED(context->Map(copy, 0, D3D11_MAP_READ, 0, &map))) break;
-        char path[MAX_PATH + 80];
-        snprintf(path, sizeof path, "%sshots", folder);
-        CreateDirectoryA(path, nullptr);
-        snprintf(path, sizeof path, "%sshots\\%s.bmp", folder, name);
-        const bool ok = WriteBmp(path, desc.Format, static_cast<const uint8_t*>(map.pData), map.RowPitch, desc.Width, desc.Height);
-        context->Unmap(copy, 0);
-        Log("picture '%s': %ux%u, format %d, %s", name, desc.Width, desc.Height, int(desc.Format), ok ? "saved" : "NOT saved");
-    } while (false);
-    Release(copy), Release(flat), Release(context), Release(device), Release(back);
+        mapped = SUCCEEDED(context->Map(copy, 0, D3D11_MAP_READ, 0, &map));
+    }
+    ~MappedFrame() {
+        if (mapped) context->Unmap(copy, 0);
+        Release(copy), Release(flat), Release(context), Release(device), Release(back);
+    }
+    MappedFrame(const MappedFrame&) = delete;
+    MappedFrame& operator=(const MappedFrame&) = delete;
+};
+
+}  // namespace
+
+bool GrabHalfFrame(IDXGISwapChain* chain, std::vector<uint8_t>& out, UINT& width, UINT& height) {
+    MappedFrame frame(chain);
+    if (!frame.mapped) return false;
+    width = frame.desc.Width / 2, height = frame.desc.Height / 2;
+    out.resize(size_t(width) * height * 3);
+    const auto* pixels = static_cast<const uint8_t*>(frame.map.pData);
+    for (UINT y = 0; y < height; ++y) {
+        const uint8_t* top = pixels + size_t(frame.map.RowPitch) * (2 * y);
+        const uint8_t* bottom = top + frame.map.RowPitch;
+        uint8_t* row = &out[size_t(width) * 3 * y];
+        for (UINT x = 0; x < width; ++x) {
+            // (The mean of the 2x2 pixels the half-size pixel stands for.)
+            uint8_t a[3], b[3], c[3], d[3];
+            ToBgr(frame.desc.Format, top + 8 * x, a), ToBgr(frame.desc.Format, top + 8 * x + 4, b);
+            ToBgr(frame.desc.Format, bottom + 8 * x, c), ToBgr(frame.desc.Format, bottom + 8 * x + 4, d);
+            for (int k = 0; k < 3; ++k) row[3 * x + k] = uint8_t((a[k] + b[k] + c[k] + d[k] + 2) / 4);
+        }
+    }
+    return true;
+}
+
+void SaveFrame(IDXGISwapChain* chain, const char* folder, const char* name) {
+    MappedFrame frame(chain);
+    if (!frame.mapped) {
+        if (frame.why) Log("picture '%s': %s (format %d)", name, frame.why, int(frame.desc.Format));
+        return;
+    }
+    char path[MAX_PATH + 80];
+    snprintf(path, sizeof path, "%sshots", folder);
+    CreateDirectoryA(path, nullptr);
+    snprintf(path, sizeof path, "%sshots\\%s.bmp", folder, name);
+    const bool ok = WriteBmp(path, frame.desc.Format, static_cast<const uint8_t*>(frame.map.pData), frame.map.RowPitch, frame.desc.Width, frame.desc.Height);
+    Log("picture '%s': %ux%u, format %d, %s", name, frame.desc.Width, frame.desc.Height, int(frame.desc.Format), ok ? "saved" : "NOT saved");
 }
 
 

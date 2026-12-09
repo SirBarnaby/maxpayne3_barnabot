@@ -131,20 +131,27 @@ const uint32_t kAddShot = 0x830960;  // cdecl (victim, shooter, damage, part, co
 const char kAddShotBytes[] = "55 8B EC 83 E4 F0 51 83 7D 0C 00 53 8B 5D 08 56 57 0F 85 08 01 00 00 80 BB ?? ?? ??";
 const uint32_t kGameClock = 0x146C454;  // the game's own clock in ms, as its shot records take it (read only)
 const uint32_t kRecordDamagedByPed = 0xEA58F6FB, kRecordClearDamageEntity = 0xBDB4D36B, kSlotToPlayerNumber = 0x18E183E8;
-// The game's parts of the body for the record, by how high the hit sat (legs, hips, chest, head). Lab r358 (hitmarkdrill,
-// deathshot): part 1 marks the upper leg on the dead screen's figure, part 0 marks nothing; chest and head are guesses
-// still.
-const int kRecordPart[4] = {1, 1, 8, 10};
+// Where the dead screen's figure marks a hit is the hit's own place in the world: the game's damage code hands its
+// record the bullet's hit point (exe 0x63A360 and 0x6788A9 call the record's writer 0xC30D90 with it), and the record
+// keeps it in eighths of a metre (0xC30AC0). Its part number is 1 at both of the game's own calls. The plugin handed
+// it the body's own place for every hit until 2026-12-09, so every mark sat on the same spot of the right hip
+// (owner: "It shows only right leg damage, and always in the same spot"). Now: the hit bone's place, a few centimetres
+// either way as bullets land, or the chest when the game names no bone.
+const int kRecordPartGame = 1;
+const float kRecordChestUp = 0.35f, kRecordScatter = 0.06f;
 const unsigned long kDeathShotMs = 2500;
 
-int RecordPart(void* thread, uint32_t player, int bone) {
-    if (LabOption("hitmarkdrill")) return g.dm.humanDeaths % 21;
-    if (IsHeadBone(bone)) return kRecordPart[3];
-    if (bone < 0) return kRecordPart[2];
-    const CommandResult at = Call(thread, kGetPedBoneCoords, player, bone, 0.0f, 0.0f, 0.0f);
-    if (!at.ok) return kRecordPart[2];
-    const float up = at.Float(2) - Where(thread, player).z;
-    return up > 0.45f ? kRecordPart[3] : up > 0.1f ? kRecordPart[2] : up > -0.15f ? kRecordPart[1] : kRecordPart[0];
+int RecordPart() { return LabOption("hitmarkdrill") ? g.dm.humanDeaths % 21 : kRecordPartGame; }
+
+Spot RecordPlace(void* thread, uint32_t player, int bone) {
+    const Spot body = Where(thread, player);
+    Spot at{body.x, body.y, body.z + kRecordChestUp};
+    if (bone >= 0) {
+        const CommandResult hit = Call(thread, kGetPedBoneCoords, player, bone, 0.0f, 0.0f, 0.0f);
+        if (hit.ok && std::isfinite(hit.Float(0)) && Between(Spot{hit.Float(0), hit.Float(1), hit.Float(2)}, body) < 1.5f) at = Spot{hit.Float(0), hit.Float(1), hit.Float(2)};
+    }
+    const auto scatter = [] { return ((float)Dice(1001) / 1000.0f - 0.5f) * 2.0f * kRecordScatter; };
+    return Spot{at.x + scatter(), at.y + scatter(), at.z + scatter()};
 }
 
 void DeathRecordHit(void* thread, uint32_t player, int lost, int bone) {
@@ -165,26 +172,36 @@ void DeathRecordHit(void* thread, uint32_t player, int lost, int bone) {
     }
     const CommandResult number = Call(thread, kSlotToPlayerNumber, 0u);
     const uint32_t victim = number.ok && number.Int() >= 0 && number.Int() < 32 ? (uint32_t)number.Int() : 0;
-    const Spot at = Where(thread, player);
+    const Spot at = RecordPlace(thread, player, bone);
     alignas(16) float place[4] = {at.x, at.y, at.z, 0.0f};
-    const int part = RecordPart(thread, player, bone);
+    const int part = RecordPart();
     ((AddShotFn)add)(victim, shooter, (float)lost, part, place, 1, bot->weapon ? bot->weapon->hash : 0, clock, 0);
     if (++g.dm.recorded <= 3 || LabOption("hitmarkdrill")) {
-        Log("squad: %s's hit on the human (%d, part %d) is in the game's record (player number %u)", bot->name, lost, part, (unsigned)victim);
+        const Spot body = Where(thread, player);
+        Log("squad: %s's hit on the human (%d, part %d, bone %d, %+.2f m up from the body's place) is in the game's record (player number %u)", bot->name, lost, part,
+            bone, at.z - body.z, (unsigned)victim);
+    }
+}
+
+// A lab request file next to the plugin, for the loader: `text` written into it, or the file taken away (nullptr).
+// Only in a game the lab started: MP3Kex.shot (a picture: LabShot) and MP3Kex.film (footage: spectate.inc).
+void LabRequest(const wchar_t* file, const char* text) {
+    if (!LabGame()) return;
+    wchar_t path[260];
+    LogicFile(file, path);
+    if (!text) {
+        _wremove(path);
+        return;
+    }
+    if (FILE* f = _wfopen(path, L"wb")) {
+        fputs(text, f);
+        fclose(f);
     }
 }
 
 // A lab picture (the plugin's own picture file, MP3Kex.shot: frameshot.cpp takes it at the next frame). Only lab words
 // in a game the lab started call this (deathshot here, coverdrill in cover.inc); never in the owner's game.
-void LabShot(const char* name) {
-    if (!LabGame()) return;
-    wchar_t path[260];
-    LogicFile(L"MP3Kex.shot", path);
-    if (FILE* f = _wfopen(path, L"wb")) {
-        fputs(name, f);
-        fclose(f);
-    }
-}
+void LabShot(const char* name) { LabRequest(L"MP3Kex.shot", name); }
 
 // The human's hits, for the game's record; lab word dmglog: also their log and the human's top speed.
 void DamageWatchHuman(void* thread, uint32_t player, unsigned long now) {

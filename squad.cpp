@@ -44,7 +44,7 @@ const uint32_t kNetworkGetGameMode = 0x542F6097, kLobbyGetOptionValue = 0xFD0AF1
 const uint32_t kSpawnGrenade = 0x34E8E337, kGrenade = 0xE973717C;  // (body, weapon, x, y, z, fuse seconds): the mode script's own way to make a live grenade
 const uint32_t kTaskGoToCoordWhileAimingAtPed = 0x19E32C2E, kSetPedShootRate = 0xFB301746;
 const uint32_t kTaskCombatMoveToCoverCoords = 0xC219CD65, kIsPedInCover = 0x972C5A8B;  // (body, x, y, z, the opponent)
-const uint32_t kIsPedShooting = 0xE7C3405E;
+const uint32_t kIsPedShooting = 0xE7C3405E, kSetPedInvincible = 0x1FC771E2;
 const uint32_t kIsPlayerTargettingAnything = 0x456DB50D, kIsPlayerTargettingPed = 0xDBE470DD;  // (player) (player, body)
 const uint32_t kTaskGoToCoordWhileShooting = 0x424FED42;  // (body, x, y, z, number, float, float, opponent, yes/no)
 // How a fighter fires: its own pattern (on/off), shots in a burst (from, to), seconds between two shots and between
@@ -853,6 +853,7 @@ struct Squad {
     Spot deadEnds[kDeadEnds];  // where exploring runs got stuck, newest over oldest
     int deadEndCount = 0;
     bool parade = false;  // lab aid: no fighting, the bots line up in front of the human (to look at them)
+    bool humanOut = false;  // lab words showcase and spectate: the lab's own player is out of play (HumanOutOfPlay)
     bool bulletClock = false;  // lab aid: the bots' bullets timed against the game's own fire (mind.inc BulletClockFrame)
     // The factors the game's fire multiplies a gun's bullet speed by (MatchBulletSpeed): the human's body's, and the
     // one the game gives a bot's new body before it is raised; -1 until read. Said in the log once a match, and once
@@ -944,7 +945,13 @@ Squad g;
 
 // Lab word showcase (cover.inc): pictures of the first of each of what a player can do, as bots do it in a match.
 enum ShowWhat { kShowCover, kShowBlind, kShowVault, kShowClimb, kShowDodge, kShowRoll, kShowMelee, kShowGrenade, kShowKinds };
+// A bot's move a player can see (cover pose, blindfire, vault, climb, shootdodge, roll, strike, throw), from where it
+// starts: for the lab's showcase pictures and the spectate film's match log (cover.inc, spectate.inc).
 void LabShowcase(const Member& member, ShowWhat what, unsigned long now);
+// Lab words showcase and spectate: the lab's own player is out of play, so no bot sees, hears, aims at or hides from it
+// (set at a match's start: g.humanOut). The spectate film's events in game words (spectate.inc).
+bool HumanOutOfPlay();
+void SpecEvent(const Member& member, const char* text);
 
 // Whether a part of the brain that 2.0 changed works as 1.2.0's did: all of them with the setting brain = classic,
 // one at a time with that part's lab word (to compare the two).
@@ -1247,6 +1254,14 @@ bool WeaponAllowed(const Member& member, int index) {
     return g.tk.notLoaded[index] < kNotLoadedGivesUp && (LabOption("anyrank") || LevelOf(member.skill, member.name) >= kWeapons[index].rank);
 }
 
+// How many other bots of the match carry weapon `index` now (for the strong ones' variety).
+const int kMetaPicks = 4, kSameWeaponMost = 2, kOtherKindPct = 15;
+int WeaponTakenBy(const Member& member, int index) {
+    int taken = 0;
+    for (int i = 0; i < g.count; ++i) taken += &g.members[i] != &member && g.members[i].weapon == &kWeapons[index];
+    return taken;
+}
+
 // A bot of the lowest two skills has a low level and carries what a new player has: a pistol or a small gun. The
 // others carry the kind their persona likes, or the kind they have changed to (KitAfterDeath); a marksman its best
 // sniper rifle. Only what its level has.
@@ -1263,15 +1278,32 @@ const Weapon* WeaponWanted(const Member& member) {
         }
         if (best) return best;
     }
-    // The strongest two skills mostly take what good players take (the best of its kind that its level has); the
-    // weakest two now and then take whatever they fancy, good or not.
+    // The strongest two skills mostly take what good players take: one of the best few of its kind that its level has,
+    // the better the likelier, and now and then the best of another kind; never more than kSameWeaponMost bots of the
+    // match on one weapon (owner 2026-12-09: "Even New York Minute bots should have more varied loadouts. They can get
+    // metaish, but still varied"; before, three in four took the single best of their kind). The weakest two now and
+    // then take whatever they fancy, good or not.
     const int skill = member.skill - kSkills;
-    if (skill >= 4 && Dice(100) < 75) {
-        int best = -1;
-        for (int i = 1; i < kWeaponCount; ++i) {
-            if (WeaponAllowed(member, i) && (any || KitOf(kWeapons[i]) == kit) && (best < 0 || kMeta[i] > kMeta[best])) best = i;
+    if (skill >= 4 && Dice(100) < 80) {
+        const bool otherKind = Dice(100) < kOtherKindPct;
+        int picks[kWeaponCount], count = 0;
+        // (Its own kind, or another; any kind when that found nothing free.)
+        for (int round = 0; round < 2 && !count; ++round) {
+            for (int i = 1; i < kWeaponCount; ++i) {
+                const bool kindFits = any || round == 1 || (KitOf(kWeapons[i]) == kit) != otherKind;
+                if (WeaponAllowed(member, i) && kindFits && WeaponTakenBy(member, i) < kSameWeaponMost) picks[count++] = i;
+            }
         }
-        if (best > 0) return &kWeapons[best];
+        const int top = std::min(count, kMetaPicks);
+        std::partial_sort(picks, picks + top, picks + count, [](int a, int b) { return kMeta[a] > kMeta[b]; });
+        count = top;
+        int total = 0;
+        for (int i = 0; i < count; ++i) total += kMeta[picks[i]] * kMeta[picks[i]];
+        int roll = total ? (int)Dice((uint32_t)total) : 0;
+        for (int i = 0; i < count; ++i) {
+            roll -= kMeta[picks[i]] * kMeta[picks[i]];
+            if (roll < 0) return &kWeapons[picks[i]];
+        }
     }
     if (skill <= 1 && Dice(100) < 30) {
         const int start = (int)Dice((uint32_t)others);
@@ -1920,7 +1952,7 @@ uint32_t ChooseTarget(void* thread, Member& member, uint32_t handle, const Spot&
         if (huntMe && slot != 0) continue;
         // (Lab word showcase: the human is nobody's target, so the bots fight each other the way they would and the
         // pictures, taken from the human's fighter put beside a bot, show that, not a bot turned on the camera: r370c.)
-        if (slot == 0 && LabOption("showcase")) continue;
+        if (slot == 0 && HumanOutOfPlay()) continue;
         if (team >= 0 && info.team == team && !(g.openSeason && team == 0) && !(paranoid && slot != 0 && IsOurs(slot))) {  // a team mate
             const uint32_t mate = BridgeSlotHandle(slot);
             if (Living(thread, mate) && Between(Where(thread, mate), here) <= kFriendNear) ++member.friendsNear;
@@ -2724,7 +2756,7 @@ bool Unstick(void* thread, Member& member, uint32_t handle, bool onRoute, unsign
         const Spot to = WalkMapSpot(onto);
         // While the human looks on, a body is not moved by hand the first time: it walks to that point (away from
         // what holds it, with luck). Only when that did not help either is it set there.
-        const bool watched = !farther && g.player && Living(thread, g.player) && Call(thread, kHasPedClearLosToPed, g.player, handle).Bool();
+        const bool watched = !farther && g.player && !HumanOutOfPlay() && Living(thread, g.player) && Call(thread, kHasPedClearLosToPed, g.player, handle).Bool();
         Log("squad: %s is wedged at (%.1f, %.1f, %.1f) and %s the walk map point %.1f m away%s", member.name, here.x, here.y, here.z,
             watched ? "walks to" : "is set on", Between(here, to), farther ? " (the last one, nearer by, did not help)" : watched ? " (the human can see it)" : "");
         Call(thread, kClearPedTasksImmediately, handle);
@@ -3464,6 +3496,7 @@ void Painkiller(void* thread, Member& member, uint32_t handle, unsigned long now
     if (member.pills <= 0 || member.special || member.health <= kHealthNone || member.health >= kPillBelow || now - member.hurtAt < kPillAfterMs) return;
     --member.pills;
     Log("squad: %s takes a painkiller (health %d; %d left)", member.name, member.health, member.pills);
+    SpecEvent(member, "took a painkiller");
     member.health = kFullHealth;
     Call(thread, kSetPedHealth, handle, kFullHealth, 0);
 }
@@ -3501,6 +3534,7 @@ bool Loot(void* thread, Member& member, uint32_t handle, const Spot& here, unsig
     ToolkitAdrenaline(member, kAdrenalineLoot);
     Call(thread, kAddAmmoToPed, handle, member.weapon->hash, kStartAmmo / 2, 0);
     Log("squad: %s takes a painkiller and bullets from where a fighter fell", member.name);
+    SpecEvent(member, "looted a body (painkiller, bullets)");
     member.doing = Doing::Nothing;
     return false;
 }
@@ -3938,7 +3972,7 @@ bool GoesNowhere(void* thread, Member& member, uint32_t handle, const Spot& here
         return false;
     }
     if (now - member.nowhereSince < kNowhereMs || g.placeCount < 2 || LabOption("nonowhere")) return false;
-    const bool watched = g.player && Living(thread, g.player);
+    const bool watched = g.player && !HumanOutOfPlay() && Living(thread, g.player);
     if (watched && Call(thread, kHasPedClearLosToPed, g.player, handle).Bool()) return false;
     const Spot* to = nullptr;
     for (int i = 0; i < 8 && !to; ++i) {
@@ -4367,6 +4401,7 @@ bool Hides(void* thread, Member& member, uint32_t handle, const Spot& here, uint
 #include "modes.inc"
 #include "mind.inc"
 #include "cover.inc"
+#include "spectate.inc"
 #include "trace.inc"
 
 const double kSlowThinkMs = 15.0;  // a think that takes this long is told of in the log (most take 1 to 6 ms)
@@ -5284,6 +5319,7 @@ void Tally(void* thread, unsigned long now) {
         BanterKill(killer, BridgeBotName(killer), victims[i], BridgeBotName(victims[i]), now);
         BrainKill(killer, victims[i], fellKnown[i] ? &fell[i] : nullptr, killerThere ? &killerAt : nullptr);
         TraceKill(killer, victims[i], now);
+        SpecKill(killer, victims[i]);
         if (winner) ToolkitKill(thread, *winner, fellKnown[i] ? &fell[i] : nullptr, now);
         // (The human has the first player slot.)
         if (winner && victims[i] == 0) ++g_records[winner->who - kCharacters].won, g_recordsChanged = true;
@@ -5531,6 +5567,7 @@ void SquadFrame(void* thread, unsigned long now) {
     TraceFrame(thread, now);
     CarryFrame(thread, now);
     MindFrame(thread, now);
+    SpectateFrame(thread, now);
 }
 
 void SquadWork(void* thread, unsigned long now) {
@@ -5541,6 +5578,7 @@ void SquadWork(void* thread, unsigned long now) {
         Log("squad: the mode script was quiet for %lu s%s, so that match is over (%d bot(s) were in)", (now - g.lastWork) / 1000,
             LobbyVisits() != g.lobbyVisits ? " and the lobby was back" : "", g.count);
         Summary();
+        SpectateEnd(thread);
         BridgeMatchOver();
         WalkMapSave();
         CoverMapSave();
@@ -5559,6 +5597,7 @@ void SquadWork(void* thread, unsigned long now) {
     g.lastWork = now;
     if (BridgeLeaving()) {
         ToolkitSlowMotionOff(thread, false, "the player leaves");
+        if (g_spec.film[0]) SpectateEnd(thread);
         return;
     }
     LabFollow(thread, now);
@@ -5575,6 +5614,7 @@ void SquadWork(void* thread, unsigned long now) {
         g.wanted = SquadWanted();
         g.dice = (uint32_t)now;
         g.parade = LabOption("parade");
+        g.humanOut = LabGame() && (LabOption("showcase") || LabOption("spectate"));
         g.bulletClock = LabOption("bulletclock");
         g.learn = LabOption("learn");
         WalkMapChecking(g.learn);
@@ -5654,7 +5694,6 @@ void SquadWork(void* thread, unsigned long now) {
         const int health = Call(thread, kGetPedHealth, player).Int();
         if (health > 0 && health < 150) Call(thread, kSetPedHealthLab, player, 200, 0);
         // (Lab word humangod: no hit takes the human down either, so a sniper's one shot does not end a picture run: r361.)
-        const uint32_t kSetPedInvincible = 0x1FC771E2;
         if (health > 0 && LabOption("humangod")) Call(thread, kSetPedInvincible, player, 1);
     }
     // Lab aid "botslive": the same for the bots (to see a partner free a captured human in Dead Men Walking).
@@ -5719,6 +5758,7 @@ void SquadWork(void* thread, unsigned long now) {
     ToolkitFlightTick(thread, now);
     CoverDrillTick(thread, player, now);
     ShowcaseTick(thread, player, now);
+    SpectateTick(thread, player, now);
     if (!g.md.coop) BrainTick(thread, now);  // (no teams of bots and opponents in co-op)
     ModesTick(thread, now);
     LooksWork(thread, now);

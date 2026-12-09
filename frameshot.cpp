@@ -9,6 +9,7 @@
 #include <cstring>
 #include <vector>
 
+#include "film.h"
 #include "framegrab.h"
 #include "gamecode.h"
 #include "lab.h"
@@ -96,6 +97,7 @@ HRESULT STDMETHODCALLTYPE PresentHook(IDXGISwapChain* chain, UINT sync, UINT fla
         CheckRequest();
         if (g_wanted[0]) g_wantedSince = now, g_wantedFrames = 0;
     }
+    if (!asking) FilmFrame(chain, g_folder);
     // A covered game shows only black frames. While a picture is wanted it is told it is not covered (below), and the
     // picture is taken a few frames later, when it has drawn its real picture again.
     if (g_wanted[0]) {

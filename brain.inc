@@ -974,7 +974,7 @@ void FallBackPartner(Member& member, const Spot& to, uint32_t threat, unsigned l
 const unsigned long kHumanAimsMs = kHitAlertsMs;  // a bot aimed at stays alerted this long (as long as after a hit)
 void HumanLook(void* thread, unsigned long now) {
     BrainMatch& b = g.br;
-    if (now - b.humanLook < 500 || !g.player || !Living(thread, g.player)) return;
+    if (now - b.humanLook < 500 || !g.player || HumanOutOfPlay() || !Living(thread, g.player)) return;
     b.humanLook = now;
     const int team = TeamOf(0);
     const bool teams = TeamGame(team);

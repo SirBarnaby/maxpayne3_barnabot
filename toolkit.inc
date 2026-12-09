@@ -592,7 +592,7 @@ void EndBurst(void* thread, Member& member, uint32_t handle) {
 // until the Burst ends, at most kSlowMotionMostMs. True when it did so now.
 bool BulletTimeOnHuman(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
     Kit& kit = member.tk;
-    if (kit.btOnHuman || g.tk.slowMotionUntil || LabOption("nobtslow") || !g.player || !Living(thread, g.player) || !Against(member, 0)) return false;
+    if (kit.btOnHuman || g.tk.slowMotionUntil || LabOption("nobtslow") || HumanOutOfPlay() || !g.player || !Living(thread, g.player) || !Against(member, 0)) return false;
     if (!LabOption("btslowany") &&
         (Between(Where(thread, g.player), here) > kBulletTimeReach || !Call(thread, kHasPedClearLosToPed, handle, g.player).Bool())) return false;
     kit.btOnHuman = true;
@@ -723,6 +723,11 @@ void StartBurst(void* thread, Member& member, uint32_t handle, const Spot& here,
     if (game && LabOption("burstshot") && g.dm.burstShots < 6) g.dm.burstShotAt = now + 700;
     Log("squad: %s uses %s, level %d (%.1f adrenaline left; %d other(s) touched; %s)", member.name, kind.name, level, kit.adrenaline, touched,
         game ? "the game plays it too" : "the plugin's alone");
+    {
+        char text[48];
+        snprintf(text, sizeof text, "used the Burst %s, level %d", kind.name, level);
+        SpecEvent(member, text);
+    }
     char text[48];
     snprintf(text, sizeof text, "%s!", kind.name);
     BanterCallout(member.slot, text, teams && !g.deathmatch, now);
@@ -759,10 +764,10 @@ void ToolkitBurst(void* thread, Member& member, uint32_t handle, const Spot& her
     bool wants = false, urgent = false;
     switch (kit.burst) {
         case Burst::BulletTime:
-            // (Kept for the human, as a player keeps it for the one who matters: on another bot only when in trouble.)
+            // (For the bot's own good in the fight it is in, whoever that is against: owner 2026-12-09, "the bursts ...
+            // should be for the benefit of AI, solely". It was kept for the human before.)
             wants = fight && member.lastDistance <= member.weapon->shootWithin * 1.5f;
             urgent = wants && (well < 0.4f || member.foesSeen >= 2);
-            if (wants && target != 0 && !urgent && g.player && Against(member, 0) && !LabOption("btanyone")) wants = false;
             break;
         case Burst::Paranoia: wants = fight && member.foesSeen >= 2; break;
         case Burst::Sneaky:

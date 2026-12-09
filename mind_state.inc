@@ -117,6 +117,10 @@ struct MindMatch {
     int stands = 0, standsFired = 0, standRounds = 0, standLooks = 0;
     unsigned long standMs = 0;
     int taps = 0, tapsFired = 0, tapRounds = 0, tapsUnderFire = 0;  // (the last: head shots not taken, the bot under fire)
+    // (2026-12-09: head shots at range taken on the move, A-D strafing legs, short bursts boxed in, legs cut for a held
+    // shot so the next leg turns the body, and seconds a fighting bot stood still while it fired, looked at each frame.)
+    int tapsMoving = 0, strafeLegs = 0, boxedIn = 0, heldTurns = 0;
+    unsigned long stillFiringMs = 0, fightingMs = 0;
     bool tapOff = false;
     MindWay way = kWayRunGun;           // the way in use
     bool wayJudged[kWayCount] = {};

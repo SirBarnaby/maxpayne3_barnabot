@@ -38,11 +38,15 @@ const DiveWay kDiveWays[] = {{"left", 0, 1}, {"right", 0, -1}, {"fwd", 1, 0}, {"
 const int kDiveWayCount = (int)(sizeof kDiveWays / sizeof kDiveWays[0]);
 const char* const kGetupWays[] = {"fwd", "left", "right", "backleft", "backright"};
 
-const int kDiveChance[] = {2, 3, 6, 9, 12, 16};  // in a hundred, each think while it may dive (the weakest seldom: dumber, not without it)
+// (2026-12-09, owner: "Prone should be rare. Perhaps bots can have a threshold of when to deem a prone is a good idea":
+// about 40% fewer, at most one each 15 s, a shorter time on the ground. Their game of 2026-12-07 had 22 shootdodges
+// and 32 dives asked for in 9 minutes with 7 bots.)
+const int kDiveChance[] = {1, 2, 4, 5, 7, 9};  // in a hundred, each think while it may dive (the weakest seldom: dumber, not without it)
+const float kDiveAdrenaline = 0.5f;  // (in Burst segments)
 static_assert(sizeof kDiveChance / sizeof kDiveChance[0] == kSkillCount, "dive chance per skill");
 const float kDiveFrom = 4.0f, kDiveTo = 24.0f, kDiveRoom = 3.5f, kDiveMoved = 1.5f, kDivePushSpeed = 6.0f, kDivePushLift = 2.6f;
 const float kDiveHigh = 2.2f;  // opponent this much above or below: the launch aimed up or down
-const unsigned long kDiveEveryMs = 9000, kDiveSpacingMs = 1500, kDiveAfterRollMs = 3000, kDiveTickMs = 90, kDiveFireFromMs = 150;
+const unsigned long kDiveEveryMs = 15000, kDiveSpacingMs = 1500, kDiveAfterRollMs = 3000, kDiveTickMs = 90, kDiveFireFromMs = 150;
 const unsigned long kLaunchLeastMs = 450, kLaunchMostMs = 1100, kCrashLeastMs = 350, kCrashMostMs = 1000, kGetupLeastMs = 450, kGetupMostMs = 1400;
 const unsigned long kDiveHoldMost = 5000;  // the bot takes no orders for at most this long
 // The launch clips carry the body (proven on the PC 12-01: 2 to 4 m, a dive into a wall stays put), so a body is
@@ -232,7 +236,10 @@ bool ToolkitDive(void* thread, Member& member, uint32_t handle, const Spot& here
     snprintf(kit.diveClip, sizeof kit.diveClip, "%s", clip);
     // A stronger bot stays down a little longer, still firing.
     const int skill = member.skill - kSkills;
-    kit.diveDownMs = skill >= 4 ? 500 + Dice(700) : skill >= 3 ? 250 + Dice(400) : 150;
+    kit.diveDownMs = skill >= 4 ? 300 + Dice(400) : skill >= 3 ? 200 + Dice(250) : 150;
+    // A shootdodge costs half a Burst segment, as a player's does (the game's multiplayer guide); with less it is a
+    // dive all the same.
+    kit.adrenaline = std::max(0.0f, kit.adrenaline - kDiveAdrenaline);
     kit.rollAt = now;
     member.holdUntil = now + kDiveHoldMost;
     member.lastOrder = 0;

@@ -51,12 +51,15 @@ struct MindSkill {
 };
 const MindSkill kMindSkills[] = {
     // stand  leg ms      step  settle from tap flick  %  spray  look ms     known sprint change entry
-    {45, 1500, 2300, 0.80f, 2600, 30, 0, 900, 55, 900, 3000, 4500, 0, 45, 15, 0},    // Fugitive
-    {25, 1300, 2000, 0.90f, 2000, 40, 0, 700, 70, 1100, 2400, 3800, 10, 60, 30, 0},  // Hard-Boiled
-    {12, 1100, 1800, 1.00f, 1600, 50, 0, 550, 80, 1200, 1800, 3000, 25, 75, 45, 0},  // Dead on Arrival
-    {6, 950, 1600, 1.00f, 1200, 55, 0, 420, 90, 1300, 1400, 2400, 40, 90, 60, 10},   // Hardcore
-    {0, 800, 1400, 1.10f, 900, 60, 15, 320, 100, 1400, 1000, 1900, 55, 100, 75, 30},  // Old School
-    {0, 700, 1250, 1.15f, 700, 65, 25, 250, 100, 1500, 800, 1600, 65, 100, 85, 40},   // New York Minute
+    // (Owner 2026-12-09: "the movement should never stop": a standing leg is a rare habit of the weakest only, and a
+    // hit from out of sight is always answered from Dead on Arrival up. Their game of 2026-12-07 had 153 standing
+    // bursts in 9 minutes and 16 of 46 hits from out of sight not answered.)
+    {8, 1500, 2300, 0.80f, 2600, 30, 0, 900, 80, 900, 3000, 4500, 0, 45, 15, 0},     // Fugitive
+    {0, 1300, 2000, 0.90f, 2000, 40, 0, 700, 90, 1100, 2400, 3800, 10, 60, 30, 0},   // Hard-Boiled
+    {0, 1100, 1800, 1.00f, 1600, 50, 0, 550, 100, 1200, 1800, 3000, 25, 75, 45, 0},  // Dead on Arrival
+    {0, 950, 1600, 1.00f, 1200, 55, 0, 420, 100, 1300, 1400, 2400, 40, 90, 60, 10},  // Hardcore
+    {0, 800, 1400, 1.10f, 900, 60, 15, 320, 100, 1400, 1000, 1900, 55, 100, 75, 30}, // Old School
+    {0, 700, 1250, 1.15f, 700, 65, 25, 250, 100, 1500, 800, 1600, 65, 100, 85, 40},  // New York Minute
 };
 static_assert(sizeof kMindSkills / sizeof kMindSkills[0] == kSkillCount, "one mind per skill");
 
@@ -100,6 +103,19 @@ const int kAdsPct[] = {0, 20, 35, 50, 60, 70};
 static_assert(sizeof kAdsPct / sizeof kAdsPct[0] == kSkillCount, "down the sights per skill");
 const unsigned long kSteadyMs = 2000;  // ... a leg of them at most this long (then it looks again)
 const float kPushAlong = 0.8f;         // a leg while it pushes in on an opponent it has not hurt goes this much toward them
+// A-D strafing (2026-12-09): within this far of an opponent it sees, this often per skill, a leg of 0.45 to 1.1 s
+// straight across the line of fire, at most this far, the same side as the last one this often (in a hundred).
+const float kStrafeTo = 30.0f, kStrafeStepMost = 3.2f;
+const int kStrafePct[] = {20, 35, 50, 60, 65, 70};
+static_assert(sizeof kStrafePct / sizeof kStrafePct[0] == kSkillCount, "strafing per skill");
+const int kStrafeSameSidePct = 22;
+const unsigned long kStrafeLegFromMs = 450, kStrafeLegToMs = 1100;
+const unsigned long kBoxedInMs = 600;  // no room to move: a burst this long at most, then it looks again
+// Return fire (2026-12-09): a shot held back this long while the body has not come round (its leg's aiming task faces
+// elsewhere) ends the leg, and the next leg's aiming task turns it on the opponent.
+const unsigned long kHeldTurnMs = 700;  // (longer than most strafe legs: those end by themselves)
+const unsigned long kStillLookMs = 100;
+const float kStillBodySpeed = 0.4f;
 static_assert(sizeof kUnnoticedPct / sizeof kUnnoticedPct[0] == kSkillCount, "crouched shots at an unaware opponent, per skill");
 // Situation 3: hit by someone it does not see, it gets out of their line to cover this often (the weakest do not).
 const int kEvadeUnseenPct[] = {0, 20, 40, 60, 75, 90};
@@ -342,9 +358,15 @@ void MindStartLeg(void* thread, Member& member, uint32_t handle, const Spot& her
     // not on to the bot: standing to aim at the head while hit or aimed at, bots stood still under fire 8 s a match on
     // level 59 (2026-12-03 lab). Then it fights on the move. Lab word tapunderfire: they stand for them anyway.
     const bool tap = !evading && ms.tapPct && !g.mi.tapOff && !LabOption("notap") && member.lastDistance >= kTapFrom && Dice(100) < (uint32_t)ms.tapPct;
-    if (tap && Alerted(member, target, now) && !LabOption("tapunderfire")) {
+    // (Since 2026-12-09 the head shots at range, the aimed shots at an unaware opponent and a sniper's aim are all taken
+    // on the move, down the sights: the leg below, and the aim model's head shots do the rest. Lab word oldstand: they
+    // stand for them, as before.)
+    const bool oldStand = LabOption("oldstand");
+    const bool standTap = tap && oldStand;
+    if (tap && !standTap) ++g.mi.tapsMoving;
+    if (standTap && Alerted(member, target, now) && !LabOption("tapunderfire")) {
         ++g.mi.tapsUnderFire;
-    } else if (tap) {
+    } else if (standTap) {
         const Spot aim = AimPoint(thread, targetHandle, Where(thread, targetHandle), true);
         ToolkitStand(thread, member, handle);
         Call(thread, kSetPedPerfectAccuracyOverride, handle, 1);
@@ -357,14 +379,16 @@ void MindStartLeg(void* thread, Member& member, uint32_t handle, const Spot& her
     // Situation 2 of the rework: an opponent some way off that has not noticed it (it aims elsewhere), while the bot
     // is not under fire and sees no other: aimed shots from a crouch rather than on the run (the stronger, the more often).
     const bool oldLegs = Classic("oldlegs");  // (1.2.0's legs: no walking straight at, no closing in, standing bursts among several)
-    const bool unnoticed = !evading && member.foesSeen <= 1 && member.lastDistance >= kUnnoticedFrom && !Classic("nosteady") &&
-                           !Alerted(member, target, now) && Dice(100) < (uint32_t)kUnnoticedPct[member.skill - kSkills];
+    const bool steady = !evading && member.foesSeen <= 1 && member.lastDistance >= kUnnoticedFrom && !Classic("nosteady") &&
+                        !Alerted(member, target, now) && Dice(100) < (uint32_t)kUnnoticedPct[member.skill - kSkills];
+    const bool unnoticed = steady && oldStand;
     // A standing burst: the weak ones' habit; one in two legs with the plainest way. Never with several opponents in
     // sight (situation 5: keep moving).
     const bool stepBurst = way == kWayStepBurst;
     const bool longGun = CarriesSniper(member) || KitOf(*member.weapon) == kRifle;
-    const bool ads = !evading && longGun && !LabOption("noads") && member.lastDistance >= kAdsFrom && Dice(100) < (uint32_t)kAdsPct[member.skill - kSkills];
-    const bool sniperAims = ads && CarriesSniper(member) && member.foesSeen <= 1;
+    const bool ads = (!evading && longGun && !LabOption("noads") && member.lastDistance >= kAdsFrom && Dice(100) < (uint32_t)kAdsPct[member.skill - kSkills]) ||
+                     (tap && !standTap) || (steady && !unnoticed);
+    const bool sniperAims = ads && CarriesSniper(member) && member.foesSeen <= 1 && oldStand;
     if (ads) ++g.mi.adsLegs;
     const bool stand = LabOption("standfight") || (g.runAndStun && member.special) || unnoticed || sniperAims ||
                        (!evading && (oldLegs || member.foesSeen <= 1) && (stepBurst ? !mi.stepNext : Dice(100) < (uint32_t)ms.standPct));
@@ -399,6 +423,17 @@ void MindStartLeg(void* thread, Member& member, uint32_t handle, const Spot& her
             if (way == kWayRunGun && !ads) step *= kRunGunStepTimes;  // (it runs, as players do, rather than stepping)
             if (ads) step *= kAdsStepTimes;
             if (evading) along = -0.6f, step *= 1.4f;
+            // A-D strafing while it trades fire at mid range (owner 2026-12-09: "A-D movement patterns are useful when
+            // facing an enemy, and even if they ADS, they should move around"): a short leg across the line of fire,
+            // the other side next, now and then the same side again so the rhythm is not a clock. Lab word nostrafe.
+            const bool strafe = !evading && !walksAt && member.lastClear && member.lastDistance <= kStrafeTo && !LabOption("nostrafe") &&
+                                Dice(100) < (uint32_t)kStrafePct[member.skill - kSkills];
+            if (strafe) {
+                side = Dice(100) < kStrafeSameSidePct ? (mi.legSide ? mi.legSide : 1) : (mi.legSide ? -mi.legSide : (Dice(2) ? 1 : -1));
+                along = std::max(-0.25f, std::min(0.25f, along));
+                step = std::min(step, kStrafeStepMost) * (ads ? 0.8f : 1.0f);
+                ++g.mi.strafeLegs;
+            }
             Spot to{};
             const PlaceFrom from = AcrossPlace(thread, handle, here, there, towardX, towardY, &side, along, step, evading, 4, now, &to);
             if (from == PlaceFrom::Nav) ++g.mi.navLegs;  // (fight legs only, not sprays: MindSummary)
@@ -424,8 +459,8 @@ void MindStartLeg(void* thread, Member& member, uint32_t handle, const Spot& her
                 mi.legWay = way;
                 mi.legTo = to;
                 mi.legSide = side;
-                const unsigned long legMs = MindSpan(ms.legFrom, ms.legTo);
-                mi.legUntil = now + (stepBurst ? kStepBurstStepMs : way == kWayRunGun ? legMs * 3 / 2 : legMs);
+                const unsigned long legMs = strafe ? MindSpan(kStrafeLegFromMs, kStrafeLegToMs) : MindSpan(ms.legFrom, ms.legTo);
+                mi.legUntil = now + (stepBurst ? kStepBurstStepMs : way == kWayRunGun && !strafe ? legMs * 3 / 2 : legMs);
                 if (way == kWayRunGun && mi.magLeft <= 0) mi.magLeft = MagSize(member);
                 mi.stepNext = false;
                 member.lastOrder = now;
@@ -443,11 +478,14 @@ void MindStartLeg(void* thread, Member& member, uint32_t handle, const Spot& her
     } else {
         ToolkitCrouch(thread, member, handle, standsWithin, now);
     }
-    const unsigned long burst = unnoticed ? std::min(ToolkitBurstMs(member), kSteadyMs) : ToolkitBurstMs(member);
+    // (Boxed in with no room to move, rather than standing by choice: only a short burst, then it looks for room again.)
+    const bool boxedIn = !stand;
+    if (boxedIn) ++g.mi.boxedIn;
+    const unsigned long burst = unnoticed ? std::min(ToolkitBurstMs(member), kSteadyMs) : boxedIn ? std::min(ToolkitBurstMs(member), kBoxedInMs) : ToolkitBurstMs(member);
     StandFire(thread, mi, handle, targetHandle, burst, now);
     mi.leg = kLegStand;
     mi.legSteady = unnoticed;
-    mi.legUntil = now + burst + ToolkitPauseMs(member, now);
+    mi.legUntil = now + burst + (boxedIn ? 0 : ToolkitPauseMs(member, now));
     mi.stepNext = true;
     member.lastOrder = member.burstAt = now;
 }
@@ -846,6 +884,11 @@ void MindFrame(void* thread, unsigned long now) {
     last = now;
     ++g.mi.frame;
     if (g.bulletClock) BulletClockFrame(thread, now);
+    // (Every kStillLookMs: how long fighting bots stand still while they fire, the owner's "stopping dead in their
+    // tracks but still shooting", 2026-12-09. Below kStillBodySpeed counts as still.)
+    static unsigned long stillAt = 0;
+    const bool stillLook = now - stillAt >= kStillLookMs;
+    if (stillLook) stillAt = now;
     for (int i = 0; i < g.count; ++i) {
         Member& member = g.members[i];
         Mind& mi = member.mi;
@@ -854,6 +897,10 @@ void MindFrame(void* thread, unsigned long now) {
         if (!handle || !Living(thread, handle)) continue;
         const bool shooting = Call(thread, kIsPedShooting, handle).Bool();
         FireLooked(member.slot, shooting, now);
+        if (stillLook && !member.tk.coverPose && member.tk.diveStep == kDiveNone) {
+            g.mi.fightingMs += kStillLookMs;
+            if ((shooting || now < mi.fireUntil) && Call(thread, kGetPedSpeed, handle).Float() < kStillBodySpeed) g.mi.stillFiringMs += kStillLookMs;
+        }
         ++mi.legLooks;
         if (shooting) ++mi.legFiring;
         if (mi.forcedFrame && g.mi.frame - mi.forcedFrame <= kForceSeenFrames && shooting) ++g.mi.forceSeen, mi.forcedFrame = 0;
@@ -888,7 +935,9 @@ void MindFight(void* thread, Member& member, uint32_t handle, const Spot& here, 
     // Situation 2 is over once the opponent turns its gun on the bot, or the bot is hit: it gets moving (situation 4).
     const bool noticed = goingOn && mi.leg == kLegStand && mi.legSteady && Alerted(member, target, now);
     if (noticed) ++g.mi.steadyCut;
-    if (goingOn && !nowhere && !stalled && !noticed && now < mi.legUntil && !(mi.leg == kLegMove && BetweenFlat(here, mi.legTo) <= kMoveThere)) return;
+    const bool heldLong = goingOn && mi.gunHeldSince && now - mi.gunHeldSince >= kHeldTurnMs && now - mi.legAt >= kHeldTurnMs && !LabOption("noheldturn");
+    if (heldLong) ++g.mi.heldTurns, mi.gunHeldSince = 0;
+    if (goingOn && !nowhere && !stalled && !noticed && !heldLong && now < mi.legUntil && !(mi.leg == kLegMove && BetweenFlat(here, mi.legTo) <= kMoveThere)) return;
     MindEndLeg(thread, member, handle, here, now);
     MindStartLeg(thread, member, handle, here, target, targetHandle, now);
 }
@@ -920,10 +969,13 @@ void MindHit(void* thread, Member& member, uint32_t handle, unsigned long now) {
         mi.whoHit = who;
         mi.whoHitUntil = now + kWhoHitMs;
         const bool unseen = who != member.target || !member.lastClear;
-        if (unseen && !mi.flickAt && !LabOption("noflick") && member.doing != Doing::Goal && Dice(100) < (uint32_t)ms.flickPct) {
+        const bool busy = member.doing == Doing::Goal && member.skill - kSkills < 2;  // (the weakest stick to a mode's goal)
+        if (unseen && !mi.flickAt && !LabOption("noflick") && !busy && Dice(100) < (uint32_t)ms.flickPct) {
             mi.flickAt = now + ms.flickMs + Dice(150);
             ++g.mi.hitsUnseen;
         }
+        // (Whoever hit it is thought about once its reaction time has passed, not at the next regular thought.)
+        if (who != member.target && !LabOption("noflick")) member.thinkAt = now + ms.flickMs;
         // (Situation 3: out of their line to cover, after the flick round when it gives one: GoesToHide.)
         if (unseen && HonestSenses() && !Classic("noevade") && Dice(100) < (uint32_t)kEvadeUnseenPct[member.skill - kSkills]) {
             mi.evadeOwedUntil = now + ms.flickMs + kEvadeOwedMs;
@@ -1180,6 +1232,12 @@ void MindSummary() {
         Log("squad: mind: %s legs %d (%.1f s a leg): fired in %d, seen firing in %d of %d frames; %.1f m a leg, %d went nowhere; %d hit(s) landed", kWayNames[w],
             m.legs[w], (float)m.legMs[w] / 1000.0f / (float)m.legs[w], m.legsFired[w], m.rounds[w], m.legLooks[w], m.metres[w] / (float)m.legs[w],
             m.legsNowhere[w], m.hitsBy[w]);
+    }
+    if (m.fightingMs) {
+        Log("squad: mind: movement: fighting bots stood still while firing %.1f%% of their fighting time (%.0f s of %.0f s); %d A-D strafe leg(s), "
+            "%d head-shot leg(s) on the move, %d short burst(s) boxed in, %d leg(s) cut for a held shot so the body turns",
+            100.0 * (double)m.stillFiringMs / (double)m.fightingMs, m.stillFiringMs / 1000.0, m.fightingMs / 1000.0, m.strafeLegs, m.tapsMoving, m.boxedIn,
+            m.heldTurns);
     }
     if (m.stands || m.taps || m.tapsUnderFire) {
         Log("squad: mind: standing bursts %d: seen firing in %d, in %d of %d frames; %d hit(s) landed; head shots %d, seen firing in %d%s; %d not "

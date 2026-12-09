@@ -12,8 +12,8 @@ mkdir -p "$OUT"
 # gives the same files (a release can be checked by its hash). A plain lab build carries the time it was built.
 FLAGS="-std=c++20 -O2 -Wall -Wextra -Werror -shared -static -Wl,--no-insert-timestamp -frandom-seed=mp3kex"
 "$CXX" $FLAGS -o "$OUT/MP3Kex.asi" main.cpp log.cpp exeinfo.cpp netwatch.cpp offline.cpp pattern.cpp gamecode.cpp session.cpp lobby.cpp solo.cpp playlist.cpp gamedata.cpp \
-  quiet.cpp rotate.cpp natives.cpp scripttick.cpp logichost.cpp crashlog.cpp lab.cpp ghost.cpp frameshot.cpp framegrab.cpp profileguard.cpp \
-  -lbcrypt -lshell32 -liphlpapi -lws2_32 -lole32 -ldxguid -ldwmapi -Wl,--kill-at
+  quiet.cpp rotate.cpp natives.cpp scripttick.cpp logichost.cpp crashlog.cpp lab.cpp ghost.cpp frameshot.cpp framegrab.cpp film.cpp profileguard.cpp \
+  -lbcrypt -lshell32 -liphlpapi -lws2_32 -lole32 -loleaut32 -lwindowscodecs -luuid -ldxguid -ldwmapi -Wl,--kill-at
 "$CXX" $FLAGS -o "$OUT/MP3KexLogic.dll" logicmain.cpp body.cpp board.cpp bridge.cpp looks.cpp gangwars.cpp command.cpp squad.cpp perf.cpp career.cpp settings.cpp walkmap.cpp covermap.cpp peek.cpp uitick.cpp menu.cpp unlock.cpp chat.cpp banter.cpp profileguard.cpp gamedata.cpp pattern.cpp tracefile.cpp survey.cpp worldprobe.cpp worldwatch.cpp treeguard.cpp tour.cpp nav.cpp -lgdi32 -lshell32 -Wl,--kill-at
 "$STRIP" "$OUT/MP3Kex.asi" "$OUT/MP3KexLogic.dll"
 ls -la "$OUT/MP3Kex.asi" "$OUT/MP3KexLogic.dll"

@@ -327,7 +327,11 @@ struct Showcase {
     float sideX = kShowSide, sideY = 0.0f;  // where the human stands, as an offset from the bot (chosen at the start)
     int shown[kShowKinds] = {};
 } g_show;
+const char* const kShowEvent[kShowKinds] = {"took cover", "blind-fired from cover", "vaulted over a wall", "climbed onto a ledge",
+                                             "shootdodge", "rolled", "melee strike", "threw a grenade"};
+static_assert(std::size(kShowEvent) == kShowKinds, "a film event per kind");
 void LabShowcase(const Member& member, ShowWhat what, unsigned long now) {
+    SpecEvent(member, kShowEvent[what]);
     if (!LabOption("showcase") || !LabGame() || g_show.slot != kSlots || g_show.shown[what] >= kShowMost || !g.player) return;
     g_show.slot = member.slot, g_show.what = what, g_show.since = now ? now : 1, g_show.shots = 0, g_show.sideX = 0.0f, g_show.sideY = 0.0f;
     Log("squad: showcase: %s%02d of %s", kShowName[what], g_show.shown[what], member.name);
@@ -363,32 +367,39 @@ bool ShowcaseMenuUp(void* thread, unsigned long now) {
 const uint32_t kCreateCam = 0xE9BF2A7D, kSetCamCoord = 0x7A8053AF, kPointCamAtPed = 0x81BC4966, kSetCamActive = 0x064659C2,
                kRenderScriptCams = 0x74337969, kSetCamFov = 0xD3D5D74F;
 const float kShowCamUp = 0.5f, kShowCamFov = 50.0f;
-uint32_t g_showCam = 0;
-bool g_showCamTried = false, g_showCamOn = false;
-void ShowCamOff(void* thread) {
-    if (!g_showCamOn) return;
-    g_showCamOn = false;
-    Call(thread, kRenderScriptCams, 0, 0, 0, 0);
-    Call(thread, kSetCamActive, g_showCam, 0);
-}
-// The camera at `x`, `y` from the bot (its right, its front), looking at it. False when there is none.
-bool ShowCam(void* thread, uint32_t bot, float x, float y) {
-    if (!g_showCamTried) {
-        g_showCamTried = true;
+// The lab's one script camera (kept for the match), shared by showcase and spectate (spectate.inc): made at its first
+// use, 0 when the game gives none.
+struct LabCamera {
+    uint32_t cam = 0;
+    bool tried = false, on = false;
+} g_labCam;
+uint32_t LabCam(void* thread, const char* who) {
+    if (!g_labCam.tried) {
+        g_labCam.tried = true;
         const uint32_t name = ScriptText("DEFAULT_SCRIPTED_CAMERA");
-        g_showCam = name ? Call(thread, kCreateCam, name, 0).Int() : 0;
-        Log("squad: showcase: the pictures' camera %s (%u)", g_showCam ? "made" : "not given: the human stands beside the bot instead", g_showCam);
+        g_labCam.cam = name ? Call(thread, kCreateCam, name, 0).Int() : 0;
+        Log("squad: %s: the lab's camera %s (%u)", who, g_labCam.cam ? "made" : "not given", g_labCam.cam);
     }
-    if (!g_showCam) return false;
+    return g_labCam.cam;
+}
+// The camera shows the game (true) or the game's own camera is back (false).
+void LabCamShow(void* thread, bool show, float fov) {
+    if (!g_labCam.cam || show == g_labCam.on) return;
+    g_labCam.on = show;
+    if (show) Call(thread, kSetCamFov, g_labCam.cam, fov);
+    Call(thread, kSetCamActive, g_labCam.cam, show ? 1 : 0);
+    Call(thread, kRenderScriptCams, show ? 1 : 0, 0, 0, 0);
+}
+void ShowCamOff(void* thread) { LabCamShow(thread, false, kShowCamFov); }
+// The camera at `x`, `y` from the bot (its right, its front), looking at it. False when there is none (the human is
+// put there instead).
+bool ShowCam(void* thread, uint32_t bot, float x, float y) {
+    const uint32_t cam = LabCam(thread, "showcase");
+    if (!cam) return false;
     const CommandResult spot = Call(thread, kGetOffsetFromPed, bot, x, y, kShowCamUp);
-    Call(thread, kSetCamCoord, g_showCam, spot.Float(0), spot.Float(1), spot.Float(2));
-    if (!g_showCamOn) {
-        g_showCamOn = true;
-        Call(thread, kPointCamAtPed, g_showCam, bot, 0.0f, 0.0f, -0.2f, 0);  // (it keeps pointing at the bot)
-        Call(thread, kSetCamFov, g_showCam, kShowCamFov);
-        Call(thread, kSetCamActive, g_showCam, 1);
-        Call(thread, kRenderScriptCams, 1, 0, 0, 0);
-    }
+    Call(thread, kSetCamCoord, cam, spot.Float(0), spot.Float(1), spot.Float(2));
+    if (!g_labCam.on) Call(thread, kPointCamAtPed, cam, bot, 0.0f, 0.0f, -0.2f, 0);  // (it keeps pointing at the bot)
+    LabCamShow(thread, true, kShowCamFov);
     return true;
 }
 // Whether a camera at that side of the bot (its own frame, kShowCamUp over its place) sees it: the game's level probe
