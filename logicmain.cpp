@@ -382,6 +382,7 @@ __declspec(dllexport) void KexLogicWork(void* scriptThread, unsigned long nowMs)
     kex::KeepAwake(nowMs);
     kex::PeekWork(scriptThread, nowMs);
     kex::PerfReport(nowMs);
+    kex::UiTickRetry(nowMs);
 }
 
 __declspec(dllexport) void KexLogicHandlers(int on) {

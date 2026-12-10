@@ -65,26 +65,41 @@ BOOL CALLBACK FindGameWindow(HWND window, LPARAM) {
     return FALSE;
 }
 
-}  // namespace
+bool g_pending = false;  // started before the game had its window: looked for again (UiTickRetry)
+unsigned long g_lookedAt = 0;
 
-void UiTickStart(UiWorkFn work, bool keepFocus) {
-    g_work = work;
-    g_keepFocus = keepFocus;
+bool Subclass() {
     g_window = nullptr;
     EnumWindows(FindGameWindow, 0);
-    if (!g_window) {
-        Log("menu thread: the game's window was not found; no work between matches");
-        return;
-    }
+    if (!g_window) return false;
     g_logged = false;
     g_gameProc = (WNDPROC)SetWindowLongPtrW(g_window, GWLP_WNDPROC, (LONG_PTR)&Proc);
     if (!g_gameProc) {
         Log("menu thread: the game's window did not take the plugin's message function (error %lu)", GetLastError());
         g_window = nullptr;
-        return;
+        return false;
     }
     PostMessageW(g_window, kStartMessage, 0, 0);
-    Log("menu thread: window %p now hands its messages to the plugin first", (void*)g_window);
+    Log("menu thread: window %p now hands its messages to the plugin first%s", (void*)g_window, g_keepFocus ? " (lab word keepfocus)" : "");
+    return true;
+}
+
+}  // namespace
+
+void UiTickStart(UiWorkFn work, bool keepFocus) {
+    g_work = work;
+    g_keepFocus = keepFocus;
+    g_pending = false;
+    if (Subclass()) return;
+    // (The logic library starts before the game makes its window: r422c and r423c never had keepfocus.)
+    g_pending = true;
+    Log("menu thread: the game's window was not found yet; it is looked for again every 2 s");
+}
+
+void UiTickRetry(unsigned long nowMs) {
+    if (!g_pending || nowMs - g_lookedAt < 2000) return;
+    g_lookedAt = nowMs;
+    if (Subclass()) g_pending = false;
 }
 
 void UiTickStop() {

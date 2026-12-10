@@ -10,6 +10,8 @@ using UiWorkFn = void (*)(unsigned long nowMs);
 // Call when the logic library starts (any thread). `work` (may be null) is then called on the window's thread;
 // `keepFocus`: the window's "you lost the front" messages never reach the game (lab word keepfocus).
 void UiTickStart(UiWorkFn work, bool keepFocus);
+// Call often (any thread): a start before the game had its window looks for it again every 2 s.
+void UiTickRetry(unsigned long nowMs);
 // Call when the logic library stops (any thread but the window's).
 void UiTickStop();
 }  // namespace kex
