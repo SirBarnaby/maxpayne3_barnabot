@@ -21,7 +21,7 @@ const uint32_t kSetPedVisible = 0xD599744F, kSetPedCollision = 0xDB1B8AAC, kSetP
 struct Spectate {
     int index = -1;              // the place in g.members of the bot followed
     unsigned long since = 0;     // when the camera took it
-    unsigned long filmSince = 0, sampleAt = 0, humanAt = 0, frameAt = 0, fireLogAt = 0;
+    unsigned long filmSince = 0, sampleAt = 0, humanAt = 0, frameAt = 0, fireLogAt = 0, thoughtLogAt = 0;
     bool eased = false, hudLogged = false;
     int frames = 0;
     Spot camAt{}, lookAt{}, wantAt{};
@@ -137,6 +137,23 @@ void SpecFireLog(const Member& followed, unsigned long now) {
     }
 }
 
+// Lab word hitlog: once a second while the followed bot thinks but has reached no target choice for 3 s, where its
+// thought stops and what holds it. Review 7 (r401c): a bot stood 42 s in a corner and was shot dead without a move,
+// and the log had no line of it at all (no target choice after the hits, no "has stood" line).
+const unsigned long kSpecStuckThoughtMs = 3000;
+void SpecThoughtLog(void* thread, const Member& followed, uint32_t body, unsigned long now) {
+    if (!g.hitLog || !followed.lastThink || now - followed.lastThink > kSpecStuckThoughtMs || followed.hurt) return;
+    if (now - followed.choseAt < kSpecStuckThoughtMs || now - followed.bodySince < kSpecStuckThoughtMs) return;
+    if (now - g_spec.thoughtLogAt < kSpecFireLogMs) return;
+    g_spec.thoughtLogAt = now;
+    Log("squad: thoughtlog: %s has reached no target choice for %.1f s; its thought stops after %s; it is %s, hold %ld ms on, ragdoll %d, "
+        "getting up %d, armed %d, speed %.1f, still %.1f s",
+        followed.name, (float)(now - followed.choseAt) / 1000.0f, followed.thoughtMark, DoingText(followed),
+        now < followed.holdUntil ? (long)(followed.holdUntil - now) : 0L, Call(thread, kIsPedRagdoll, body, 0).Bool() ? 1 : 0,
+        Call(thread, kIsPedGettingUp, body).Bool() ? 1 : 0, followed.armed ? 1 : 0, Call(thread, kGetPedSpeed, body).Float(),
+        followed.stillSince ? (float)(now - followed.stillSince) / 1000.0f : 0.0f);
+}
+
 // Once a tick (SquadWork): the human out of play, the bot followed, the match log.
 void SpectateTick(void* thread, uint32_t player, unsigned long now) {
     if (!Spectating()) return;
@@ -159,6 +176,7 @@ void SpectateTick(void* thread, uint32_t player, unsigned long now) {
     }
     g_spec.health = health;
     SpecFireLog(member, now);
+    if (alive) SpecThoughtLog(thread, member, body, now);
     const char* stance = !alive ? "dead"
                          : member.tk.coverPose ? "in cover"
                          : Call(thread, kIsPedRagdoll, body, 0).Bool() ? "knocked down"

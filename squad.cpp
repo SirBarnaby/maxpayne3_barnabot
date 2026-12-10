@@ -674,6 +674,9 @@ struct Member {
     unsigned long since = 0;      // when the current step began
     unsigned long bodySince = 0;  // since when the present body has been seen alive, 0 = not yet
     unsigned long lastThink = 0, lastOrder = 0;
+    // Lab word hitlog: the last thought that reached the target choice, and the last mark its thought passed (Think).
+    unsigned long choseAt = 0;
+    const char* thoughtMark = "";
     bool armed = false, hurt = false;
     int lives = 0;
     // What the body was last told to do, and about whom.
@@ -4541,6 +4544,12 @@ void HandLook(void* thread, Member& member, uint32_t handle, unsigned long now) 
     if (++g.handFixes <= 3) Log("squad: %s had 0x%08X in its hand a moment after it was armed; given %s again", member.name, (unsigned)inHand, member.weapon->name);
 }
 
+// A mark in a thought: for the slow-thought log, and kept for the followed bot's thought log (spectate.inc).
+void ThinkMark(Member& member, const char* label) {
+    PerfSlowMark(label);
+    member.thoughtMark = label;
+}
+
 void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     PerfScope perfScope(PerfPart::Think);
     PerfSlowScope slowScope(kSlowThinkMs, "think", member.name);
@@ -4556,6 +4565,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     }
     member.lastThink = now;
     member.thinkAt = 0;
+    member.thoughtMark = "its start";
     // A fighter that is going down takes no more orders: a new task would get in the way of its death.
     const bool hurt = Call(thread, kGetPedHealth, handle).Int() <= 0 || Call(thread, kIsPedInjured, handle).Bool();
     if (hurt != member.hurt) {
@@ -4567,7 +4577,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     Recover(thread, member, handle, now);
     Painkiller(thread, member, handle, now);
     ToolkitEarly(thread, member, handle, now);
-    PerfSlowMark("its health and kit");
+    ThinkMark(member, "its health and kit");
     if (Floored(thread, member, handle, now)) return;
     // Knocked over: no orders while it lies. A body that never gets up again is stood up where it lies.
     if (Call(thread, kIsPedRagdoll, handle, 0).Bool()) {
@@ -4602,6 +4612,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         return;
     }
     member.upSince = 0;
+    ThinkMark(member, "its fall, lying and getting up");
     // (Staying where it threw from is over once it is hit there: review 4, r398c, a bot stood 4 s after a throw and
     // took four hits. It fights on the move again, mind.inc HitLately.)
     if (now < member.throwStayUntil && HitSince(member, member.grenadeReleaseAt, now)) {
@@ -4614,6 +4625,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     }
     const Spot here = Where(thread, handle);
     member.at = here;
+    ThinkMark(member, "a move that holds its orders");
     if (ToolkitKillRoll(thread, member, handle, here, now)) return;
     if (member.jumpAt) {
         Log("squad: %s tried a %s at (%.1f, %.1f, %.1f): %.1f m on, %.1f m up", member.name, member.jumpClimbs ? "climb" : "jump", member.jumpFrom.x,
@@ -4625,9 +4637,9 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     if (GoesNowhere(thread, member, handle, here, now)) return;
     // (Standing still, not walking slowly: a bot on a steep stair has points above it too.)
     if (!member.stillSince || Between(here, member.stillSpot) > kVaultStill) member.stillSpot = here, member.stillSince = now;
-    PerfSlowMark("where it is");
+    ThinkMark(member, "where it is");
     if (sent && now - member.stillSince >= kVaultAfterMs && !EverybodyHeld(now) && Vault(thread, member, handle, here, now)) return;
-    PerfSlowMark("the vault search");
+    ThinkMark(member, "the vault search");
     if (!sent || !member.standSince || Between(here, member.standSpot) > kStandRoom || EverybodyHeld(now)) {
         member.standSpot = here;
         member.standSince = now;
@@ -4706,7 +4718,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         member.lastOrder = 0;
         if (Unstick(thread, member, handle, true, now)) return;
     }
-    PerfSlowMark("the stuck check");
+    ThinkMark(member, "the stuck check");
     if (!member.armed) {
         if (!ArmNow(thread, member, now)) return;
         Arm(thread, member, handle, here);
@@ -4743,9 +4755,10 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         }
         return;
     }
-    PerfSlowMark("its arms and mode");
+    ThinkMark(member, "its arms and mode");
     const uint32_t target = g.learn ? kSlots : ChooseTarget(thread, member, handle, here, now);
-    PerfSlowMark("the target choice");
+    member.choseAt = now;
+    ThinkMark(member, "the target choice");
     // (Lab word hitlog: what a bot hit a moment ago goes for. Review 5, r399c: bots on their way to a strong position
     // ran on through five hits with no target, and the log said nothing of them.)
     if (g.hitLog && member.dm.hitAt && now - member.dm.hitAt < kHitAlertsMs) {

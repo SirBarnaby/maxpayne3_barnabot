@@ -140,6 +140,12 @@ def check() -> list[str]:
         problems.append("squad.cpp: an opponent left alone hides from the bot it is shooting again (ran on through five hits)")
     if "keepsPost ? b.postBurnt : b.lastPost" not in brain:
         problems.append("brain.inc: a holder in a game of every player for themselves takes the same strong position again (110 s on one spot)")
+    # Blind review 7 (r401c): 42 s still while shot, and not a line in the log.
+    think = body_of(squad, "void Think(")
+    if "member.choseAt = now;" not in think or 'ThinkMark(member, "its fall, lying and getting up")' not in think:
+        problems.append("squad.cpp: the thought log no longer says where a bot's thought stops (42 s still, no line)")
+    if "SpecThoughtLog(thread, member, body, now)" not in (ROOT / "spectate.inc").read_text():
+        problems.append("spectate.inc: the followed bot's stuck thought is not logged again")
     return problems
 
 
