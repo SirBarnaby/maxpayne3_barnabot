@@ -5030,6 +5030,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
                 LabShowcase(member, kShowMelee, now);
             }
         } else if (MindOn()) {
+            ThinkMark(member, "the fight");
             MindFight(thread, member, handle, here, target, targetHandle, sameTarget, now);  // (on the move and firing: mind.inc)
         } else if (FightMove(thread, member, handle, here, targetHandle, targetHealth, sameTarget && member.doing == Doing::Shooting, now)) {
             ToolkitStand(thread, member, handle);  // (on the move between two bursts)
@@ -5043,6 +5044,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         }
         member.progressAt = 0;
     } else {
+        ThinkMark(member, member.lastClear ? "closing in on one it sees" : "closing in");
         member.moveUntil = 0;
         ToolkitStand(thread, member, handle);
         // Closing in: with the game's attack move, then a plain walk on the nav mesh, then along the walk map, then
