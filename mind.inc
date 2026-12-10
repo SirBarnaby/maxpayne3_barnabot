@@ -1017,8 +1017,9 @@ const unsigned long kTurnLookMs = 600, kTurnWatchMs = 1500;
 const uint32_t kTaskTurnPedToFacePed = 0xDE13490F;  // (body, other body, ms, 0)
 const float kTurnTaskFrom = 75.0f;
 const unsigned long kTurnTaskMs = 500, kTurnTaskHoldMs = 400;
-// Lab word fastturn: a player hit from behind turns with the mouse, fast but never in no time (the owner's "instantly
-// flicking", 2026-12-04, was a turn in no time). The body is turned toward the shooter at most kFastTurnDegPerS, a
+// A player hit from behind turns with the mouse, fast but never in no time (the owner's "instantly flicking",
+// 2026-12-04, was a turn in no time; on 2026-12-10 the owner allowed this fast, visible turn as the default). Lab word
+// slowturn: as before (the game's own turn pace only). The body is turned toward the shooter at most kFastTurnDegPerS, a
 // step each MindFrame look (at most kFastTurnStepMs of it), the last of the way slower; never mid-dive, mid-climb,
 // knocked over or getting up. The only place a fight sets a body's heading (gun_rules_test).
 const float kFastTurnDegPerS = 450.0f;
@@ -1079,7 +1080,7 @@ void MindTurnWatch(void* thread, Member& member, uint32_t handle, unsigned long 
         }
     }
     if (off > kGunCone && member.tk.diveStep == kDiveNone && LabOption("turndesire")) Call(thread, kSetPedDesiredHeading, handle, HeadingTo(here, there));
-    if (off > kGunCone && LabOption("fastturn")) TurnStep(thread, member, handle, here, there, now);
+    if (off > kGunCone && !LabOption("slowturn")) TurnStep(thread, member, handle, here, there, now);
 }
 
 void MindFrame(void* thread, unsigned long now) {

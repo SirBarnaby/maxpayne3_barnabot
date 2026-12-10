@@ -175,6 +175,8 @@ def check() -> list[str]:
         problems.append("squad.cpp: a dead end shuts only the links round the bot again, and the walk map sends it back into the same wall (r425c, 16 of 30)")
     if "(!HumanOutOfPlay() || LabOption(\"humanway\"))" not in think:
         problems.append("squad.cpp: the lab's out-of-play player under the camera is taken for a body in the filmed bot's way again (67 s stuck)")
+    if '!LabOption("slowturn")) TurnStep(' not in (ROOT / "mind.inc").read_text():
+        problems.append("mind.inc: a bot hit from behind turns at the game's slow pace again (body 80-140 degrees off 600 ms later)")
     dive = (ROOT / "dive.inc").read_text()
     if "kIsPedPlayingAnim, handle, dictText, clipText" not in body_of(dive, "bool DiveClipDone("):
         problems.append("dive.inc: a shootdodge's steps run to their longest times again (4 s a dodge, 2 to 3 s lying with the gun quiet)")
