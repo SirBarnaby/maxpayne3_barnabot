@@ -1040,6 +1040,7 @@ void TurnStep(void* thread, Member& member, uint32_t handle, const Spot& here, c
     turn = std::max(-most, std::min(most, turn));
     Call(thread, kSetPedHeading, handle, facing.Float() + turn);
     ++g.mi.turnSteps;
+    ++mi.turnWatchSteps, mi.turnWatchTurned += std::fabs(turn);
 }
 
 void MindTurnStart(void* thread, Member& member, uint32_t handle, uint32_t who, unsigned long now) {
@@ -1051,6 +1052,7 @@ void MindTurnStart(void* thread, Member& member, uint32_t handle, uint32_t who, 
     mi.turnWatchAt = 0;
     if (off <= kTurnWatchFrom) return;
     mi.turnWatchAt = now ? now : 1, mi.turnWatchWhom = whom, mi.turnWatchFrom = off, mi.turnWatchSeen = false, mi.turnStepAt = 0;
+    mi.turnWatchSteps = 0, mi.turnWatchTurned = 0;
     // Lab word turntask: the game's own turn on the spot toward the shooter (TASK_TURN_PED_TO_FACE_PED; r425c: bodies
     // turned 28 degrees on average in 600 ms on their own, r426c with turndesire 44). Not mid-dive, mid-climb or
     // knocked over; the fight's next leg starts once the turn has had its moment.
@@ -1075,8 +1077,10 @@ void MindTurnWatch(void* thread, Member& member, uint32_t handle, unsigned long 
         mi.turnWatchSeen = true;
         ++g.mi.turnHits, g.mi.turnFromSum += mi.turnWatchFrom, g.mi.turnLaterSum += off;
         if (g.hitLog) {
-            Log("squad: hitlog: %s, hit from %.0f degrees off, faces %.0f off its shooter %lu ms later (%s)", member.name, mi.turnWatchFrom, off,
-                now - mi.turnWatchAt, DoingText(member));
+            // (The fast turn's steps and what they turned in all: a body turned far more than it ended up turned was
+            // turned back by its own task.)
+            Log("squad: hitlog: %s, hit from %.0f degrees off, faces %.0f off its shooter %lu ms later (%s; %d fast turn step(s), %.0f degrees in all)",
+                member.name, mi.turnWatchFrom, off, now - mi.turnWatchAt, DoingText(member), mi.turnWatchSteps, mi.turnWatchTurned);
         }
     }
     if (off > kGunCone && member.tk.diveStep == kDiveNone && LabOption("turndesire")) Call(thread, kSetPedDesiredHeading, handle, HeadingTo(here, there));

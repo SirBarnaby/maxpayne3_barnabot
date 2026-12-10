@@ -66,6 +66,8 @@ struct Mind {
     float turnWatchFrom = 0;
     bool turnWatchSeen = false;
     unsigned long turnStepAt = 0;  // the last fast turn step (TurnStep)
+    int turnWatchSteps = 0;        // fast turn steps since the hit, and the degrees they turned in all (hitlog)
+    float turnWatchTurned = 0;
     // Why its gun stayed quiet with an opponent in sight, counted each MindFrame look (lab word firelog: the followed
     // bot's last second in the log, spectate.inc), the shots it did fire, and how far its body faced off at worst.
     int held[kHeldKinds] = {}, heldShots = 0;
