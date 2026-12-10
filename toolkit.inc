@@ -854,12 +854,17 @@ float ToolkitHears(const Member& member, uint32_t slot) {
     return kHearWithin * (member.tk.items & kItemListener ? 1.5f : 1.0f) * (them && them->tk.suppressed ? 0.5f : 1.0f);
 }
 
-// Smoke: nobody sees through a cloud a bot dropped.
-const float kCloudWide = 4.0f;
-const unsigned long kCloudMs = 15000;
+// Smoke: nobody sees through a cloud a bot dropped. (Review 13, r434c: a cloud counted 15 s and 4 m wide, but the
+// game's smoke was thin after about 9 s and the dropper stood beside it on a rubble heap in plain view; Rook aimed
+// at him 3 to 5 m off for 12 s, "line blocked", and was killed without a shot. Lab word oldsmoke: as before.)
+const float kCloudWide = 2.5f, kCloudOldWide = 4.0f;
+const unsigned long kCloudMs = 9000, kCloudOldMs = 15000;
 bool ToolkitSmokeBetween(const Spot& a, const Spot& b, unsigned long now) {
+    const bool old = LabOption("oldsmoke");
+    const float wide = old ? kCloudOldWide : kCloudWide;
     for (const KitMatch::Cloud& cloud : g.tk.clouds) {
-        if (now < cloud.until && OffLine(cloud.at, a, b) <= kCloudWide && std::fabs(cloud.at.z - (a.z + b.z) / 2) <= 3.0f) return true;
+        const unsigned long shorter = old ? 0ul : kCloudOldMs - kCloudMs;  // (added to now: no wrap below an unset 0)
+        if (now + shorter < cloud.until && OffLine(cloud.at, a, b) <= wide && std::fabs(cloud.at.z - (a.z + b.z) / 2) <= 3.0f) return true;
     }
     return false;
 }
@@ -869,7 +874,7 @@ void ToolkitCloud(const Spot& at, unsigned long now) {
     for (int i = 1; i < (int)(sizeof g.tk.clouds / sizeof g.tk.clouds[0]); ++i) {
         if (g.tk.clouds[i].until < g.tk.clouds[oldest].until) oldest = i;
     }
-    g.tk.clouds[oldest] = {at, now + kCloudMs};
+    g.tk.clouds[oldest] = {at, now + kCloudOldMs};  // (ToolkitSmokeBetween counts it shorter)
 }
 
 // A bot that backs off with a smoke grenade drops it where it stands.
