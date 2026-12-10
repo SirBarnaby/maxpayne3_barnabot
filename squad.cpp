@@ -931,7 +931,7 @@ struct Squad {
     int hidesAside = 0, hidesByWay = 0, hidesBack = 0, hidesNone = 0, hidesNav = 0, hidesAtWall = 0, hidesCoverMap = 0, hidesDeadWall = 0;  // where hurt bots found their place out of sight (GoesToHide)
     int answers = 0;  // exchanges of fire in which a bot fired back first (mind.inc AnswersFirst)
     bool hitLog = false;  // lab word hitlog (set beside fireLog)
-    int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, climbsGivenUp = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
+    int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, climbsGivenUp = 0, gunLinesGivenUp = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
                                                               // throws whose stay a hit ended
     int coverFights = 0, coverReloads = 0;  // ... bots sent to cover in a fight while healthy (of them, to reload)
     int ducksSeen = 0;           // ... and how many of those waiting the game said had ducked

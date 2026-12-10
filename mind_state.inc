@@ -65,6 +65,9 @@ struct Mind {
     // The gun's own line to the one it shoots at (GunLineClear): when it was last probed and what it found, since when
     // it has been blocked, and the body it then counts as out of sight until when (ChooseTarget).
     unsigned long gunLineAt = 0, gunLineBlockedSince = 0, gunBlockedUntil = 0;
+    unsigned long gunBlocksFrom = 0;  // the first of the blocked lines counted against gunBlocksWhom (GunLineClear)
+    uint32_t gunBlocksWhom = 0;
+    int gunBlocks = 0;
     uint32_t gunLineWhom = 0, gunBlockedWhom = 0;
     float heldOff = 0.0f;
     // Hit hard lately: it changes how it fights (until evadeUntil: wider steps away; forceDiveUntil: it dives at the

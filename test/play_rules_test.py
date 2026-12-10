@@ -149,6 +149,9 @@ def check() -> list[str]:
     # r403c thought log: 3 minutes turning toward a ledge it never faced, its thought stopped at the climb each time.
     if "ClimbGivenUp(member, to, now)" not in body_of(squad, "bool Vault(") or "ClimbGivenUp(member, to, now)" not in body_of(squad, "bool NavVault("):
         problems.append("squad.cpp: a bot turns toward a climb it never faces for minutes again (no stuck check, no shot)")
+    # Blind review 8 (r404c): a sniper followed one opponent behind a fence for 2 minutes without a shot.
+    if "member.leaveAloneUntil[member.target] = now + kGunBlocksLeaveMs" not in body_of(mind, "bool GunLineClear("):
+        problems.append("mind.inc: a bot keeps after an opponent its gun's line never reaches again (2 minutes, 0 shots)")
     return problems
 
 

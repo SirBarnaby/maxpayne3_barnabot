@@ -623,6 +623,8 @@ void AimLook(Mind& mi, uint32_t targetHandle, const Spot& from, const Spot& at, 
 // kGunLineGivesUpMs, the opponent counts as out of sight for kGunBlockedMs (ChooseTarget), so the bot moves for
 // another line as it does for one it cannot see. Lab word nogunline: not looked at.
 const unsigned long kGunLineEveryMs = 250, kGunLineGivesUpMs = 900, kGunBlockedMs = 2500;
+const unsigned long kGunBlocksWithinMs = 30000, kGunBlocksLeaveMs = 20000;
+const int kGunBlocksMost = 3;
 const float kGunLineShort = 0.6f;  // the probe stops this short of the opponent's chest (their own body, what they hold)
 bool GunLineClear(Member& member, const GunAim& gun, uint32_t targetHandle, const Spot& at, unsigned long now) {
     Mind& mi = member.mi;
@@ -644,6 +646,17 @@ bool GunLineClear(Member& member, const GunAim& gun, uint32_t targetHandle, cons
         if (++g.gunLinesBlocked <= 10 || LabOption("coverlog")) {
             Log("squad: %s holds its fire: something solid is between its gun and the player it shoots at (%.0f m); it looks for another line", member.name,
                 member.lastDistance);
+        }
+        // (The same opponent behind something solid again and again: it is left alone a while, as a player gives up a
+        // shot through a fence. Review 8, r404c: a sniper followed one opponent behind a fence for 2 minutes, 0 shots,
+        // walking the same loop. Lab word keepline: as before.)
+        if (mi.gunBlocksWhom != targetHandle || now - mi.gunBlocksFrom > kGunBlocksWithinMs) mi.gunBlocksWhom = targetHandle, mi.gunBlocksFrom = now, mi.gunBlocks = 0;
+        if (++mi.gunBlocks >= kGunBlocksMost && member.target < kSlots && BridgeSlotHandle(member.target) == targetHandle && !LabOption("keepline")) {
+            member.leaveAloneUntil[member.target] = now + kGunBlocksLeaveMs;
+            mi.gunBlocks = 0;
+            ++g.gunLinesGivenUp;
+            Log("squad: %s leaves the player in slot %u alone for %lu s: its gun's line to them was blocked %d times in %lu s", member.name,
+                (unsigned)member.target, kGunBlocksLeaveMs / 1000, kGunBlocksMost, kGunBlocksWithinMs / 1000);
         }
     }
     return false;
