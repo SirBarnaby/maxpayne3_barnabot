@@ -1017,6 +1017,30 @@ const unsigned long kTurnLookMs = 600, kTurnWatchMs = 1500;
 const uint32_t kTaskTurnPedToFacePed = 0xDE13490F;  // (body, other body, ms, 0)
 const float kTurnTaskFrom = 75.0f;
 const unsigned long kTurnTaskMs = 500, kTurnTaskHoldMs = 400;
+// Lab word fastturn: a player hit from behind turns with the mouse, fast but never in no time (the owner's "instantly
+// flicking", 2026-12-04, was a turn in no time). The body is turned toward the shooter at most kFastTurnDegPerS, a
+// step each MindFrame look (at most kFastTurnStepMs of it), the last of the way slower; never mid-dive, mid-climb,
+// knocked over or getting up. The only place a fight sets a body's heading (gun_rules_test).
+const float kFastTurnDegPerS = 450.0f;
+const unsigned long kFastTurnStepMs = 50;
+void TurnStep(void* thread, Member& member, uint32_t handle, const Spot& here, const Spot& there, unsigned long now) {
+    Mind& mi = member.mi;
+    const unsigned long since = mi.turnStepAt ? std::min(now - mi.turnStepAt, kFastTurnStepMs) : 0ul;
+    mi.turnStepAt = now;
+    if (!since || member.tk.diveStep != kDiveNone || member.carryUntil || Call(thread, kIsPedRagdoll, handle, 0).Bool() ||
+        Call(thread, kIsPedGettingUp, handle).Bool()) {
+        return;
+    }
+    const CommandResult facing = Call(thread, kGetPedHeading, handle);
+    if (!facing.ok || !std::isfinite(facing.Float())) return;
+    const float want = HeadingTo(here, there);
+    float turn = std::fmod(want - facing.Float() + 540.0f, 360.0f) - 180.0f;  // (-180 to 180: the short way round)
+    const float most = std::min(kFastTurnDegPerS * (float)since / 1000.0f, std::fabs(turn) * 0.5f + 2.0f);
+    turn = std::max(-most, std::min(most, turn));
+    Call(thread, kSetPedHeading, handle, facing.Float() + turn);
+    ++g.mi.turnSteps;
+}
+
 void MindTurnStart(void* thread, Member& member, uint32_t handle, uint32_t who, unsigned long now) {
     Mind& mi = member.mi;
     if (mi.turnWatchAt && now - mi.turnWatchAt < kTurnWatchMs) return;
@@ -1025,7 +1049,7 @@ void MindTurnStart(void* thread, Member& member, uint32_t handle, uint32_t who, 
     const float off = FacingOff(thread, handle, Where(thread, handle), Where(thread, whom));
     mi.turnWatchAt = 0;
     if (off <= kTurnWatchFrom) return;
-    mi.turnWatchAt = now ? now : 1, mi.turnWatchWhom = whom, mi.turnWatchFrom = off, mi.turnWatchSeen = false;
+    mi.turnWatchAt = now ? now : 1, mi.turnWatchWhom = whom, mi.turnWatchFrom = off, mi.turnWatchSeen = false, mi.turnStepAt = 0;
     // Lab word turntask: the game's own turn on the spot toward the shooter (TASK_TURN_PED_TO_FACE_PED; r425c: bodies
     // turned 28 degrees on average in 600 ms on their own, r426c with turndesire 44). Not mid-dive, mid-climb or
     // knocked over; the fight's next leg starts once the turn has had its moment.
@@ -1055,6 +1079,7 @@ void MindTurnWatch(void* thread, Member& member, uint32_t handle, unsigned long 
         }
     }
     if (off > kGunCone && member.tk.diveStep == kDiveNone && LabOption("turndesire")) Call(thread, kSetPedDesiredHeading, handle, HeadingTo(here, there));
+    if (off > kGunCone && LabOption("fastturn")) TurnStep(thread, member, handle, here, there, now);
 }
 
 void MindFrame(void* thread, unsigned long now) {
@@ -1473,7 +1498,8 @@ void MindSummary() {
     }
     if (m.turnHits) {
         Log("squad: mind: %d hit(s) from more than %.0f degrees off its facing: %.0f degrees off on average at the hit, %.0f degrees %lu ms later; "
-            "%d turn task(s)", m.turnHits, kTurnWatchFrom, m.turnFromSum / (float)m.turnHits, m.turnLaterSum / (float)m.turnHits, kTurnLookMs, m.turnTasks);
+            "%d turn task(s), %d fast turn step(s)", m.turnHits, kTurnWatchFrom, m.turnFromSum / (float)m.turnHits, m.turnLaterSum / (float)m.turnHits, kTurnLookMs,
+            m.turnTasks, m.turnSteps);
     }
     if (g.tk.rolls || m.rollsNotFacing || m.divesNotFacing || m.throwsNotFacing) {
         Log("squad: mind: %d roll(s) out of the line of fire, %d of them right after a kill, the rest just after a hit; given up because the body did "

@@ -45,7 +45,9 @@ HEADING_ALLOWED = {
     ("bridge.cpp", "ResurrectHandler"): "a living bot's body put at the spawn point the mode script chose",
     ("squad.cpp", "Watch"): "the lab's watch, which moves the human's fighter (lab games only)",
     ("cover.inc", "ShowFrom"): "the lab's showcase pictures, which move the human's fighter beside a bot (lab games only)",
+    ("mind.inc", "TurnStep"): "a bot hit from behind turns toward the shooter at most FAST_TURN_MOST degrees a second, never in no time",
 }
+FAST_TURN_MOST = 540.0       # degrees a second: a quick mouse turn (180 in a third of a second), not a turn in no time
 # Bullets fired outside GunShot: (file, function), the owner they must have, and why.
 BULLET_ALLOWED = {("mind.inc", "ClockHumanShot"): ("g.player", "the lab clock's bullet of the human's body, the yardstick for the bots'")}
 # Where a body's bullet speed factor may be set, and where the game's instant fire may be forced.
@@ -259,6 +261,11 @@ def check() -> list[str]:
     mind = texts.get("mind.inc", "")
     run, sprint = number(mind, "kRunGunPace"), number(mind, "kSprintPace")
     problems = [] if run is not None and sprint is not None and run < sprint else [f"mind.inc: kRunGunPace ({run}) is not below the sprint ({sprint})"]
+    fast, step = number(mind, "kFastTurnDegPerS"), body_of(mind, "void TurnStep(")
+    if fast is None or fast > FAST_TURN_MOST:
+        problems.append(f"mind.inc: kFastTurnDegPerS is {fast} (at most {FAST_TURN_MOST} degrees a second)")
+    if "kFastTurnDegPerS * (float)since / 1000.0f" not in step or "std::max(-most, std::min(most, turn))" not in step:
+        problems.append("mind.inc: TurnStep no longer limits each step to kFastTurnDegPerS (a turn in no time)")
     return problems + check_calls(texts, sprint if sprint is not None else 4.0) + check_gun(texts.get("gun.inc", "")) + check_moves(texts) + check_bullet_speed(texts) + check_cover(texts)
 
 
