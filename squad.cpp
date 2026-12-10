@@ -923,6 +923,7 @@ struct Squad {
     int navVaults = 0, navVaultsJumped = 0;  // vaults over waist-high walls on nav routes (NavVault): with the clip, with the game's climb
     int hidesAside = 0, hidesByWay = 0, hidesBack = 0, hidesNone = 0, hidesNav = 0, hidesAtWall = 0, hidesCoverMap = 0, hidesDeadWall = 0;  // where hurt bots found their place out of sight (GoesToHide)
     int answers = 0;  // exchanges of fire in which a bot fired back first (mind.inc AnswersFirst)
+    bool hitLog = false;  // lab word hitlog (set beside fireLog)
     int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
                                                               // throws whose stay a hit ended
     int coverFights = 0, coverReloads = 0;  // ... bots sent to cover in a fight while healthy (of them, to reload)
@@ -4742,6 +4743,13 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     PerfSlowMark("its arms and mode");
     const uint32_t target = g.learn ? kSlots : ChooseTarget(thread, member, handle, here, now);
     PerfSlowMark("the target choice");
+    // (Lab word hitlog: what a bot hit a moment ago goes for. Review 5, r399c: bots on their way to a strong position
+    // ran on through five hits with no target, and the log said nothing of them.)
+    if (g.hitLog && member.dm.hitAt && now - member.dm.hitAt < kHitAlertsMs) {
+        Log("squad: hitlog: %s, hit %.1f s ago by slot %d, takes slot %d (%s, %.0f m) while %s", member.name, (float)(now - member.dm.hitAt) / 1000.0f,
+            now < member.mi.whoHitUntil ? (int)member.mi.whoHit : -1, target == kSlots ? -1 : (int)target, member.lastClear ? "in sight" : "not in sight",
+            member.lastDistance, DoingText(member));
+    }
     if (MindOn()) MindEntry(member, target, now), MindSaw(thread, member, target, now);
     if (!g.learn) ToolkitBurst(thread, member, handle, here, target, now), ToolkitSideSwap(thread, member, handle, target, now);
     PerfSlowMark("the senses");
@@ -5746,6 +5754,7 @@ void SquadWork(void* thread, unsigned long now) {
         g.parade = LabOption("parade");
         g.humanOut = LabGame() && (LabOption("showcase") || LabOption("spectate"));
         g.fireLog = g.humanOut && LabOption("spectate") && LabOption("firelog");
+        g.hitLog = LabOption("hitlog");
         g.bulletClock = LabOption("bulletclock");
         g.learn = LabOption("learn");
         WalkMapChecking(g.learn);

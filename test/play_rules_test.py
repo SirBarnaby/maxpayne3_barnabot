@@ -133,6 +133,9 @@ def check() -> list[str]:
         problems.append("squad.cpp: a bot stays where it threw from while it is hit again (4 s, four hits, dead)")
     if "kBareWithin" not in squad or "leaveAloneUntil[target] = now + kBareLeaveMs" not in squad:
         problems.append("squad.cpp: two bots that cannot hurt each other at arm's length shoot on for minutes again")
+    # Blind review 5 (r399c).
+    if '"it is under fire"' not in brain or 'HitLately(member, now) && !LabOption("holdunderfire")' not in brain:
+        problems.append("brain.inc: a bot under fire walks off to hold an angle again (hit at 19 m, 11 m walk, no shot)")
     return problems
 
 

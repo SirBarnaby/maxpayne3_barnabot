@@ -325,6 +325,7 @@ int SeedVantage() {
 const int kVantagePct[] = {20, 30, 40, 50, 55, 60};
 static_assert(sizeof kVantagePct / sizeof kVantagePct[0] == kSkillCount, "vantage chance per skill");
 const unsigned long kVantageHoldMs = 10000, kVantageRestMs = 20000, kVantageAgainMs = 8000;
+bool HitLately(const Member& member, unsigned long now);  // (mind.inc)
 const int kHoldsInRowMost = 2;  // holds in a row against one opponent before it goes in (Judge)
 const unsigned long kFreePostMs = 12000;  // a holder in a game of every player for themselves holds 12 to 18 s
 const float kVantageWithin = 40.0f;
@@ -625,6 +626,12 @@ Judged Judge(void* thread, Member& member, uint32_t handle, const Spot& here, ui
         else if (step >= 2 && Well(member.health) >= 0.5f) judged = Judged::BreakContact, why = "it is behind";
         else if (step >= 1 && distance > 12.0f) judged = Judged::HoldAngle, why = "it is behind, and the opponent is not close";
         else why = "it is behind, and has no better way";
+    }
+    // Under fire a player answers it; nobody walks off to hold an angle or wait while the shots land (review 5, r399c:
+    // a bot hit at 19 m walked 11 m to an angle without a shot). Lab word holdunderfire: as before.
+    if ((judged == Judged::HoldAngle || judged == Judged::ThirdParty || judged == Judged::Ambush) && HitLately(member, now) && !LabOption("holdunderfire")) {
+        judged = Judged::Commit;
+        why = "it is under fire";
     }
     // Not for ever in one place: after two holds in a row against the same opponent it goes in.
     if ((judged == Judged::HoldAngle || judged == Judged::ThirdParty) && b.holdsInRow >= kHoldsInRowMost) {

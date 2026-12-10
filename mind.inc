@@ -1083,6 +1083,10 @@ void MindHit(void* thread, Member& member, uint32_t handle, unsigned long now) {
         if (other && Call(thread, kHasPedBeenDamagedByPed, handle, other, 0).Bool()) who = slot;
     }
     Call(thread, kClearPedLastDamageEntity, handle);
+    if (g.hitLog) {
+        Log("squad: hitlog: %s is hit (health %d): by slot %d; its target %d (%s), %s", member.name, member.dm.health, who == kSlots ? -1 : (int)who,
+            member.target == kSlots ? -1 : (int)member.target, member.lastClear ? "in sight" : "not in sight", DoingText(member));
+    }
     mi.contactUntil = now + kContactMs;
     // Whose way of fighting landed it (a bot's leg at the time).
     for (int i = 0; i < g.count && who != kSlots; ++i) {
