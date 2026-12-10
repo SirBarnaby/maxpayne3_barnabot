@@ -167,7 +167,7 @@ def check() -> list[str]:
         problems.append("squad.cpp: a bot hit from past its gun's reach does not fire back again (hits at 25 to 38 m unanswered)")
     if "CarriesShotgun(member)" not in body_of(brain, "void ToolkitSideSwap("):
         problems.append("brain.inc: a bot keeps a shotgun in fights at 25 to 38 m again (6 shots in 576 samples)")
-    if "kPressedMs = 1500" not in squad:
+    if "kPressedMs = 900" not in squad:
         problems.append("squad.cpp: a bot pushes into a wall or closed door 2.5 s and more again before it takes another way")
     if "if (Trapped(member, here, now)) {" not in think:
         problems.append("squad.cpp: a bot stopped again and again in one small place handles each stop alone again (25 s in a dead end)")

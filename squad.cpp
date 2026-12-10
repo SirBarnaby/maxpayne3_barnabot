@@ -469,7 +469,7 @@ const unsigned long kStoodTooLongMs = 8000;
 // (1.5 s since review 10, r410c: a bot stood nose to the same brick corner three times in 30 s and pushed into closed
 // doors, 2.6 to 6 s each; the reviewer's rule: "not moved for 1.5 s when you meant to: take another route". Lab word
 // slowpress: 2.5 s as before.)
-const unsigned long kPressedMs = 1500, kPressedOldMs = 2500;
+const unsigned long kPressedMs = 900, kPressedOldMs = 2500;
 const unsigned long kJumpTakesMs = 1200;
 const int kSightLooks = 3;
 const float kLookAhead = 8.0f;   // exploring new ground: how far ahead a bot looks for open space
@@ -2302,6 +2302,9 @@ bool Pressing(void* thread, const Member& member, uint32_t handle, const Spot& h
     const bool straightRun = to < 0 && member.doing == Doing::Exploring && !member.exploreByRoute && !member.exploreOnTrail &&
                              BetweenFlat(here, member.goal) > kReached && !LabOption("oldstuck");
     if (!straightRun && (to < 0 || Passed(member, to, here))) return false;
+    // (Standing, not walking slowly toward it: a careful walk stays within kStandRoom for a second. r447c: Rook stood
+    // 1.8 s face to a wall before the step along it, 3.7 s in all.)
+    if (Call(thread, kGetPedSpeed, handle).Float() >= kNotMovingSpeed) return false;
     float off = std::fabs(Call(thread, kGetPedHeading, handle).Float() - HeadingTo(here, straightRun ? member.goal : member.routeAt[to]));
     off = std::isfinite(off) ? std::fmod(off, 360.0f) : 180.0f;
     return std::min(off, 360.0f - off) <= kPressedFacing;
@@ -2957,7 +2960,7 @@ bool Unstick(void* thread, Member& member, uint32_t handle, bool onRoute, unsign
     // the blind climb as before.)
     if (climb && !LabOption("oldstuck") && !ClimbAhead(thread, handle, here)) {
         ++g.climbsSkipped;
-        if (g.climbsSkipped <= 12 || LabOption("routelog"))
+        if (g.climbsSkipped <= 60 || LabOption("routelog"))
             Log("squad: %s has nothing to climb ahead at (%.1f, %.1f, %.1f) and steps along what stopped it instead", member.name, here.x, here.y, here.z);
         if (StepAside(thread, member, handle, here, now)) return true;
     }
