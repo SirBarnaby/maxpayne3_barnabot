@@ -138,6 +138,8 @@ def check() -> list[str]:
         problems.append("brain.inc: a bot under fire walks off to hold an angle again (hit at 19 m, 11 m walk, no shot)")
     if "slot != hitBy || LabOption(\"hitleave\")" not in body_of(squad, "uint32_t ChooseTarget("):
         problems.append("squad.cpp: an opponent left alone hides from the bot it is shooting again (ran on through five hits)")
+    if "keepsPost ? b.postBurnt : b.lastPost" not in brain:
+        problems.append("brain.inc: a holder in a game of every player for themselves takes the same strong position again (110 s on one spot)")
     return problems
 
 

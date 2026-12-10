@@ -1393,7 +1393,11 @@ bool BrainIdle(void* thread, Member& member, uint32_t handle, const Spot& here, 
             b.postNotBefore = now + kVantageAgainMs;
             return false;
         }
-        const int index = ChooseStrong(member, here, nullptr, holder ? 60.0f : kVantageWithin, holds == Role::Overwatch, now, holder ? b.postBurnt : b.lastPost);
+        // (A holder of a team keeps to its place unless it was hit there; in a game of every player for themselves it
+        // moves on as anybody does: r400c, a sniper took the same strong position again and again and stood 110 s on
+        // one spot. Lab word samepost: as before.)
+        const bool keepsPost = holder && (TeamGame(team) || LabOption("samepost"));
+        const int index = ChooseStrong(member, here, nullptr, holder ? 60.0f : kVantageWithin, holds == Role::Overwatch, now, keepsPost ? b.postBurnt : b.lastPost);
         if (index < 0) {
             b.postBurnt = -1;  // (no other place near: in a while the known one will do again)
             b.postNotBefore = now + kVantageAgainMs;  // (none free near by: no new search, and its floor probes, at every thought)
