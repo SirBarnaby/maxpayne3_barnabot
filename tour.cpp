@@ -23,6 +23,7 @@ const unsigned long kStartAfterMs = 10000;  // into a match before its survey st
 const int kMostLevels = 32;
 const int kMostMatches = 6;  // a level that got nowhere in this many matches is left
 const int kOptionLocation = 0, kOptionDuration = 1;  // option numbers (gamedata.h ModeOption)
+const int kMapsInList = 18;  // the LAN maps in MATCH SETTINGS' list (MP3Kex.tour: places 0 to 17)
 
 struct TourLevel {
     int level = 0, location = 0;
@@ -39,6 +40,7 @@ struct Tour {
     int duration = -1;
     bool on = false;
     int visit = -1;  // lab: the next match goes to this map of the list instead (MP3Kex.goto), -1: none
+    bool visitWord = false;  // ... asked by a lab word mapN: every match of the run goes there (Load)
     // This run:
     bool matchLive = false, tried = false, lobbyRead = false;
     unsigned long liveSince = 0;
@@ -68,6 +70,14 @@ void Load() {
     if (file) {
         if (fscanf(file, "%d", &g_tour.visit) != 1) g_tour.visit = -1;
         fclose(file);
+    }
+    // (Lab word mapN, N the map's place in the list: every match of the run on that map, so that two runs of a change
+    // are judged on the same level. The first match's map was chosen at random each launch: plan P0, 2026-12-10.)
+    g_tour.visitWord = false;
+    for (int i = 0; i < kMapsInList && g_tour.visit < 0; ++i) {
+        char word[8];
+        snprintf(word, sizeof word, "map%d", i);
+        if (LabOption(word)) g_tour.visit = i, g_tour.visitWord = true;
     }
     LogicFile(L"MP3Kex.tour", path);
     file = _wfopen(path, L"r");
@@ -142,7 +152,7 @@ void TourStep(void* scriptThread, unsigned long now) {
         g_tour.liveSince = now;
         g_tour.tried = false;
         g_tour.lobbyRead = false;
-        if (g_tour.visit >= 0) {
+        if (g_tour.visit >= 0 && !g_tour.visitWord) {
             wchar_t path[MAX_PATH];
             LogicFile(L"MP3Kex.goto", path);
             _wremove(path);

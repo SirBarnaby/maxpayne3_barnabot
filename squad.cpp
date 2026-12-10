@@ -676,6 +676,7 @@ struct Member {
     unsigned long lastThink = 0, lastOrder = 0;
     // Lab word hitlog: the last thought that reached the target choice, and the last mark its thought passed (Think).
     unsigned long choseAt = 0;
+    bool engaged = false;  // its last thought took on the opponent it sees before anything else (Engages)
     const char* thoughtMark = "";
     bool armed = false, hurt = false;
     int lives = 0;
@@ -935,6 +936,7 @@ struct Squad {
     int navVaults = 0, navVaultsJumped = 0;  // vaults over waist-high walls on nav routes (NavVault): with the clip, with the game's climb
     int hidesAside = 0, hidesByWay = 0, hidesBack = 0, hidesNone = 0, hidesNav = 0, hidesAtWall = 0, hidesCoverMap = 0, hidesDeadWall = 0;  // where hurt bots found their place out of sight (GoesToHide)
     int answers = 0;  // exchanges of fire in which a bot fired back first (mind.inc AnswersFirst)
+    int engages = 0;  // fights taken on at sight before hiding, cover or holding (Engages)
     bool hitLog = false;  // lab word hitlog (set beside fireLog)
     int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, climbsGivenUp = 0, gunLinesGivenUp = 0, badStartsSkipped = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
                                                               // throws whose stay a hit ended
@@ -4605,6 +4607,24 @@ void HandLook(void* thread, Member& member, uint32_t handle, unsigned long now) 
     if (++g.handFixes <= 3) Log("squad: %s had 0x%08X in its hand a moment after it was armed; given %s again", member.name, (unsigned)inHand, member.weapon->name);
 }
 
+// Combat first (plan P1, 2026-12-10; CS:GO's bot tree attacks the enemy it sees before it heals or roams): an opponent
+// in sight within its gun's reach is fought, not hidden from, covered from or held for, while the bot is not
+// reloading and not badly hurt. Nine blind reviews named "doesn't shoot back / doesn't shoot what it sees" first; the
+// fire log (r404c-r407c) had the gun quiet "not fighting" with the target in sight 3 to 10 times as often as it
+// fired, nearly all while hiding, going to cover or holding. Lab word oldorder: as before.
+const float kEngageWell = 0.4f;  // health, as a part of full, below which hiding and cover still come first
+const int kEngagesLogged = 12;
+bool Engages(Member& member, uint32_t target, float firesWithin, unsigned long now) {
+    const bool engages = target != kSlots && MindOn() && !member.special && !g.runAndStun && !LabOption("oldorder") && member.lastClear &&
+                         member.lastDistance <= firesWithin && now >= member.mi.reloadUntil && Well(member.health) >= kEngageWell;
+    if (engages && !member.engaged && (++g.engages <= kEngagesLogged || LabOption("coverlog"))) {
+        Log("squad: %s takes on the player in slot %u it sees, %.0f m off (health %d), before hiding, cover or holding", member.name, (unsigned)target,
+            member.lastDistance, member.health);
+    }
+    member.engaged = engages;
+    return engages;
+}
+
 // A mark in a thought: for the slow-thought log, and kept for the followed bot's thought log (spectate.inc).
 void ThinkMark(Member& member, const char* label) {
     PerfSlowMark(label);
@@ -4829,26 +4849,34 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     }
     if (MindOn()) MindEntry(member, target, now), MindSaw(thread, member, target, now);
     if (!g.learn) ToolkitBurst(thread, member, handle, here, target, now), ToolkitSideSwap(thread, member, handle, target, now);
-    PerfSlowMark("the senses");
+    ThinkMark(member, "the senses");
     // (An objective player goes for its mode's goal and fights only who is upon it.)
     const bool minds = target != kSlots && !(PersonaOf(member) == Persona::Objective && member.traits != &kTraits[0] && member.lastDistance > kObjectiveFights);
     if (!g.deathmatch && !g.learn && now >= member.noGoalUntil && PlayGoal(thread, member, handle, here, minds, now)) return;
     // (Hit by the one it sees: it fires back first, then hides, backs off or breaks off: mind.inc AnswersFirst.)
     const bool answers = MindOn() && AnswersFirst(member, target, now);
     if (answers) AnswerCounted(member, target, now);
+    // (Combat first, plan P1: an opponent it sees within its gun's reach is fought before it hides, takes cover or
+    // holds an angle, as CS:GO's bots attack before anything else. Engages.)
+    // (A scope or a match barrel lets it stand and shoot from farther, a suppressor from less far: toolkit.inc.)
+    const float standsWithin = member.weapon->shootWithin * member.traits->stands * member.tk.rangeTimes;
+    // A bot that fights on the move (mind.inc) fires at an opponent in its line of fire anywhere within its gun's reach,
+    // closing in as it fires: it no longer runs at them with its gun down until it is near enough to stand and shoot.
+    const float firesWithin = MindOn() && !Classic("oldrange") ? std::max(standsWithin, member.weapon->range * member.tk.rangeTimes) : standsWithin;
+    const bool fights = answers || Engages(member, target, firesWithin, now);
     if (!answers && BackOff(thread, member, handle, here, target, now)) return;
     if (g.runAndStun && !member.special && target != kSlots && RunFromStunner(thread, member, handle, here, target, now)) return;
     if (target == kSlots || now >= member.hideUntil + 1000) {
         if (member.hideUntil || member.ducked) StandUp(thread, member, handle);
     }
-    PerfSlowMark("the goal and backing off");
+    ThinkMark(member, "the goal and backing off");
     if (target == kSlots) {
         ToolkitStand(thread, member, handle);
         if (!g.learn && (Loot(thread, member, handle, here, now) || ModesIdle(thread, member, handle, here, now) || BrainIdle(thread, member, handle, here, now) || Follow(thread, member, handle, here, now) ||
                          Hold(thread, member, handle, here, now))) {
             return;
         }
-        PerfSlowMark("the idle choices");
+        ThinkMark(member, "the idle choices");
         Explore(thread, member, handle, here, now);
         return;
     }
@@ -4873,15 +4901,15 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         member.target = target;
         return;
     }
-    PerfSlowMark("the flick, dive and roll");
+    ThinkMark(member, "the flick, dive and roll");
     if (ThrowGrenade(thread, member, handle, here, target, targetHandle, now)) {
         ToolkitStand(thread, member, handle);
         return;
     }
-    PerfSlowMark("the grenade");
+    ThinkMark(member, "the grenade");
     // (The native cover trial hands hurt bots to the game's cover task before their own hiding.)
     const bool nativeFirst = LabOption("nativecover") && !g.runAndStun;
-    if (nativeFirst && !answers && TakeCover(thread, member, handle, here, targetHandle, now)) {
+    if (nativeFirst && !fights && TakeCover(thread, member, handle, here, targetHandle, now)) {
         ToolkitStand(thread, member, handle);
         member.doing = Doing::Shooting;
         member.target = target;
@@ -4889,14 +4917,14 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         return;
     }
     if (Hides(thread, member, handle, here, target, targetHandle, now) ||
-        (!g.runAndStun && !answers && GoesToHide(thread, member, handle, here, target, targetHandle, now))) {
+        (!g.runAndStun && !fights && GoesToHide(thread, member, handle, here, target, targetHandle, now))) {
         ToolkitStand(thread, member, handle);
         member.doing = Doing::Shooting;
         member.target = target;
         return;
     }
-    PerfSlowMark("hiding");
-    if (!(g.runAndStun) && !nativeFirst && !answers && TakeCover(thread, member, handle, here, targetHandle, now)) {
+    ThinkMark(member, "hiding");
+    if (!(g.runAndStun) && !nativeFirst && !fights && TakeCover(thread, member, handle, here, targetHandle, now)) {
         ToolkitStand(thread, member, handle);
         member.doing = Doing::Shooting;
         member.target = target;
@@ -4905,17 +4933,12 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     }
 
     // How it takes this fight (brain.inc): holding an angle, waiting, breaking off and lying in wait are the brain's.
-    PerfSlowMark("the cover task");
-    if (!answers && BrainFight(thread, member, handle, here, target, targetHandle, now)) return;
-    PerfSlowMark("the brain's fight");
+    ThinkMark(member, "the cover task");
+    if (!fights && BrainFight(thread, member, handle, here, target, targetHandle, now)) return;
+    ThinkMark(member, "the brain's fight");
 
     // Shoot or close in?
     const bool wasShooting = sameTarget && (member.doing == Doing::Shooting || member.doing == Doing::Melee);
-    // (A scope or a match barrel lets it stand and shoot from farther, a suppressor from less far: toolkit.inc.)
-    const float standsWithin = member.weapon->shootWithin * member.traits->stands * member.tk.rangeTimes;
-    // A bot that fights on the move (mind.inc) fires at an opponent in its line of fire anywhere within its gun's reach,
-    // closing in as it fires: it no longer runs at them with its gun down until it is near enough to stand and shoot.
-    const float firesWithin = MindOn() && !Classic("oldrange") ? std::max(standsWithin, member.weapon->range * member.tk.rangeTimes) : standsWithin;
     bool shoot = member.lastClear && member.lastDistance <= firesWithin;
     if (!shoot && wasShooting && now - member.lastClearAt < kLostSightMs && member.lastDistance <= firesWithin + kShootSlack) shoot = true;
 
@@ -4980,7 +5003,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         }
     }
 
-    PerfSlowMark("the reaction");
+    ThinkMark(member, "the reaction");
     Doing doing;
     if (shoot) {
         // (A stunner of Run and Stun stuns from a few metres and then goes in to strike: only a strike brings a
@@ -5058,9 +5081,9 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
             const Spot beside{there.x - dy / length * wide * side, there.y + dx / length * wide * side, there.z};
             if (length > 1.0f && HasFloor(beside)) toward = beside;
         }
-        PerfSlowMark("the flank");
+        ThinkMark(member, "the flank");
         if (doing == Doing::Trail && !FollowTrail(thread, member, handle, here, there, thereWalker, now)) doing = Doing::Straight;
-        PerfSlowMark("its way there");
+        ThinkMark(member, "its way there");
         if (doing == Doing::Straight && !member.lastClear && std::fabs(there.z - here.z) > kOtherFloor) {
             // No way known, and a straight line does not lead to another floor: look for a way by exploring.
             member.leaveAloneUntil[target] = now + kLeaveAloneMs;

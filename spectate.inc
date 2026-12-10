@@ -126,9 +126,9 @@ void SpecFireLog(const Member& followed, unsigned long now) {
     for (const int one : mi.held) quiet += one;
     if (quiet && g.fireLog) {
         Log("squad: spectate: %s's gun, last second: %d shot(s); quiet for no sight %d, reload or switch %d, body not facing %d (up to %.0f deg), a leg "
-            "or pause without fire %d, not fighting %d, line blocked %d (%s)",
+            "or pause without fire %d, not fighting %d, line blocked %d (%s; its thought stops after %s)",
             followed.name, mi.heldShots, mi.held[kHeldSight], mi.held[kHeldReload], mi.held[kHeldGun], mi.heldOff, mi.held[kHeldLeg],
-            mi.held[kHeldNotFighting], mi.held[kHeldLine], DoingText(followed));
+            mi.held[kHeldNotFighting], mi.held[kHeldLine], DoingText(followed), followed.thoughtMark);
     }
     for (int i = 0; i < g.count && g.fireLog; ++i) {
         Mind& one = g.members[i].mi;

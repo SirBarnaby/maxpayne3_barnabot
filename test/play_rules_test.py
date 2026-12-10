@@ -89,7 +89,7 @@ def check() -> list[str]:
     # Blind review 2 (r393c): the giveaways of that footage stay fixed.
     think = body_of(squad, "void Think(")
     for call in ("BackOff(", "GoesToHide(", "BrainFight("):
-        if not re.search(r"!answers && [^;]*?" + re.escape(call), think):
+        if not re.search(r"!(answers|fights) && [^;]*?" + re.escape(call), think):
             problems.append(f"squad.cpp: Think calls {call[:-1]} during the answer (hit by the one it sees, a bot fires back before it hides, backs off or breaks off)")
     if "AnswersFirst(member, target, now)" not in think or "bool AnswersFirst(" not in mind:
         problems.append("squad.cpp/mind.inc: the fire-back-first rule (AnswersFirst) is gone (15 of 22 hits on one bot got no shot back)")
@@ -158,6 +158,13 @@ def check() -> list[str]:
     # Review 9 (r406c): three bots froze face to face 1.5 s after a strike and were shot.
     if "struck < kMeleeTakesMs && swinging" not in body_of(squad, "void Think("):
         problems.append("squad.cpp: a bot stands still 1.5 s after every strike again (face to face, shot)")
+    # Plan P1 (combat first): an opponent in sight within reach is fought before hiding, cover or holding an angle.
+    if "const bool fights = answers || Engages(member, target, firesWithin, now);" not in think or "!fights && BrainFight(" not in think or "!fights && GoesToHide(" not in think:
+        problems.append("squad.cpp: a bot hides, takes cover or holds an angle again with an opponent in sight it could shoot (gun quiet, 'not fighting')")
+    if 'snprintf(word, sizeof word, "map%d", i);' not in (ROOT / "tour.cpp").read_text():
+        problems.append("tour.cpp: a lab run can no longer pin its map (lab word mapN); each run's first map is random again")
+    if "its thought stops after %s" not in (ROOT / "spectate.inc").read_text():
+        problems.append("spectate.inc: the fire log no longer says where the quiet bot's thought stopped")
     return problems
 
 
