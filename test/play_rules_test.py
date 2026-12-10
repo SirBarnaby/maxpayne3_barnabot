@@ -163,6 +163,10 @@ def check() -> list[str]:
         problems.append("squad.cpp: a bot hides, takes cover or holds an angle again with an opponent in sight it could shoot (gun quiet, 'not fighting')")
     if "const bool found = (settled && member.lastClear) || open;" not in body_of(squad, "bool Hides("):
         problems.append("squad.cpp: a bot 'hides' in the open again with an opponent in sight it could shoot (10 s, healing, gun quiet)")
+    if "member.lastDistance <= answersWithin" not in think:
+        problems.append("squad.cpp: a bot hit from past its gun's reach does not fire back again (hits at 25 to 38 m unanswered)")
+    if "CarriesShotgun(member)" not in body_of(brain, "void ToolkitSideSwap("):
+        problems.append("brain.inc: a bot keeps a shotgun in fights at 25 to 38 m again (6 shots in 576 samples)")
     if 'snprintf(word, sizeof word, "map%d", i);' not in (ROOT / "tour.cpp").read_text():
         problems.append("tour.cpp: a lab run can no longer pin its map (lab word mapN); each run's first map is random again")
     if "its thought stops after %s" not in (ROOT / "spectate.inc").read_text():

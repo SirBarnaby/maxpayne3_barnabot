@@ -58,23 +58,38 @@ void SideSwitch(void* thread, Member& member, uint32_t handle, const Weapon* to,
     member.mi.magLeft = 0;  // (its magazine is the other gun's: MindRunFire fills it)
     member.tk.sideSince = now;
 }
+// A shotgun the other way (blind review 10, r410c: a bot with a shotgun took fights at 25 to 38 m and fired in 6 of
+// 576 samples, four of its five deaths with no shot or one): the sidearm past the shotgun's reach, the shotgun again
+// once the opponent is near or gone. Lab word keepshotgun: it keeps the shotgun.
+const float kShotgunNearAgain = 10.0f;
+bool CarriesShotgun(const Member& member) {
+    return member.weapon && !strncmp(member.weapon->name, "SHOTGUN", 7);
+}
 void ToolkitSideSwap(void* thread, Member& member, uint32_t handle, uint32_t target, unsigned long now) {
     Kit& kit = member.tk;
     if (member.special || kit.happyGun || kit.ownWeapon || !kit.side || kit.diveStep != kDiveNone || kit.coverPose) return;
     if (!kit.longGun) {
-        if (target == kSlots || !member.lastClear || member.lastDistance > kSideUpClose || !CarriesSniper(member) || LabOption("nosideswap")) return;
+        if (target == kSlots || !member.lastClear) return;
+        const bool sniperClose = member.lastDistance <= kSideUpClose && CarriesSniper(member) && !LabOption("nosideswap");
+        const bool shotgunFar = member.lastDistance > member.weapon->range && CarriesShotgun(member) && kit.side->range > member.weapon->range &&
+                                !LabOption("keepshotgun");
+        if (!sniperClose && !shotgunFar) return;
         kit.longGun = member.weapon;
         SideSwitch(thread, member, handle, kit.side, now);
         ++g.tk.sideSwaps;
-        if (g.tk.sideSwaps <= 8 || LabOption("burstlog")) Log("squad: %s switches to its sidearm %s up close (%.0f m)", member.name, kit.side->name, member.lastDistance);
+        if (g.tk.sideSwaps <= 8 || LabOption("burstlog")) {
+            Log("squad: %s switches to its sidearm %s %s (%.0f m)", member.name, kit.side->name, shotgunFar ? "past its shotgun's reach" : "up close",
+                member.lastDistance);
+        }
         SpecEvent(member, "switched to its sidearm");
         return;
     }
-    const bool far = target == kSlots || member.lastDistance >= kSideBackFrom;
-    if (!far || now - kit.sideSince < kSideBackAfterMs) return;
+    const bool shotgun = !strncmp(kit.longGun->name, "SHOTGUN", 7);
+    const bool back = target == kSlots || (shotgun ? member.lastDistance <= kShotgunNearAgain : member.lastDistance >= kSideBackFrom);
+    if (!back || now - kit.sideSince < kSideBackAfterMs) return;
     SideSwitch(thread, member, handle, kit.longGun, now);
     kit.longGun = nullptr;
-    SpecEvent(member, "switched back to its rifle");
+    SpecEvent(member, shotgun ? "switched back to its shotgun" : "switched back to its rifle");
 }
 
 // Where nobody plays in teams (Deathmatch, Payne Killer's open season) a sniper or a marksman keeps to the high, long

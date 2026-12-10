@@ -4616,7 +4616,8 @@ void HandLook(void* thread, Member& member, uint32_t handle, unsigned long now) 
 // reloading and not badly hurt. Nine blind reviews named "doesn't shoot back / doesn't shoot what it sees" first; the
 // fire log (r404c-r407c) had the gun quiet "not fighting" with the target in sight 3 to 10 times as often as it
 // fired, nearly all while hiding, going to cover or holding. Lab word oldorder: as before.
-const float kEngageWell = 0.4f;  // health, as a part of full, below which hiding and cover still come first
+const float kEngageWell = 0.4f;
+const float kAnswerReachTimes = 1.6f;  // how far past its gun's reach a bot fires back at the one who hit it  // health, as a part of full, below which hiding and cover still come first
 const int kEngagesLogged = 12;
 bool Engages(Member& member, uint32_t target, float firesWithin, unsigned long now) {
     const bool engages = target != kSlots && MindOn() && !member.special && !g.runAndStun && !LabOption("oldorder") && member.lastClear &&
@@ -4943,7 +4944,10 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
 
     // Shoot or close in?
     const bool wasShooting = sameTarget && (member.doing == Doing::Shooting || member.doing == Doing::Melee);
-    bool shoot = member.lastClear && member.lastDistance <= firesWithin;
+    // (Hit by the one it sees, it fires back past its gun's usual reach too: review 10, r410c, hits at 25 to 38 m went
+    // unanswered, the gun quiet while closing in. Lab word oldanswer: as before.)
+    const float answersWithin = answers && !LabOption("oldanswer") ? firesWithin * kAnswerReachTimes : firesWithin;
+    bool shoot = member.lastClear && member.lastDistance <= answersWithin;
     if (!shoot && wasShooting && now - member.lastClearAt < kLostSightMs && member.lastDistance <= firesWithin + kShootSlack) shoot = true;
 
     // Shooting that hurts nobody (the target stands behind a railing, or too far for this bot's aim) must not go on
