@@ -48,6 +48,7 @@ const float kDiveFrom = 4.0f, kDiveTo = 24.0f, kDiveRoom = 3.5f, kDiveMoved = 1.
 const float kDiveHigh = 2.2f;  // opponent this much above or below: the launch aimed up or down
 const unsigned long kDiveEveryMs = 15000, kDiveSpacingMs = 1500, kDiveAfterRollMs = 3000, kDiveTickMs = 90, kDiveFireFromMs = 150;
 const unsigned long kLaunchLeastMs = 450, kLaunchMostMs = 1100, kCrashLeastMs = 350, kCrashMostMs = 1000, kGetupLeastMs = 450, kGetupMostMs = 1400;
+const unsigned long kGetupQuickMs = 850;  // up from the ground at the latest after this (lab word slowdive: kGetupMostMs)
 const unsigned long kDiveHoldMost = 5000;  // the bot takes no orders for at most this long
 // The launch clips carry the body (proven on the PC 12-01: 2 to 4 m, a dive into a wall stays put), so a body is
 // pushed instead only after this many dives in a row went nowhere; the game's fire command fires nothing while a clip
@@ -355,10 +356,14 @@ void ToolkitDiveTick(void* thread, unsigned long now) {
                 kit.diveStepAt = now;
                 break;
             }
-            case kDiveGetup:
-                if (in < kGetupLeastMs || (in < kGetupMostMs && !DiveClipDone(thread, handle, getup, kit.diveClip))) break;
+            case kDiveGetup: {
+                // (The quick getup clip is still "played" to its longest time: r421c, 1266 to 1593 ms up from the
+                // ground in 11 dodges. A player is on the move again well before: cut at kGetupQuickMs.)
+                const unsigned long most = LabOption("slowdive") ? kGetupMostMs : kGetupQuickMs;
+                if (in < kGetupLeastMs || (in < most && !DiveClipDone(thread, handle, getup, kit.diveClip))) break;
                 EndDive(thread, member, handle, now, false);
                 break;
+            }
             default:
                 kit.diveStep = kDiveNone;
         }

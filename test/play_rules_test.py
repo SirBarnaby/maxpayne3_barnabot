@@ -176,6 +176,8 @@ def check() -> list[str]:
     dive = (ROOT / "dive.inc").read_text()
     if "kIsPedPlayingAnim, handle, dictText, clipText" not in body_of(dive, "bool DiveClipDone("):
         problems.append("dive.inc: a shootdodge's steps run to their longest times again (4 s a dodge, 2 to 3 s lying with the gun quiet)")
+    if "? kGetupMostMs : kGetupQuickMs" not in dive:
+        problems.append("dive.inc: a bot takes 1.3 to 1.6 s to get up from a shootdodge again")
     if 'snprintf(word, sizeof word, "map%d", i);' not in (ROOT / "tour.cpp").read_text():
         problems.append("tour.cpp: a lab run can no longer pin its map (lab word mapN); each run's first map is random again")
     if "its thought stops after %s" not in (ROOT / "spectate.inc").read_text():
