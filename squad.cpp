@@ -4643,8 +4643,14 @@ bool Engages(Member& member, uint32_t target, float firesWithin, unsigned long n
 // it nose to the same brick corner three times). The third stop within kTrapNear in kTrapMs: the nav links round the
 // place go for a while, the opponent it was routing to is left alone a moment, and it explores another way (Explore
 // looks round for open ground). Lab word notrap: as before.
+// (r425c: 16 of 30 such dead ends had the bot stopped at the same place again within 20 s. The links shut were those
+// round the bot itself, so no nav way started where it stood and the walk map, untouched, sent it back into the same
+// crate pillar: Vega 10 s nose to it. Now the links shut are those ahead of it, the way it could not go, in both maps,
+// and it first backs off a couple of steps the way it came, as a player does. Lab word oldtrap: as before.)
 const int kTrapStops = 3;
 const float kTrapNear = 4.0f, kTrapShut = 5.0f;
+const float kTrapAhead = 2.0f, kTrapAheadShut = 1.5f, kTrapBack = 2.0f;  // shut round the place this far ahead; back off this far
+const unsigned long kTrapBackMs = 900;
 const unsigned long kTrapMs = 30000, kTrapShutMs = 60000, kTrapLeaveMs = 8000;
 bool Trapped(Member& member, const Spot& here, unsigned long now) {
     if (LabOption("notrap")) return false;
@@ -4761,17 +4767,39 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         Log("squad: %s has stood at (%.1f, %.1f, %.1f) for %.1f s although sent somewhere", member.name, here.x, here.y, here.z,
             (float)(now - member.standSince) / 1000.0f);
         if (Trapped(member, here, now)) {
-            const int shut = NavShutNear(here, kTrapShut, now, kTrapShutMs);
             ++g.trapsLeft;
-            Log("squad: %s was stopped %d times within %.0f m in %lu s: a dead end; %d nav link(s) within %.0f m are left out for %lu s and it "
-                "looks for another way",
-                member.name, kTrapStops, kTrapNear, kTrapMs / 1000, shut, kTrapShut, kTrapShutMs / 1000);
             if (member.target != kSlots) member.leaveAloneUntil[member.target] = now + kTrapLeaveMs;
+            const int blockedAt = WalkingTo(member);
+            float dx = 0, dy = 0;
+            if (blockedAt >= 0) dx = member.routeAt[blockedAt].x - here.x, dy = member.routeAt[blockedAt].y - here.y;
+            if (dx * dx + dy * dy < 0.01f) {  // (no point it walked to: the way it faces)
+                const float heading = Call(thread, kGetPedHeading, handle).Float() / 57.29578f;
+                dx = -std::sin(heading), dy = std::cos(heading);
+            }
+            const float length = std::sqrt(dx * dx + dy * dy);
             member.routeCount = 0;
             member.lastOrder = 0;
             member.standSince = now;
             member.doing = Doing::Nothing;
-            Explore(thread, member, handle, here, now);
+            if (LabOption("oldtrap") || !std::isfinite(length) || length < 0.01f) {
+                const int shut = NavShutNear(here, kTrapShut, now, kTrapShutMs);
+                Log("squad: %s was stopped %d times within %.0f m in %lu s: a dead end; %d nav link(s) within %.0f m are left out for %lu s and it "
+                    "looks for another way",
+                    member.name, kTrapStops, kTrapNear, kTrapMs / 1000, shut, kTrapShut, kTrapShutMs / 1000);
+                Explore(thread, member, handle, here, now);
+                return;
+            }
+            dx /= length, dy /= length;
+            const Spot ahead{here.x + dx * kTrapAhead, here.y + dy * kTrapAhead, here.z};
+            const int navShut = NavShutNear(ahead, kTrapAheadShut, now, kTrapShutMs);
+            const int walkShut = WalkMapShutNear(ahead, kTrapAheadShut, kTrapShutMs);
+            Log("squad: %s was stopped %d times within %.0f m in %lu s: a dead end; %d nav and %d walk map link(s) ahead of it are left out for "
+                "%lu s and it backs off to look for another way",
+                member.name, kTrapStops, kTrapNear, kTrapMs / 1000, navShut, walkShut, kTrapShutMs / 1000);
+            Call(thread, kTaskGoStraightToCoord, handle, here.x - dx * kTrapBack, here.y - dy * kTrapBack, here.z, 2, 20000);
+            member.holdUntil = now + kTrapBackMs;
+            member.routeLeg = -1;
+            member.orderedCount = 0;
             return;
         }
         // (A body it was going to loot lies beyond what stopped it: another one, or none, for a while.)

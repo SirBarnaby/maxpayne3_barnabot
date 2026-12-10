@@ -80,6 +80,9 @@ bool WalkMapLinked(int a, int b);
 // often a barrier of the present round shuts it). False when the link is not such a one: then WalkMapUnlink.
 bool WalkMapShut(int a, int b, unsigned long forMs);
 void WalkMapUnlink(int a, int b);
+// Every walked link whose line passes within `within` of `at` (on the flat, about the same floor) is left out of
+// routes for `forMs`, as WalkMapShut does for one: a dead end ahead of a bot (squad.cpp Trapped). The number shut.
+int WalkMapShutNear(const Spot& at, float within, unsigned long forMs);
 
 // True when a known point lies within this distance.
 bool WalkMapKnows(const Spot& at, float within);

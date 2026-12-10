@@ -171,6 +171,8 @@ def check() -> list[str]:
         problems.append("squad.cpp: a bot pushes into a wall or closed door 2.5 s and more again before it takes another way")
     if "if (Trapped(member, here, now)) {" not in think:
         problems.append("squad.cpp: a bot stopped again and again in one small place handles each stop alone again (25 s in a dead end)")
+    if "WalkMapShutNear(ahead, kTrapAheadShut, kTrapShutMs)" not in think or "here.x - dx * kTrapBack" not in think:
+        problems.append("squad.cpp: a dead end shuts only the links round the bot again, and the walk map sends it back into the same wall (r425c, 16 of 30)")
     if "(!HumanOutOfPlay() || LabOption(\"humanway\"))" not in think:
         problems.append("squad.cpp: the lab's out-of-play player under the camera is taken for a body in the filmed bot's way again (67 s stuck)")
     dive = (ROOT / "dive.inc").read_text()

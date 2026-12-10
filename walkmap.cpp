@@ -745,6 +745,30 @@ bool WalkMapShut(int a, int b, unsigned long forMs) {
     return true;
 }
 
+int WalkMapShutNear(const Spot& at, float within, unsigned long forMs) {
+    if (!g_points) return 0;
+    int shut = 0;
+    for (int a = 0; a < g_count; ++a) {
+        const Point& p = g_points[a];
+        if (std::fabs(p.at.z - at.z) > kJoinHeight) continue;
+        for (int i = 0; i < p.count; ++i) {
+            const int b = p.links[i];
+            if ((b < a && Linked(b, a)) || (p.seen & (1u << i)) || ShutNow(a, b)) continue;  // (each link once; seen ones: WalkMapUnlink)
+            const Point& q = g_points[b];
+            // The nearest place of the link's line to `at`, on the flat.
+            const float dx = q.at.x - p.at.x, dy = q.at.y - p.at.y, length2 = dx * dx + dy * dy;
+            float t = length2 > 1e-6f ? ((at.x - p.at.x) * dx + (at.y - p.at.y) * dy) / length2 : 0.0f;
+            t = std::fmin(1.0f, std::fmax(0.0f, t));
+            const float x = p.at.x + t * dx - at.x, y = p.at.y + t * dy - at.y;
+            if (x * x + y * y > within * within) continue;
+            ShutOneWay(a, b, g_now + forMs);
+            ShutOneWay(b, a, g_now + forMs);
+            ++shut;
+        }
+    }
+    return shut;
+}
+
 void WalkMapUnlink(int a, int b) {
     if (!g_points || a < 0 || b < 0 || a >= g_count || b >= g_count) return;
     const bool seen = WalkMapLinkSeen(a, b);
