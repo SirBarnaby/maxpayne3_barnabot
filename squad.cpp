@@ -799,6 +799,10 @@ struct Member {
     Spot badStart[3];
     unsigned long badStartAt[3] = {};
     int badStarts = 0;
+    // Where its last stops on the way were, and when (Trapped): three in one small place is a dead end.
+    Spot trapStop[3];
+    unsigned long trapStopAt[3] = {};
+    int trapStops = 0;
     unsigned long noWayAt = 0;
     int trailFails = 0;           // how often a learned route to the present target did not work
     unsigned long movedAt = 0;    // when it was last seen moving
@@ -940,6 +944,7 @@ struct Squad {
     int hidesAside = 0, hidesByWay = 0, hidesBack = 0, hidesNone = 0, hidesNav = 0, hidesAtWall = 0, hidesCoverMap = 0, hidesDeadWall = 0;  // where hurt bots found their place out of sight (GoesToHide)
     int answers = 0;  // exchanges of fire in which a bot fired back first (mind.inc AnswersFirst)
     int engages = 0;  // fights taken on at sight before hiding, cover or holding (Engages)
+    int trapsLeft = 0;  // dead ends a bot found by its stops and left (Trapped)
     bool hitLog = false;  // lab word hitlog (set beside fireLog)
     int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, climbsGivenUp = 0, gunLinesGivenUp = 0, badStartsSkipped = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
                                                               // throws whose stay a hit ended
@@ -4633,6 +4638,26 @@ bool Engages(Member& member, uint32_t target, float firesWithin, unsigned long n
     return engages;
 }
 
+// A dead end (review 10, r410c, and r415c: a bot that spawned in a walled corner or a channel was stopped six to eight
+// times in 25 s within a few metres, each stop handled alone: one link left out, a step aside, a jump; the reviewer saw
+// it nose to the same brick corner three times). The third stop within kTrapNear in kTrapMs: the nav links round the
+// place go for a while, the opponent it was routing to is left alone a moment, and it explores another way (Explore
+// looks round for open ground). Lab word notrap: as before.
+const int kTrapStops = 3;
+const float kTrapNear = 4.0f, kTrapShut = 5.0f;
+const unsigned long kTrapMs = 30000, kTrapShutMs = 60000, kTrapLeaveMs = 8000;
+bool Trapped(Member& member, const Spot& here, unsigned long now) {
+    if (LabOption("notrap")) return false;
+    member.trapStop[member.trapStops % 3] = here, member.trapStopAt[member.trapStops % 3] = now;
+    ++member.trapStops;
+    int near = 0;
+    for (int i = 0; i < 3 && i < member.trapStops; ++i)
+        if (now - member.trapStopAt[i] <= kTrapMs && Between(here, member.trapStop[i]) <= kTrapNear) ++near;
+    if (near < kTrapStops) return false;
+    member.trapStops = 0;
+    return true;
+}
+
 // A mark in a thought: for the slow-thought log, and kept for the followed bot's thought log (spectate.inc).
 void ThinkMark(Member& member, const char* label) {
     PerfSlowMark(label);
@@ -4735,6 +4760,20 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     } else if (now - member.standSince >= kStoodTooLongMs || (now - member.standSince >= (LabOption("slowpress") ? kPressedOldMs : kPressedMs) && Pressing(thread, member, handle, here))) {
         Log("squad: %s has stood at (%.1f, %.1f, %.1f) for %.1f s although sent somewhere", member.name, here.x, here.y, here.z,
             (float)(now - member.standSince) / 1000.0f);
+        if (Trapped(member, here, now)) {
+            const int shut = NavShutNear(here, kTrapShut, now, kTrapShutMs);
+            ++g.trapsLeft;
+            Log("squad: %s was stopped %d times within %.0f m in %lu s: a dead end; %d nav link(s) within %.0f m are left out for %lu s and it "
+                "looks for another way",
+                member.name, kTrapStops, kTrapNear, kTrapMs / 1000, shut, kTrapShut, kTrapShutMs / 1000);
+            if (member.target != kSlots) member.leaveAloneUntil[member.target] = now + kTrapLeaveMs;
+            member.routeCount = 0;
+            member.lastOrder = 0;
+            member.standSince = now;
+            member.doing = Doing::Nothing;
+            Explore(thread, member, handle, here, now);
+            return;
+        }
         // (A body it was going to loot lies beyond what stopped it: another one, or none, for a while.)
         if (member.doing == Doing::Goal && member.modeGoal == kGoalLoot) member.lootNotBefore = now + kLootStuckMs;
         const int walkingTo = WalkingTo(member);
