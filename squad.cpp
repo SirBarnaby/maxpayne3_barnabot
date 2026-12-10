@@ -946,7 +946,7 @@ struct Squad {
     int engages = 0;  // fights taken on at sight before hiding, cover or holding (Engages)
     int trapsLeft = 0;  // dead ends a bot found by its stops and left (Trapped)
     bool hitLog = false;  // lab word hitlog (set beside fireLog)
-    int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, climbsGivenUp = 0, gunLinesGivenUp = 0, badStartsSkipped = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
+    int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, climbsGivenUp = 0, climbsSkipped = 0, gunLinesGivenUp = 0, badStartsSkipped = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
                                                               // throws whose stay a hit ended
     int coverFights = 0, coverReloads = 0;  // ... bots sent to cover in a fight while healthy (of them, to reload)
     int ducksSeen = 0;           // ... and how many of those waiting the game said had ducked
@@ -2294,10 +2294,15 @@ int WalkingTo(const Member& member) {
 // Whether a bot on a route stands short of its next point facing it (kPressedMs): pressed against something in its
 // way, as a player who walks into a closed gate is.
 const float kPressedFacing = 45.0f;
+// A straight exploring run counts too: it has no route point, and a bot that ran into a wall that way stood 3 s
+// (Stalled) before anything freed it, face to the wall (review 14, r443c, Rook 0:41-0:45). Lab word oldstuck: as before.
 bool Pressing(void* thread, const Member& member, uint32_t handle, const Spot& here) {
+    if (LabOption("slowunstick")) return false;
     const int to = WalkingTo(member);
-    if (to < 0 || Passed(member, to, here) || LabOption("slowunstick")) return false;
-    float off = std::fabs(Call(thread, kGetPedHeading, handle).Float() - HeadingTo(here, member.routeAt[to]));
+    const bool straightRun = to < 0 && member.doing == Doing::Exploring && !member.exploreByRoute && !member.exploreOnTrail &&
+                             BetweenFlat(here, member.goal) > kReached && !LabOption("oldstuck");
+    if (!straightRun && (to < 0 || Passed(member, to, here))) return false;
+    float off = std::fabs(Call(thread, kGetPedHeading, handle).Float() - HeadingTo(here, straightRun ? member.goal : member.routeAt[to]));
     off = std::isfinite(off) ? std::fmod(off, 360.0f) : 180.0f;
     return std::min(off, 360.0f - off) <= kPressedFacing;
 }
@@ -2598,7 +2603,7 @@ bool FollowTrail(void* thread, Member& member, uint32_t handle, const Spot& here
 const float kAsideLook = 1.5f, kAsideStep = 0.8f, kAsideHeight = 0.9f, kAsideLeast = 1.0f;
 const unsigned long kAsideForgetMs = 15000;
 bool StepAside(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now);
-float RoomToward(const Spot& here, float angle, float look);
+float RoomToward(const Spot& here, float angle, float look, float height = kAsideHeight);
 
 // The bot got nowhere on its route: the link it was on is taken out of the walk map (on the nav data: out of routes for
 // a while), and the route is planned again.
@@ -2840,14 +2845,25 @@ void CarryFrame(void* thread, unsigned long now) {
 // probe cannot be used or every way is shut.
 // How far a body can go from here, at a heading (radians, the game's way: 0 north), up to `look` metres: a level line at
 // knee-to-waist height (kAsideHeight). -1 when the probe cannot run.
-float RoomToward(const Spot& here, float angle, float look) {
+float RoomToward(const Spot& here, float angle, float look, float height) {
     const float dx = -std::sin(angle), dy = std::cos(angle);
-    const float from[3] = {here.x, here.y, here.z - kNavBody + kAsideHeight};
+    const float from[3] = {here.x, here.y, here.z - kNavBody + height};
     const float to[3] = {from[0] + dx * look, from[1] + dy * look, from[2]};
     LineHit hit;
     const int met = LineProbe(from, to, kProbeLevel, &hit);
     if (met < 0) return -1.0f;
     return met ? std::sqrt((hit.x - from[0]) * (hit.x - from[0]) + (hit.y - from[1]) * (hit.y - from[1])) : look;
+}
+
+// Whether the way the body faces holds something a climb gets it onto: in the way at knee height within a step, and
+// room above at the height of the highest ledge a climb takes (kVaultUp). Unknown (probe not usable): true. Over half
+// the blind climbs did nothing (r441c 42 of 59, r443c 26 of 47 moved under 0.5 m): 1.2 s more face to the wall.
+const float kClimbLow = 0.6f, kClimbHigh = 2.0f, kClimbLook = 1.0f, kClimbHighLook = 1.5f;
+bool ClimbAhead(void* thread, uint32_t handle, const Spot& here) {
+    const float angle = Call(thread, kGetPedHeading, handle).Float() * 0.0174533f;
+    const float low = RoomToward(here, angle, kClimbLook, kClimbLow), high = RoomToward(here, angle, kClimbHighLook, kClimbHigh);
+    if (low < 0 || high < 0) return true;
+    return low < kClimbLook && high >= kClimbHighLook;
 }
 
 bool StepAside(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
@@ -2937,6 +2953,14 @@ bool Unstick(void* thread, Member& member, uint32_t handle, bool onRoute, unsign
     // First the game's own way over what a fighter can climb (a low wall stops a bot that only walks), later a plain
     // jump forward.
     const bool climb = member.stalls == kStallsToClimb || member.stalls == kStallsToClimb + 3;
+    // (Nothing to climb ahead: a step along what stopped it at once, as a player turns from a wall. Lab word oldstuck:
+    // the blind climb as before.)
+    if (climb && !LabOption("oldstuck") && !ClimbAhead(thread, handle, here)) {
+        ++g.climbsSkipped;
+        if (g.climbsSkipped <= 12 || LabOption("routelog"))
+            Log("squad: %s has nothing to climb ahead at (%.1f, %.1f, %.1f) and steps along what stopped it instead", member.name, here.x, here.y, here.z);
+        if (StepAside(thread, member, handle, here, now)) return true;
+    }
     if (climb || member.stalls == kStallsToJump || member.stalls == kStallsToJump + 3) {
         if (climb) Call(thread, kTaskJump, handle, true);
         else Call(thread, kTaskJumpForward, handle);
