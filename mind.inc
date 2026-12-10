@@ -1014,6 +1014,9 @@ void BulletClockSummary() {
 const uint32_t kSetPedDesiredHeading = 0x961458F9;  // (body, heading)
 const float kTurnWatchFrom = 60.0f;
 const unsigned long kTurnLookMs = 600, kTurnWatchMs = 1500;
+const uint32_t kTaskTurnPedToFacePed = 0xDE13490F;  // (body, other body, ms, 0)
+const float kTurnTaskFrom = 75.0f;
+const unsigned long kTurnTaskMs = 500, kTurnTaskHoldMs = 400;
 void MindTurnStart(void* thread, Member& member, uint32_t handle, uint32_t who, unsigned long now) {
     Mind& mi = member.mi;
     if (mi.turnWatchAt && now - mi.turnWatchAt < kTurnWatchMs) return;
@@ -1023,6 +1026,16 @@ void MindTurnStart(void* thread, Member& member, uint32_t handle, uint32_t who, 
     mi.turnWatchAt = 0;
     if (off <= kTurnWatchFrom) return;
     mi.turnWatchAt = now ? now : 1, mi.turnWatchWhom = whom, mi.turnWatchFrom = off, mi.turnWatchSeen = false;
+    // Lab word turntask: the game's own turn on the spot toward the shooter (TASK_TURN_PED_TO_FACE_PED; r425c: bodies
+    // turned 28 degrees on average in 600 ms on their own, r426c with turndesire 44). Not mid-dive, mid-climb or
+    // knocked over; the fight's next leg starts once the turn has had its moment.
+    if (LabOption("turntask") && off > kTurnTaskFrom && member.tk.diveStep == kDiveNone && !member.carryUntil && !Call(thread, kIsPedRagdoll, handle, 0).Bool()) {
+        Call(thread, kTaskTurnPedToFacePed, handle, whom, (int)kTurnTaskMs, 0);
+        member.holdUntil = std::max(member.holdUntil, now + kTurnTaskHoldMs);
+        member.lastOrder = now;
+        mi.legUntil = 0;
+        ++g.mi.turnTasks;
+    }
 }
 void MindTurnWatch(void* thread, Member& member, uint32_t handle, unsigned long now) {
     Mind& mi = member.mi;
@@ -1459,8 +1472,8 @@ void MindSummary() {
             m.gunWaited ? m.gunWaitMs / (unsigned long)m.gunWaited : 0ul, m.gunFired);
     }
     if (m.turnHits) {
-        Log("squad: mind: %d hit(s) from more than %.0f degrees off its facing: %.0f degrees off on average at the hit, %.0f degrees %lu ms later",
-            m.turnHits, kTurnWatchFrom, m.turnFromSum / (float)m.turnHits, m.turnLaterSum / (float)m.turnHits, kTurnLookMs);
+        Log("squad: mind: %d hit(s) from more than %.0f degrees off its facing: %.0f degrees off on average at the hit, %.0f degrees %lu ms later; "
+            "%d turn task(s)", m.turnHits, kTurnWatchFrom, m.turnFromSum / (float)m.turnHits, m.turnLaterSum / (float)m.turnHits, kTurnLookMs, m.turnTasks);
     }
     if (g.tk.rolls || m.rollsNotFacing || m.divesNotFacing || m.throwsNotFacing) {
         Log("squad: mind: %d roll(s) out of the line of fire, %d of them right after a kill, the rest just after a hit; given up because the body did "
