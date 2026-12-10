@@ -27,7 +27,7 @@ const uint32_t kLooked = 0x80000000u;
 uint32_t* g_cover = nullptr;  // per walk map point: 3 bits a way (CoverKind), kLooked once looked at
 float* g_at = nullptr;        // ... and where the point was when it was looked at (x, y, z)
 int g_next = 0, g_looked = 0, g_good = 0;
-bool g_changed = false, g_noProbe = false;
+bool g_changed = false, g_noProbe = false, g_doneTold = false;
 wchar_t g_file[300] = L"", g_ready[300] = L"";
 
 bool Ready() {
@@ -158,7 +158,7 @@ void CoverMapOpen(const wchar_t* folder, int level) {
     CoverMapSave();
     for (int i = 0; i < kMaxPoints; ++i) g_cover[i] = 0;
     g_next = g_looked = g_good = 0;
-    g_changed = false;
+    g_changed = g_doneTold = false;
     swprintf(g_file, sizeof g_file / sizeof g_file[0], L"%lslevel%d.cover", folder, level);
     swprintf(g_ready, sizeof g_ready / sizeof g_ready[0], L"%lsready\\level%d.cover", folder, level);
     const bool own = Read(g_file, level);
@@ -180,6 +180,10 @@ bool CoverMapStep(int probes) {
             Log("squad: cover map: the game's level probe cannot be used; no cover map");
             return false;
         }
+    }
+    if (!used && !g_doneTold && points > 0) {
+        g_doneTold = true;
+        Log("squad: cover map: every one of the %d walk map point(s) is looked at now; %d with cover a player fires from", points, g_good);
     }
     return true;
 }

@@ -375,6 +375,7 @@ const unsigned long kNoProgressMs = 5000, kLeaveAloneMs = 25000;
 // The walk map (walkmap.h): how a bot follows a route on it.
 const unsigned long kFeedEveryMs = 150, kPlanAgainMs = 2500, kSaveEveryMs = 300000, kTrailLegMs = 25000;
 const int kCoverMapProbes = 60;  // level probes for the cover map per feed (covermap.h)
+const int kCoverMapFastTimes = 8;
 const unsigned long kNoWayAgainMs = 3000;  // a way found missing is not looked for again this soon ...
 const float kNoWaySame = 2.0f;             // ... from and to about the same places (m)
 const float kAtPoint = 1.0f;     // a route point counts as reached this near (flat)
@@ -5807,7 +5808,9 @@ void SquadWork(void* thread, unsigned long now) {
         {
             // (The cover map is looked at a little at a time: a map's few thousand points in a few minutes of a match.)
             PerfScope coverScope(PerfPart::CoverMap);
-            if (!LabOption("nocovermap")) CoverMapStep(kCoverMapProbes);
+            // (Lab word covermapfast: eight times as many, a map in a minute or two, to make the cover files the mod
+            // ships for every map, and so a filmed match has its cover from the start: blind review 1 saw none.)
+            if (!LabOption("nocovermap")) CoverMapStep(kCoverMapProbes * (LabOption("covermapfast") ? kCoverMapFastTimes : 1));
         }
         for (int i = 0; i < g.count; ++i) {
             const Member& member = g.members[i];
