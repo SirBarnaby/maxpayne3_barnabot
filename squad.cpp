@@ -2009,7 +2009,10 @@ uint32_t ChooseTarget(void* thread, Member& member, uint32_t handle, const Spot&
             if (Living(thread, mate) && Between(Where(thread, mate), here) <= kFriendNear) ++member.friendsNear;
             continue;
         }
-        if (now < member.leaveAloneUntil[slot] && slot != marked) continue;
+        // (One it left alone because it could not get to them is not left alone while they shoot it: r400c's hitlog,
+        // 32 thoughts of bots hit a moment ago by someone they then did not take, most of them left alone that way.
+        // Lab word hitleave: as before.)
+        if (now < member.leaveAloneUntil[slot] && slot != marked && (slot != hitBy || LabOption("hitleave"))) continue;
         const uint32_t other = BridgeSlotHandle(slot);
         const int otherHealth = Living(thread, other) ? Call(thread, kGetPedHealth, other).Int() : 0;
         if (otherHealth <= 0) continue;

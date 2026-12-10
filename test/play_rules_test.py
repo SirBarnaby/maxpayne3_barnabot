@@ -136,6 +136,8 @@ def check() -> list[str]:
     # Blind review 5 (r399c).
     if '"it is under fire"' not in brain or 'HitLately(member, now) && !LabOption("holdunderfire")' not in brain:
         problems.append("brain.inc: a bot under fire walks off to hold an angle again (hit at 19 m, 11 m walk, no shot)")
+    if "slot != hitBy || LabOption(\"hitleave\")" not in body_of(squad, "uint32_t ChooseTarget("):
+        problems.append("squad.cpp: an opponent left alone hides from the bot it is shooting again (ran on through five hits)")
     return problems
 
 
