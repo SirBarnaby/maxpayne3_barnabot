@@ -413,7 +413,6 @@ bool ShowSideClear(void* thread, uint32_t bot, float x, float y) {
 }
 // Whether the bot shown plays its cover clip as its picture is taken (IS_PED_PLAYING_ANIM): the log line tells a pose
 // the picture does not show from one the game never played.
-const uint32_t kIsPedPlayingAnim = 0x0C504868;
 void ShowClipCheck(void* thread, uint32_t bot, const char* name) {
     for (int i = 0; i < g.count; ++i) {
         const Member& member = g.members[i];

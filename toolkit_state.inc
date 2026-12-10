@@ -62,7 +62,7 @@ struct Kit {
     // A shootdodge (dive.inc): its step (DiveStep) and since when, which way (kDiveWays), at whom, the clip playing,
     // the flat way it flies, whether it is pushed, its shots and the rounds in its gun before, how long it lies.
     int diveStep = 0, diveWay = 0, diveShots = 0, diveAmmo = 0;
-    unsigned long diveStepAt = 0, diveShotAt = 0, lastDiveAt = 0, diveDownMs = 0, diveLaunchMs = 0;
+    unsigned long diveStepAt = 0, diveShotAt = 0, lastDiveAt = 0, diveDownMs = 0, diveLaunchMs = 0, diveCrashMs = 0, diveLyingMs = 0;
     uint32_t diveWhom = 0;
     Spot diveFrom;
     float diveX = 0, diveY = 0;
@@ -126,6 +126,8 @@ struct KitMatch {
     float diveMetres = 0;
     bool divePush = false, diveOff = false, diveBullets = false;
     int divesStill = 0;  // dives in a row that went nowhere
+    int divesTimed = 0;           // shootdodges timed from launch to their feet ...
+    unsigned long diveTookMs = 0;  // ... and how long they took in all
     int divesUpHit = 0, divesUpNowhere = 0;  // bots up at once from the ground: hit as they lay there, or the dive went nowhere
     unsigned long lastDiveAt = 0, lastDiveTick = 0;
     // Grenades seen in flight (flight.inc): each kind's model, and how the thrown objects did.

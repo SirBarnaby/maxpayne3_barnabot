@@ -72,9 +72,17 @@ bool PlayDiveClip(void* thread, uint32_t handle, AnimDict dict, const char* clip
     return dictText && clipText && Call(thread, kTaskPlayAnim, handle, dictText, clipText, 8.0f, -8.0f, -1, flags).ok;
 }
 
+// Whether a dive's clip is over. The game's HAS_PED_ANIM_FINISHED and its clip times answer nothing for these clips
+// (0, 0 and "not finished" in every lab log since r370c), so each step ran to its longest time and a shootdodge took
+// about 4 s, the last 2 to 3 s lying or getting up with the gun quiet (review 11, r417c: Rook lay 2.7 s with an
+// enemy in view). IS_PED_PLAYING_ANIM does answer (cover.inc's pictures): a clip it no longer plays is over. Lab word
+// slowdive: each step its longest time, as before.
+const uint32_t kIsPedPlayingAnim = 0x0C504868;
 bool DiveClipDone(void* thread, uint32_t handle, AnimDict dict, const char* clip) {
     const uint32_t dictText = ScriptText(kAnimDicts[dict]), clipText = ScriptText(clip);
-    return dictText && clipText && Call(thread, kHasPedAnimFinished, handle, dictText, clipText).Bool();
+    if (!dictText || !clipText) return false;
+    if (Call(thread, kHasPedAnimFinished, handle, dictText, clipText).Bool()) return true;
+    return !LabOption("slowdive") && !Call(thread, kIsPedPlayingAnim, handle, dictText, clipText).Bool();
 }
 
 // How often a gun of this kind fires on the way, in ms.
@@ -156,6 +164,12 @@ void JudgeDive(void* thread, Member& member, uint32_t handle) {
 void EndDive(void* thread, Member& member, uint32_t handle, unsigned long now, bool judge) {
     Kit& kit = member.tk;
     if (judge) JudgeDive(thread, member, handle);
+    const unsigned long took = now - kit.lastDiveAt;
+    ++g.tk.divesTimed, g.tk.diveTookMs += took;
+    if (LabOption("divelog")) {
+        Log("squad: %s's shootdodge took %lu ms from launch to its feet: launch %lu, landing %lu, lying %lu, getting up %lu", member.name, took,
+            kit.diveLaunchMs, kit.diveCrashMs, kit.diveLyingMs, kit.diveStep == kDiveGetup ? now - kit.diveStepAt : 0ul);
+    }
     if (kit.divePushed) Call(thread, kSetUseAnimatedVelocity, handle, 1);
     kit.diveStep = kDiveNone;
     kit.divePushed = false;
@@ -232,6 +246,7 @@ bool ToolkitDive(void* thread, Member& member, uint32_t handle, const Spot& here
     kit.diveWhom = targetHandle;
     kit.diveFrom = here;
     kit.diveShots = 0;
+    kit.diveLaunchMs = kit.diveCrashMs = kit.diveLyingMs = 0;
     kit.diveAmmo = Call(thread, kGetAmmoInPedWeapon, handle, member.weapon->hash).Int();
     snprintf(kit.diveClip, sizeof kit.diveClip, "%s", clip);
     // A stronger bot stays down a little longer, still firing.
@@ -305,6 +320,7 @@ void ToolkitDiveTick(void* thread, unsigned long now) {
             }
             case kDiveCrash: {
                 if (in < kCrashLeastMs || (in < kCrashMostMs && !DiveClipDone(thread, handle, core, kit.diveClip))) break;
+                kit.diveCrashMs = in;
                 // Lying on its back, aimed at the opponent over its feet, until it gets up (looped: the pose holds).
                 const Spot here = Where(thread, handle), at = Where(thread, kit.diveWhom);
                 const float rise = at.z - here.z;
@@ -321,8 +337,11 @@ void ToolkitDiveTick(void* thread, unsigned long now) {
             case kDiveDown: {
                 // (Hit as it lies there: up at once, as a player would be. Lab word divestay: it lies its time.)
                 const bool hit = member.dm.hitAt >= kit.diveStepAt && !LabOption("divestay");
-                if (in < kit.diveDownMs && !hit) break;
-                if (in < kit.diveDownMs) ++g.tk.divesUpHit;
+                // (Its opponent down: nothing to lie there for. Lab word slowdive: it lies its time.)
+                const bool done = !LabOption("slowdive") && !Living(thread, kit.diveWhom);
+                if (in < kit.diveDownMs && !hit && !done) break;
+                if (in < kit.diveDownMs && hit) ++g.tk.divesUpHit;
+                kit.diveLyingMs = in;
                 // Up again: forward most of the time, else to a side (as the player's quick getups).
                 const char* way = kGetupWays[Dice(3) ? 0 : 1 + Dice(4)];
                 snprintf(clip, sizeof clip, "mped_%s_sd_quickgetups_%s", DiveKit(member), way);
@@ -357,9 +376,9 @@ void DiveSummary() {
     }
     Log("squad: shootdodges in that match: %d (%s); of those looked at %d of %d moved the bot by the clip, %d of %d pushed, %.1f m on average%s; "
         "%d shot(s) on the way: by the game's command %d of %d dives spent rounds, by bullets %d of %d%s; up from the ground at once %d time(s) as the dive "
-        "went nowhere, %d as it was hit lying there",
+        "went nowhere, %d as it was hit lying there; %lu ms from launch to its feet on average",
         tk.dives, ways, tk.divesMoved[0], tk.divesJudged[0], tk.divesMoved[1], tk.divesJudged[1],
         tk.divesJudged[0] + tk.divesJudged[1] ? tk.diveMetres / (float)(tk.divesJudged[0] + tk.divesJudged[1]) : 0.0f, tk.diveOff ? ", given up" : "",
         tk.diveShots, tk.divesSpent[0], tk.divesFired[0], tk.divesSpent[1], tk.divesFired[1], tk.diveBullets ? " (bullets after the first dives)" : "",
-        tk.divesUpNowhere, tk.divesUpHit);
+        tk.divesUpNowhere, tk.divesUpHit, tk.divesTimed ? tk.diveTookMs / (unsigned long)tk.divesTimed : 0ul);
 }
