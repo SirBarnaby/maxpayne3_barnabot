@@ -4819,7 +4819,11 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         // the right, as the other bot does, and the map is not to blame.
         float nearest = kBodyInTheWay;
         const char* who = nullptr;
-        if (g.player && Between(here, Where(thread, g.player)) < nearest) nearest = Between(here, Where(thread, g.player)), who = "the human";
+        // (Not the lab's own player under spectate: it has no collision and is kept under the camera, right by the
+        // filmed bot, so every stop of that bot was taken for the human in its way and only stepped aside: r418c, Rook
+        // stood 23 times in one place, 67 s; r417c, 6 s at a ledge it should have climbed. Lab word humanway: as before.)
+        const bool humanCounts = g.player && (!HumanOutOfPlay() || LabOption("humanway"));
+        if (humanCounts && Between(here, Where(thread, g.player)) < nearest) nearest = Between(here, Where(thread, g.player)), who = "the human";
         for (int i = 0; i < g.count; ++i) {
             const Member& other = g.members[i];
             if (&other == &member || other.step != Step::Fighting) continue;
