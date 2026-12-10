@@ -59,6 +59,12 @@ struct Mind {
     unsigned long whoHitUntil = 0, flickAt = 0;
     unsigned long answerFrom = 0, lastHitAt = 0;  // the first hit of this exchange, and the latest (AnswersFirst)
     unsigned long answerTold = 0;                 // the exchange (answerFrom) whose first answer is counted
+    // How far round it turned toward the one who hit it from off to its side or behind (MindTurnWatch): since when,
+    // at whom, how far off it faced then, and whether the 600 ms look is logged yet.
+    unsigned long turnWatchAt = 0;
+    uint32_t turnWatchWhom = 0;
+    float turnWatchFrom = 0;
+    bool turnWatchSeen = false;
     // Why its gun stayed quiet with an opponent in sight, counted each MindFrame look (lab word firelog: the followed
     // bot's last second in the log, spectate.inc), the shots it did fire, and how far its body faced off at worst.
     int held[kHeldKinds] = {}, heldShots = 0;
@@ -137,6 +143,8 @@ struct MindMatch {
     // (2026-12-09: head shots at range taken on the move, A-D strafing legs, short bursts boxed in, legs cut for a held
     // shot so the next leg turns the body, and seconds a fighting bot stood still while it fired, looked at each frame.)
     int tapsMoving = 0, strafeLegs = 0, boxedIn = 0, heldTurns = 0;
+    int turnHits = 0;                    // hits from more than kTurnWatchFrom off its facing, looked at 600 ms later ...
+    float turnFromSum = 0, turnLaterSum = 0;  // ... how far off it faced at the hit, and then
     unsigned long stillFiringMs = 0, fightingMs = 0;
     bool tapOff = false;
     MindWay way = kWayRunGun;           // the way in use

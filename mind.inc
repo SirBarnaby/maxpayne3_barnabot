@@ -1007,6 +1007,43 @@ void BulletClockSummary() {
     }
 }
 
+// Hit from off to its side or behind: how far round it has turned toward the shooter 600 ms later (lab word hitlog logs
+// each), the measure of review 11's worst giveaway (Rook hit three times, 113 to 179 degrees off for 2 s). Lab word
+// turndesire: while it is still off, the body is given the shooter's way as the heading it should turn to
+// (SET_PED_DESIRED_HEADING: the game turns it at its own pace; never a heading set outright, gun.inc).
+const uint32_t kSetPedDesiredHeading = 0x961458F9;  // (body, heading)
+const float kTurnWatchFrom = 60.0f;
+const unsigned long kTurnLookMs = 600, kTurnWatchMs = 1500;
+void MindTurnStart(void* thread, Member& member, uint32_t handle, uint32_t who, unsigned long now) {
+    Mind& mi = member.mi;
+    if (mi.turnWatchAt && now - mi.turnWatchAt < kTurnWatchMs) return;
+    const uint32_t whom = BridgeSlotHandle(who);
+    if (!whom || !Living(thread, whom)) return;
+    const float off = FacingOff(thread, handle, Where(thread, handle), Where(thread, whom));
+    mi.turnWatchAt = 0;
+    if (off <= kTurnWatchFrom) return;
+    mi.turnWatchAt = now ? now : 1, mi.turnWatchWhom = whom, mi.turnWatchFrom = off, mi.turnWatchSeen = false;
+}
+void MindTurnWatch(void* thread, Member& member, uint32_t handle, unsigned long now) {
+    Mind& mi = member.mi;
+    if (!mi.turnWatchAt) return;
+    if (now - mi.turnWatchAt >= kTurnWatchMs || !Living(thread, mi.turnWatchWhom)) {
+        mi.turnWatchAt = 0;
+        return;
+    }
+    const Spot here = Where(thread, handle), there = Where(thread, mi.turnWatchWhom);
+    const float off = FacingOff(thread, handle, here, there);
+    if (!mi.turnWatchSeen && now - mi.turnWatchAt >= kTurnLookMs) {
+        mi.turnWatchSeen = true;
+        ++g.mi.turnHits, g.mi.turnFromSum += mi.turnWatchFrom, g.mi.turnLaterSum += off;
+        if (g.hitLog) {
+            Log("squad: hitlog: %s, hit from %.0f degrees off, faces %.0f off its shooter %lu ms later (%s)", member.name, mi.turnWatchFrom, off,
+                now - mi.turnWatchAt, DoingText(member));
+        }
+    }
+    if (off > kGunCone && member.tk.diveStep == kDiveNone && LabOption("turndesire")) Call(thread, kSetPedDesiredHeading, handle, HeadingTo(here, there));
+}
+
 void MindFrame(void* thread, unsigned long now) {
     if (!MindOn()) return;
     static unsigned long last = 0;
@@ -1023,6 +1060,10 @@ void MindFrame(void* thread, unsigned long now) {
         Member& member = g.members[i];
         Mind& mi = member.mi;
         if (member.hurt || member.step == Step::Joining) continue;
+        if (mi.turnWatchAt) {
+            const uint32_t watched = BridgeSlotHandle(member.slot);
+            if (watched && Living(thread, watched)) MindTurnWatch(thread, member, watched, now);
+        }
         if (mi.leg == kLegNone || member.doing != Doing::Shooting) {
             if (member.target != kSlots && member.lastClear && member.health > 0) Held(mi, kHeldNotFighting);
             continue;
@@ -1119,6 +1160,7 @@ void MindHit(void* thread, Member& member, uint32_t handle, unsigned long now) {
         }
         mi.whoHit = who;
         mi.whoHitUntil = now + kWhoHitMs;
+        MindTurnStart(thread, member, handle, who, now);
         const bool unseen = who != member.target || !member.lastClear;
         const bool busy = member.doing == Doing::Goal && member.skill - kSkills < 2;  // (the weakest stick to a mode's goal)
         if (unseen && !mi.flickAt && !LabOption("noflick") && !busy && Dice(100) < (uint32_t)ms.flickPct) {
@@ -1415,6 +1457,10 @@ void MindSummary() {
             "within 90 %d, further off %d; %d held back until the body had turned (%d of them fired, after %lu ms on average); %d bullet call(s) in all",
             gunAsked, kGunCone, m.gunLooks[0], m.gunLooks[1], m.gunLooks[2], m.gunLooks[3], gunHeld, m.gunWaited,
             m.gunWaited ? m.gunWaitMs / (unsigned long)m.gunWaited : 0ul, m.gunFired);
+    }
+    if (m.turnHits) {
+        Log("squad: mind: %d hit(s) from more than %.0f degrees off its facing: %.0f degrees off on average at the hit, %.0f degrees %lu ms later",
+            m.turnHits, kTurnWatchFrom, m.turnFromSum / (float)m.turnHits, m.turnLaterSum / (float)m.turnHits, kTurnLookMs);
     }
     if (g.tk.rolls || m.rollsNotFacing || m.divesNotFacing || m.throwsNotFacing) {
         Log("squad: mind: %d roll(s) out of the line of fire, %d of them right after a kill, the rest just after a hit; given up because the body did "
