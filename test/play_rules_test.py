@@ -152,6 +152,9 @@ def check() -> list[str]:
     # Blind review 8 (r404c): a sniper followed one opponent behind a fence for 2 minutes without a shot.
     if "member.leaveAloneUntil[member.target] = now + kGunBlocksLeaveMs" not in body_of(mind, "bool GunLineClear("):
         problems.append("mind.inc: a bot keeps after an opponent its gun's line never reaches again (2 minutes, 0 shots)")
+    # Review 8 (r404c): three bots in turn stood under one route start behind a shutter, every new route began there.
+    if "BadStart(member, member.routeAt[0], now)" not in body_of(squad, "int PlanRoute(") or "member.badStart[slot] = first" not in body_of(squad, "void DropLink("):
+        problems.append("squad.cpp: every new route starts again at a point the bot could not walk to (pressed against a shutter)")
     return problems
 
 

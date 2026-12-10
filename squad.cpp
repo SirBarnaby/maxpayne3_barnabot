@@ -790,6 +790,11 @@ struct Member {
     Spot routeGoal;
     unsigned long routePlannedAt = 0;
     Spot noWayFrom, noWayTo;      // the last way it found none for, from where, and when (PlanRoute does not look again at once)
+    // First points of its routes it stood beside and could not walk to (DropLink), and when: routes start past them a
+    // while (PlanRoute).
+    Spot badStart[3];
+    unsigned long badStartAt[3] = {};
+    int badStarts = 0;
     unsigned long noWayAt = 0;
     int trailFails = 0;           // how often a learned route to the present target did not work
     unsigned long movedAt = 0;    // when it was last seen moving
@@ -931,7 +936,7 @@ struct Squad {
     int hidesAside = 0, hidesByWay = 0, hidesBack = 0, hidesNone = 0, hidesNav = 0, hidesAtWall = 0, hidesCoverMap = 0, hidesDeadWall = 0;  // where hurt bots found their place out of sight (GoesToHide)
     int answers = 0;  // exchanges of fire in which a bot fired back first (mind.inc AnswersFirst)
     bool hitLog = false;  // lab word hitlog (set beside fireLog)
-    int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, climbsGivenUp = 0, gunLinesGivenUp = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
+    int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, climbsGivenUp = 0, gunLinesGivenUp = 0, badStartsSkipped = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
                                                               // throws whose stay a hit ended
     int coverFights = 0, coverReloads = 0;  // ... bots sent to cover in a fight while healthy (of them, to reload)
     int ducksSeen = 0;           // ... and how many of those waiting the game said had ducked
@@ -2475,6 +2480,17 @@ bool WalkRoute(void* thread, Member& member, uint32_t handle, const Spot& here, 
 
 // The bot's way to the goal: on the level's nav data when it has some (open ground costs more, the more so with an
 // opponent about, and so does ground that opponent can see from where it was last seen), else along the walk map.
+// A route's first point that the bot stood beside without reaching it (DropLink): kept kBadStartMs. Lab word
+// badstart: not kept, as before.
+const float kBadStartNear = 2.0f, kBadStartSame = 0.5f;
+const unsigned long kBadStartMs = 60000;
+bool BadStart(const Member& member, const Spot& point, unsigned long now) {
+    for (int i = 0; i < 3; ++i) {
+        if (member.badStartAt[i] && now - member.badStartAt[i] < kBadStartMs && Between(point, member.badStart[i]) <= kBadStartSame) return true;
+    }
+    return false;
+}
+
 int PlanRoute(Member& member, const Spot& here, int goalWalker, const Spot& goal, unsigned long now) {
     PerfScope perfScope(PerfPart::Route);
     int count = 0;
@@ -2513,6 +2529,13 @@ int PlanRoute(Member& member, const Spot& here, int goalWalker, const Spot& goal
         count = WalkMapRoute((int)member.slot, here, goalWalker, goal, member.route, kMaxRoute, !nav);
         for (int i = 0; i < count; ++i) member.routeAt[i] = WalkMapSpot(member.route[i]);
         if (!count) member.noWayFrom = here, member.noWayTo = goal, member.noWayAt = now;
+    }
+    // (A first point it stood beside and could not reach: the route starts at the next one. r404c, three bots in turn
+    // stood under one point 0.9 m off, behind a shutter, and every new route began there again.)
+    while (count > 1 && BadStart(member, member.routeAt[0], now)) {
+        for (int i = 1; i < count; ++i) member.route[i - 1] = member.route[i], member.routeAt[i - 1] = member.routeAt[i];
+        --count;
+        ++g.badStartsSkipped;
     }
     if (onNav != member.routeNav) member.orderedCount = 0, member.toward = -1, member.nearPoint = -1;  // (the other kind's point numbers mean nothing here)
     member.routeNav = onNav;
@@ -2573,6 +2596,15 @@ float RoomToward(const Spot& here, float angle, float look);
 void BeCareful(Member& member, unsigned long now) { member.careful = true, member.carefulAt = now; }
 
 void DropLink(Member& member, const Spot& here, unsigned long now) {
+    if (member.routeNext == 0 && member.routeCount > 1 && Between(here, member.routeAt[0]) <= kBadStartNear && !LabOption("badstart")) {
+        const Spot& first = member.routeAt[0];
+        if (!BadStart(member, first, now)) {
+            const int slot = member.badStarts++ % 3;
+            member.badStart[slot] = first, member.badStartAt[slot] = now;
+            Log("squad: %s stood %.1f m from the first point of its route at (%.1f, %.1f, %.1f) and could not walk to it; its routes start past it for %lu s",
+                member.name, Between(here, first), first.x, first.y, first.z, kBadStartMs / 1000);
+        }
+    }
     bool onLink = member.routeNext > 0 && member.routeNext < member.routeCount;
     int next = member.routeNext;
     // A bot that stood by a point on a raised part beside it has "reached" it from below (the circling rule) and is
