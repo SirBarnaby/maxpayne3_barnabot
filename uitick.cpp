@@ -5,6 +5,7 @@
 #include <atomic>
 #include <thread>
 
+#include "lab.h"
 #include "log.h"
 
 namespace kex {
@@ -68,6 +69,71 @@ BOOL CALLBACK FindGameWindow(HWND window, LPARAM) {
     return FALSE;
 }
 
+// Lab word nofront: the hidden lab game may not make itself the front window. r437c and r438c (keepfocus on from 4 s,
+// every "lost the front" message kept from the game) still ended a second or so after "ghost: the game came to the
+// front": the session gone (7 -> -1, and 1 -> -1 in a lobby) and the game closed. The game's own calls that take the
+// front are answered here without doing it, and each is logged once in a while, so the log says who asked. The
+// entries of the exe's import table are put back when the logic library stops.
+struct FrontCall {
+    const char* name;
+    void* ours;
+    void* real = nullptr;
+    void** entry = nullptr;
+    int asked = 0;
+};
+BOOL WINAPI NoSetForeground(HWND);
+BOOL WINAPI NoBringToTop(HWND);
+HWND WINAPI NoSetActive(HWND);
+FrontCall g_front[] = {{"SetForegroundWindow", (void*)&NoSetForeground}, {"BringWindowToTop", (void*)&NoBringToTop}, {"SetActiveWindow", (void*)&NoSetActive}};
+void Asked(FrontCall& call) {
+    if (++call.asked <= 5 || call.asked % 50 == 0) Log("menu thread: the game asked for the front (%s, %d time(s)); not done (lab word nofront)", call.name, call.asked);
+}
+BOOL WINAPI NoSetForeground(HWND) {
+    Asked(g_front[0]);
+    return TRUE;
+}
+BOOL WINAPI NoBringToTop(HWND) {
+    Asked(g_front[1]);
+    return TRUE;
+}
+HWND WINAPI NoSetActive(HWND) {
+    Asked(g_front[2]);
+    return GetActiveWindow();
+}
+bool WriteEntry(void** entry, void* value) {
+    DWORD old = 0;
+    if (!VirtualProtect(entry, sizeof(void*), PAGE_READWRITE, &old)) return false;
+    *entry = value;
+    VirtualProtect(entry, sizeof(void*), old, &old);
+    return true;
+}
+void FrontGuardOn() {
+    HMODULE user = GetModuleHandleW(L"user32.dll");
+    auto* base = (unsigned char*)GetModuleHandleW(nullptr);
+    auto* nt = (IMAGE_NT_HEADERS*)(base + ((IMAGE_DOS_HEADER*)base)->e_lfanew);
+    const IMAGE_DATA_DIRECTORY dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
+    if (!user || !dir.VirtualAddress) return;
+    int changed = 0;
+    for (FrontCall& call : g_front) call.real = (void*)GetProcAddress(user, call.name);
+    for (auto* imports = (IMAGE_IMPORT_DESCRIPTOR*)(base + dir.VirtualAddress); imports->Name; ++imports) {
+        if (_stricmp((const char*)(base + imports->Name), "user32.dll") != 0) continue;
+        for (auto* entry = (IMAGE_THUNK_DATA*)(base + imports->FirstThunk); entry->u1.Function; ++entry) {
+            for (FrontCall& call : g_front) {
+                if (!call.entry && call.real && (void*)entry->u1.Function == call.real && WriteEntry((void**)&entry->u1.Function, call.ours)) {
+                    call.entry = (void**)&entry->u1.Function;
+                    ++changed;
+                }
+            }
+        }
+    }
+    Log("menu thread: %d of the game's calls that take the front are answered by the plugin (lab word nofront)", changed);
+}
+void FrontGuardOff() {
+    for (FrontCall& call : g_front) {
+        if (call.entry && WriteEntry(call.entry, call.real)) call.entry = nullptr;
+    }
+}
+
 std::atomic<bool> g_pending{false};  // started before the game had its window: looked for again (UiTickRetry)
 unsigned long g_lookedAt = 0;
 // (r436c, r431c: the game came to the front in the menus, before any script work ran to look again, and the run
@@ -97,6 +163,7 @@ bool Subclass() {
 }  // namespace
 
 void UiTickStart(UiWorkFn work, bool keepFocus) {
+    if (LabOption("nofront")) FrontGuardOn();
     g_work = work;
     g_keepFocus = keepFocus;
     g_pending = false;
@@ -128,6 +195,7 @@ void UiTickRetry(unsigned long nowMs) {
 }
 
 void UiTickStop() {
+    FrontGuardOff();
     if (g_looking) {
         g_stopLooking = true;
         if (g_looker.joinable()) g_looker.join();

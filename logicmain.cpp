@@ -344,7 +344,7 @@ __declspec(dllexport) int KexLogicStart(const kex::HostApi* api) {
     kex::SayLabGame();
     kex::SettingsInit(kex::g_self);
     kex::WorldWatchFaultOn(true);
-    if (kex::LabOption("windowtick") || kex::LabOption("keepfocus")) {
+    if (kex::LabOption("windowtick") || kex::LabOption("keepfocus") || kex::LabOption("nofront")) {
         kex::UiTickStart(kex::LabOption("windowtick") ? kex::WindowThreadWork : nullptr, kex::LabOption("keepfocus"));
     }
     kex::LogWindows();
