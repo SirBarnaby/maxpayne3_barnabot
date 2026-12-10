@@ -364,6 +364,14 @@ void StandFire(void* thread, Mind& mi, uint32_t handle, uint32_t targetHandle, u
 }
 
 // A new leg of the fight.
+// Hit a moment ago: a player keeps moving then (review 4, r398c: a bot stood firing 3 s while hit four times). A
+// standing leg is not begun, and one under way ends at the hit (MindFight). Lab word standhit: as before.
+const unsigned long kHitMovesMs = 2500;
+bool HitLately(const Member& member, unsigned long now) {
+    return member.dm.hitAt && now - member.dm.hitAt < kHitMovesMs && !LabOption("standhit");
+}
+bool HitSince(const Member& member, unsigned long since, unsigned long now) { return member.dm.hitAt > since && HitLately(member, now); }
+
 void MindStartLeg(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t target, uint32_t targetHandle, unsigned long now) {
     PerfScope perfScope(PerfPart::Leg);
     Mind& mi = member.mi;
@@ -418,7 +426,8 @@ void MindStartLeg(void* thread, Member& member, uint32_t handle, const Spot& her
     const bool sniperAims = ads && CarriesSniper(member) && member.foesSeen <= 1 && oldStand;
     if (ads) ++g.mi.adsLegs;
     const bool stand = LabOption("standfight") || (g.runAndStun && member.special) || unnoticed || sniperAims ||
-                       (!evading && (oldLegs || member.foesSeen <= 1) && (stepBurst ? !mi.stepNext : Dice(100) < (uint32_t)ms.standPct));
+                       (!evading && !HitLately(member, now) && (oldLegs || member.foesSeen <= 1) &&
+                        (stepBurst ? !mi.stepNext : Dice(100) < (uint32_t)ms.standPct));
     if (!stand) {
         // On the move, gun up and firing: to a side of the line of fire, keeping the weapon's distance (the third skill
         // up), the other side when it was hit on the last leg (the fourth up), anybody's guess which side for the
@@ -1052,9 +1061,11 @@ void MindFight(void* thread, Member& member, uint32_t handle, const Spot& here, 
     // Situation 2 is over once the opponent turns its gun on the bot, or the bot is hit: it gets moving (situation 4).
     const bool noticed = goingOn && mi.leg == kLegStand && mi.legSteady && Alerted(member, target, now);
     if (noticed) ++g.mi.steadyCut;
+    const bool hitStanding = goingOn && mi.leg == kLegStand && HitSince(member, mi.legAt, now);
+    if (hitStanding) ++g.mi.standsCutByHit;
     const bool heldLong = goingOn && mi.gunHeldSince && now - mi.gunHeldSince >= kHeldTurnMs && now - mi.legAt >= kHeldTurnMs && !LabOption("noheldturn");
     if (heldLong) ++g.mi.heldTurns, mi.gunHeldSince = 0;
-    if (goingOn && !nowhere && !stalled && !noticed && !heldLong && now < mi.legUntil && !(mi.leg == kLegMove && BetweenFlat(here, mi.legTo) <= kMoveThere)) return;
+    if (goingOn && !nowhere && !stalled && !noticed && !hitStanding && !heldLong && now < mi.legUntil && !(mi.leg == kLegMove && BetweenFlat(here, mi.legTo) <= kMoveThere)) return;
     MindEndLeg(thread, member, handle, here, now);
     MindStartLeg(thread, member, handle, here, target, targetHandle, now);
 }
@@ -1404,10 +1415,11 @@ void MindSummary() {
             m.reactions, m.reactionMs / (unsigned long)m.reactions, m.reactionPlannedMs / (unsigned long)m.reactions, m.reactionsLate, m.surprises,
             Classic("oldreact") ? " (1.2.0's reactions)" : "");
     }
-    if (m.unnoticedLegs || m.evadesOwed || m.urgentSwitches || m.pushLegs || m.adsLegs) {
+    if (m.unnoticedLegs || m.evadesOwed || m.urgentSwitches || m.pushLegs || m.adsLegs || m.standsCutByHit) {
         Log("squad: mind: situations: %d crouched aimed leg(s) at an opponent that had not noticed the bot (%d cut short when it did); %d way(s) out of "
             "an unseen shooter's line to cover; %d turn(s) to a more urgent opponent among several; %d leg(s) pushing in, firing, on an opponent it had "
-            "not hurt; %d leg(s) down the sights at range", m.unnoticedLegs, m.steadyCut, m.evadesOwed, m.urgentSwitches, m.pushLegs, m.adsLegs);
+            "not hurt; %d leg(s) down the sights at range; %d standing leg(s) ended by a hit", m.unnoticedLegs, m.steadyCut, m.evadesOwed, m.urgentSwitches,
+            m.pushLegs, m.adsLegs, m.standsCutByHit);
     }
     Log("squad: mind: hit from unseen %d time(s), flicked %d (%d spraying on the move); changed how they fight %d time(s) (%d dives, %d breaks away), %d entry dive(s), %d switch(es) to a "
         "nearer threat; %d look(s) aside (%d along open lines of the nav data, %d of them round a bend ahead); ways sprinted %d, run %d; speed %.1f m/s sprinting (%d looks), %.1f running (%d); sight lines %d asked, %d from the cache",

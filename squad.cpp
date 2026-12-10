@@ -452,6 +452,7 @@ const int kTrailTries = 3;
 // tries a jump forward, later it is put back where its body appeared.
 const int kStallsToClimb = 1, kStallsToJump = 3, kStallsToPutBack = 9;
 const float kStraightToGoal = 25.0f;  // a goal without a known way is walked to in a straight line only from this near
+const float kFallBackWithin = 15.0f;  // a body fallen out of the map goes back to a walked place this near
 const float kFellBelow = 25.0f;  // this far under the lowest place where a body appeared is under the map
 const float kDropStep = 1.5f;    // a body this much lower than at its last think is dropping
 const float kProbeFrom = 1.0f;   // the ground is looked for from this far above a place
@@ -497,6 +498,9 @@ const float kPushTo = 8.0f;  // no closer than this
 // already close goes right up to its opponent instead, which takes it round whatever stands between them.
 const int kRealHurt = 40;
 const float kChargeTo = 1.8f;
+const int kThrowStaysLogged = 10;
+const float kBareWithin = 4.0f;          // shot at this near twice without effect: something unseen stands between
+const unsigned long kBareLeaveMs = 15000;  // ... and that opponent is left alone this long
 const float kGrudgeReach = 1.5f;  // a bot with a grudge takes that opponent when it is at most this much farther than the nearest
 // How the nav mesh serves on this map, as a score: up with every bit of way a route task takes a bot, down with every
 // route task that leaves a bot standing. Low: the bots stop asking for routes and use the walk map.
@@ -686,6 +690,7 @@ struct Member {
     // The grenade seen in flight (flight.inc): when it leaves the hand, and once it does, the object of its model
     // flying until then, of which kind, with how much fuse left on landing.
     unsigned long grenadeReleaseAt = 0, grenadeFlightEnds = 0, grenadeFlightLookAt = 0;
+    unsigned long throwStayUntil = 0;  // it stays where it threw from until then, unless it is hit (Think)
     uint32_t grenadeProp = 0, grenadeKind = 0;
     float grenadeFlightFuse = 0;
     // (The game takes an object's speed only once the object is in its physics world, a frame or more after it is
@@ -754,6 +759,8 @@ struct Member {
     bool charges = false;         // its push goes right up to the opponent
     int targetHealth = 0;
     unsigned long pushUntil = 0;  // until then it moves closer instead of shooting
+    uint32_t noEffectWhom = kSlots;  // whom it last shot at a while without hurting them, and when (a second time near: let be)
+    unsigned long noEffectAt = 0;
     // Its way: point numbers of the nav data (nav.h) or else of the walk map (walkmap.h), where they are, the next one to
     // reach, the one it was last sent to.
     int route[kMaxRoute] = {};
@@ -916,7 +923,8 @@ struct Squad {
     int navVaults = 0, navVaultsJumped = 0;  // vaults over waist-high walls on nav routes (NavVault): with the clip, with the game's climb
     int hidesAside = 0, hidesByWay = 0, hidesBack = 0, hidesNone = 0, hidesNav = 0, hidesAtWall = 0, hidesCoverMap = 0, hidesDeadWall = 0;  // where hurt bots found their place out of sight (GoesToHide)
     int answers = 0;  // exchanges of fire in which a bot fired back first (mind.inc AnswersFirst)
-    int upAsked = 0, gunLinesBlocked = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line
+    int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
+                                                              // throws whose stay a hit ended
     int coverFights = 0, coverReloads = 0;  // ... bots sent to cover in a fight while healthy (of them, to reload)
     int ducksSeen = 0;           // ... and how many of those waiting the game said had ducked
     int hideWhy[5] = {};  // why bots left a place out of sight (HideWhy)
@@ -1812,7 +1820,7 @@ bool ThrowGrenade(void* thread, Member& member, uint32_t handle, const Spot& her
     threwAt = now;
     LabShowcase(member, kShowGrenade, now);
     member.lastOrder = now;
-    member.holdUntil = now + byAnim + stays;
+    member.holdUntil = member.throwStayUntil = now + byAnim + stays;
     if (!byAnim) Call(thread, kTaskShootAtPed, handle, targetHandle, (int)stays, kFiringPattern, 1, 0, 0);
     return true;
 }
@@ -3395,8 +3403,19 @@ void LearnTour(void* thread, unsigned long now) {
         g.tourStops, best.x, best.y, best.z, bestFar, points);
 }
 
+// Whether the level has floor under a dropping body, by the game's own line probe (the one cover and steps use):
+// the ground probe of the mode script found none for bodies that were only jumping down a storey on map 42 (r398c:
+// 7 bodies set on one spawn place on a roof, where three of them then stood for minutes). -1 when it cannot run.
+const float kFloorDeep = 30.0f;  // a body over floor no deeper than this under it is dropping onto it, not out of the map
+int FloorBelow(const Spot& at) {
+    const float from[3] = {at.x, at.y, at.z + kProbeFrom}, to[3] = {at.x, at.y, at.z - kFloorDeep};
+    LineHit hit;
+    return LineProbe(from, to, kProbeLevel, &hit);
+}
+
 bool Floored(void* thread, Member& member, uint32_t handle, unsigned long now) {
     const Spot at = Where(thread, handle);
+    const float before = member.height;  // (where it stood at its last thought)
     // The game is asked for the map's floor around every bot each time it thinks, the way the mode script asks for
     // it around a player it sets somewhere (lab file MP3Kex.nocoll: not asked, to compare).
     if (g.askFloor) Call(thread, kRequestCollisionAtCoord, at.x, at.y, at.z);
@@ -3406,22 +3425,32 @@ bool Floored(void* thread, Member& member, uint32_t handle, unsigned long now) {
     float lowest = member.spawnKnown ? member.spawnSpot.z : at.z, ground = 0;
     for (int i = 0; i < g.placeCount; ++i) lowest = g.places[i].z < lowest ? g.places[i].z : lowest;
     const bool waiting = Call(thread, kIsPedWaitingForWorldCollision, handle).Bool();
+    const bool oldFall = LabOption("oldfall");
     if (!waiting) member.waitingSince = 0;
     else if (!member.waitingSince) member.waitingSince = now;
     const char* why = at.z < lowest - kFellBelow ? "fell out of the world"
-                      : dropped && GroundUnder(at.x, at.y, at.z + kProbeFrom, &ground) == 0 ? "falls where the map has no floor"
+                      : dropped && GroundUnder(at.x, at.y, at.z + kProbeFrom, &ground) == 0 && (oldFall || FloorBelow(at) == 0)
+                          ? "falls where the map has no floor"
                       : waiting && now - member.waitingSince >= kNoFloorWaitMs ? "is frozen where the map's floor does not come" : nullptr;
     if (!why) return false;
-    // The nearest place with floor; a body that waits frozen is only moved when there is one.
+    // A point of the walk map near where it stood before it dropped (a place bodies have walked from, not a spawn place
+    // that may be a pocket nobody walks out of); else the nearest place with floor. A body that waits frozen is only
+    // moved when there is one.
     const Spot* to = nullptr;
-    for (int i = 0; i < g.placeCount; ++i) {
-        if (Between(g.places[i], at) < kSamePlace || !HasFloor(g.places[i])) continue;
-        if (!to || BetweenFlat(g.places[i], at) < BetweenFlat(*to, at)) to = &g.places[i];
+    const int walked = dropped && !oldFall ? WalkMapPointNear(Spot{at.x, at.y, before}, 0.0f, kFallBackWithin, kHopHeight) : -1;
+    const Spot walkedTo = WalkMapSpot(walked);
+    if (walked >= 0) {
+        to = &walkedTo;
+    } else {
+        for (int i = 0; i < g.placeCount; ++i) {
+            if (Between(g.places[i], at) < kSamePlace || !HasFloor(g.places[i])) continue;
+            if (!to || BetweenFlat(g.places[i], at) < BetweenFlat(*to, at)) to = &g.places[i];
+        }
     }
     if (!to && !waiting) to = member.spawnKnown ? &member.spawnSpot : g.placeCount ? &g.places[Dice(g.placeCount)] : nullptr;
     if (!to) return false;
-    Log("squad: %s %s at (%.1f, %.1f, %.1f) and is set on (%.1f, %.1f, %.1f), where bodies appear and the map has floor", member.name, why, at.x,
-        at.y, at.z, to->x, to->y, to->z);
+    Log("squad: %s %s at (%.1f, %.1f, %.1f) and is set on (%.1f, %.1f, %.1f), %s", member.name, why, at.x, at.y, at.z, to->x, to->y, to->z,
+        walked >= 0 ? "a walked place near where it stood" : "where bodies appear and the map has floor");
     Call(thread, kClearPedTasksImmediately, handle);
     SetBodyAt(thread, handle, *to, (int)member.slot);
     member.routeCount = 0;
@@ -4569,6 +4598,12 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         return;
     }
     member.upSince = 0;
+    // (Staying where it threw from is over once it is hit there: review 4, r398c, a bot stood 4 s after a throw and
+    // took four hits. It fights on the move again, mind.inc HitLately.)
+    if (now < member.throwStayUntil && HitSince(member, member.grenadeReleaseAt, now)) {
+        member.holdUntil = member.throwStayUntil = 0;
+        if (++g.throwStaysCut <= kThrowStaysLogged) Log("squad: %s is hit where it threw from and moves on", member.name);
+    }
     if (now < member.holdUntil) {
         if (member.couldShootMs) member.thinkAt = member.holdUntil;  // (its reaction is due: thought at once after the move)
         return;
@@ -4812,8 +4847,18 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         member.pushUntil = now + kPushMs;
         member.charges = member.lastDistance <= kPushTo + 1.0f;
         member.effectAt = now, member.effectFrom = targetHealth;
+        // (Twice in a row at arm's length: no miss explains that, something stands between that the sight test does not
+        // see. r398c: two bots shot at each other 2 m apart for three minutes, neither hurt. It leaves that one alone a
+        // while: ChooseTarget. Lab word keepbare: as before.)
+        const bool again = member.noEffectWhom == target && now - member.noEffectAt <= 2 * patience + kPushMs;
+        member.noEffectWhom = target, member.noEffectAt = now;
+        const bool giveUp = again && member.lastDistance <= kBareWithin && !LabOption("keepbare");
+        if (giveUp) {
+            member.leaveAloneUntil[target] = now + kBareLeaveMs;
+            member.pushUntil = 0, member.noEffectWhom = kSlots;
+        }
         Log("squad: %s has shot at slot %u for %lu s without hurting them (%.0f m away); %s", member.name, (unsigned)target,
-            patience / 1000, member.lastDistance, member.charges ? "goes right up to them" : "pushes closer");
+            patience / 1000, member.lastDistance, giveUp ? "leaves them alone a while" : member.charges ? "goes right up to them" : "pushes closer");
     }
     if (member.pushAfter && now >= member.pushAfter) {  // (its grenade has gone off: in after it)
         member.pushAfter = 0;

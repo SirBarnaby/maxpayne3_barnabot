@@ -118,6 +118,21 @@ def check() -> list[str]:
         problems.append("squad.cpp: a blocked gun line no longer sends the bot for another line (ChooseTarget)")
     if "kSetPedToAnimated" not in body_of(squad, "void Think("):
         problems.append("squad.cpp: a knocked-over bot lying still is not stood up by the game any more (it lay 10 s)")
+    # Blind review 4 (r398c): the giveaways of that footage, and what its log showed, stay fixed.
+    brain = (ROOT / "brain.inc").read_text()
+    floored = body_of(squad, "bool Floored(")
+    if "FloorBelow(at) == 0" not in floored or "WalkMapPointNear(" not in floored:
+        problems.append("squad.cpp: a body dropping a storey is moved as if it fell out of the map again, onto a spawn place (7 bodies on a roof pocket)")
+    if 'BlindHold(member, here, watch, "the angle it holds")' not in brain or 'BlindHold(member, here, hot, "a strong position")' not in brain:
+        problems.append("brain.inc: a bot holds an angle or a strong position with its gun on a wall again (40 s facing a fence)")
+    if "kFreePostMs" not in brain:
+        problems.append("brain.inc: a holder in a game of every player for themselves holds a place 35 to 45 s again")
+    if "!HitLately(member, now)" not in body_of(mind, "void MindStartLeg(") or "!hitStanding && !heldLong" not in mind:
+        problems.append("mind.inc: a bot stands firing while it is hit again (3 s, four hits)")
+    if "HitSince(member, member.grenadeReleaseAt, now)" not in body_of(squad, "void Think("):
+        problems.append("squad.cpp: a bot stays where it threw from while it is hit again (4 s, four hits, dead)")
+    if "kBareWithin" not in squad or "leaveAloneUntil[target] = now + kBareLeaveMs" not in squad:
+        problems.append("squad.cpp: two bots that cannot hurt each other at arm's length shoot on for minutes again")
     return problems
 
 

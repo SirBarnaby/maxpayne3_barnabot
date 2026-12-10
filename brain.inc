@@ -325,6 +325,8 @@ int SeedVantage() {
 const int kVantagePct[] = {20, 30, 40, 50, 55, 60};
 static_assert(sizeof kVantagePct / sizeof kVantagePct[0] == kSkillCount, "vantage chance per skill");
 const unsigned long kVantageHoldMs = 10000, kVantageRestMs = 20000, kVantageAgainMs = 8000;
+const int kHoldsInRowMost = 2;  // holds in a row against one opponent before it goes in (Judge)
+const unsigned long kFreePostMs = 12000;  // a holder in a game of every player for themselves holds 12 to 18 s
 const float kVantageWithin = 40.0f;
 
 // The best free strong position within `within` (not one that lies toward `away`, not `skip`); -1: none.
@@ -625,7 +627,7 @@ Judged Judge(void* thread, Member& member, uint32_t handle, const Spot& here, ui
         else why = "it is behind, and has no better way";
     }
     // Not for ever in one place: after two holds in a row against the same opponent it goes in.
-    if ((judged == Judged::HoldAngle || judged == Judged::ThirdParty) && b.holdsInRow >= 2) {
+    if ((judged == Judged::HoldAngle || judged == Judged::ThirdParty) && b.holdsInRow >= kHoldsInRowMost) {
         judged = step >= 2 && !member.lastClear ? Judged::Flank : Judged::Commit;
         why = "it has held long enough";
     }
@@ -692,6 +694,29 @@ bool PeeksOut(void* thread, Member& member, uint32_t handle, const Spot& here, u
     return true;
 }
 
+// Whether a held gun would watch a wall: the game's line probe from the eyes toward the place watched meets something
+// within kViewAtLeast (nearer than the place itself). Review 4 (r398c): a sniper held a strong position 40 s with its
+// gun on a corrugated fence, the opponent's last place far behind it. Logs why, for the first few. Lab word blindhold:
+// such holds are kept, as before.
+const float kViewAtLeast = 5.0f;
+const int kBlindHoldsLogged = 12;
+const unsigned long kBlindPostMs = 120000;  // a strong position found blind is offered to nobody this long
+bool BlindHold(const Member& member, const Spot& here, const Spot& watch, const char* what) {
+    if (LabOption("blindhold")) return false;
+    const Spot eye{here.x, here.y, here.z + (member.tk.crouched ? kGunUpCrouched : kHeadUp)}, aim{watch.x, watch.y, watch.z + kHeadUp};
+    const float far = Between(eye, aim), look = std::min(kViewAtLeast, far - 1.0f);
+    if (look <= 0.0f) return false;
+    // (Only the first kViewAtLeast metres matter: anything met on them is the wall the gun would watch.)
+    const float t = look / far;
+    const float from[3] = {eye.x, eye.y, eye.z}, to[3] = {eye.x + (aim.x - eye.x) * t, eye.y + (aim.y - eye.y) * t, eye.z + (aim.z - eye.z) * t};
+    LineHit hit;
+    if (LineProbe(from, to, kProbeLevel, &hit) != 1) return false;
+    if (++g.br.blindHolds <= kBlindHoldsLogged) {
+        Log("squad: %s leaves %s: its gun would watch a wall %.1f m off, not the place %.0f m away", member.name, what, Between(eye, Spot{hit.x, hit.y, hit.z}), far);
+    }
+    return true;
+}
+
 bool HoldsAngle(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t target, uint32_t targetHandle, const Spot& there,
                 float standsWithin, bool seesUs, unsigned long now) {
     Brain& b = member.br;
@@ -715,6 +740,14 @@ bool HoldsAngle(void* thread, Member& member, uint32_t handle, const Spot& here,
                  target, now, &failed)) {
         if (failed) SetJudged(member, Judged::Commit, now);
         return !failed;
+    }
+    if (!b.holdLooked) {
+        b.holdLooked = true;
+        if (BlindHold(member, here, watch, "the angle it holds")) {
+            b.holdsInRow = kHoldsInRowMost;  // (not held again against this opponent: it goes in, Judge)
+            SetJudged(member, Judged::Commit, now);
+            return false;
+        }
     }
     Crouch(thread, member, handle);
     AimAt(thread, member, handle, watch, now);
@@ -843,7 +876,7 @@ bool BrainFight(void* thread, Member& member, uint32_t handle, const Spot& here,
         b.judgedAt = now ? now : 1;
         b.judgedHealth = member.health;
         b.holdAt = here;
-        b.peekPhase = 0, b.peekNext = 0;
+        b.peekPhase = 0, b.peekNext = 0, b.holdLooked = false;
         if (judged == Judged::HoldAngle) {
             const int strong = ChooseStrong(member, here, &there, 15.0f, true, now);
             if (strong >= 0) b.holdAt = g.br.strong[strong].at, Claim(member, strong, now + 9000);
@@ -1361,7 +1394,12 @@ bool BrainIdle(void* thread, Member& member, uint32_t handle, const Spot& here, 
         }
         b.post = index;
         b.postAt = 0, b.postBurnt = -1;
-        b.postUntil = now + (holder ? (holds == Role::Overwatch ? 45000 : 35000) : kVantageHoldMs + Dice(kVantageHoldMs * 3 / 2));
+        // (Every player for themselves: no team to hold for, so a short hold, then on to the fighting. Review 4, r398c:
+        // 40 s on one spot read as a bot. Lab word longpost: as long as in a team game.)
+        unsigned long holdMs = kVantageHoldMs + Dice(kVantageHoldMs * 3 / 2);
+        if (holder && !TeamGame(team) && !LabOption("longpost")) holdMs = kFreePostMs + Dice(kFreePostMs / 2);
+        else if (holder) holdMs = holds == Role::Overwatch ? 45000 : 35000;
+        b.postUntil = now + holdMs;
         Claim(member, index, b.postUntil);
         ++g.br.claims;
         if (!holder) ++g.br.vantages;
@@ -1373,9 +1411,18 @@ bool BrainIdle(void* thread, Member& member, uint32_t handle, const Spot& here, 
         return !failed;
     }
     // There: its gun on where fights happen; what it sees from here counts for the place.
-    if (!b.postAt) b.postAt = now;
+    const bool arrived = !b.postAt;
+    if (arrived) b.postAt = now;
     Spot hot{};
-    if (HottestNear(here, 60.0f, &hot) || FightPlace(here, now, &hot)) AimAt(thread, member, handle, hot, now);
+    if (HottestNear(here, 60.0f, &hot) || FightPlace(here, now, &hot)) {
+        if (arrived && BlindHold(member, here, hot, "a strong position")) {
+            // (Claimed by nobody a while, so no bot walks to it again soon: ChooseStrong. Released below as it is left.)
+            g.br.strong[b.post].claimedUntil = now + kBlindPostMs, g.br.strong[b.post].by = kSlots;
+            b.postUntil = now;
+            return false;
+        }
+        AimAt(thread, member, handle, hot, now);
+    }
     if (now - b.postLookAt >= 2000) {
         b.postLookAt = now;
         if (member.foesSeen > 0) StrongNote(post.at, 0, 1, 0, false);
