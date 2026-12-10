@@ -10,7 +10,7 @@ namespace kex {
 
 namespace {
 void* g_module = nullptr;
-char g_words[256] = " ";  // the file's text, lower case, every word between spaces
+char g_words[1100] = " ";  // the file's text, lower case, every word between spaces
 }  // namespace
 
 void LabPath(const wchar_t* name, wchar_t* out) {
@@ -33,7 +33,9 @@ void LabReload() {
         g_words[1] = 0;
         return;
     }
-    char text[200] = {};
+    // (Was 200: the runner writes "hands-off run " and the launch line's words, and r430c's and r440c's last word,
+    // past 199 characters, was cut off without a word in the log: fastturn and nofront never acted.)
+    char text[1024] = {};
     DWORD got = 0;
     ReadFile(file, text, sizeof text - 1, &got, nullptr);
     CloseHandle(file);
