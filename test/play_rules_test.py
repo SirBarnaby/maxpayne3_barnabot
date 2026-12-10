@@ -155,6 +155,9 @@ def check() -> list[str]:
     # Review 8 (r404c): three bots in turn stood under one route start behind a shutter, every new route began there.
     if "BadStart(member, member.routeAt[0], now)" not in body_of(squad, "int PlanRoute(") or "member.badStart[slot] = first" not in body_of(squad, "void DropLink("):
         problems.append("squad.cpp: every new route starts again at a point the bot could not walk to (pressed against a shutter)")
+    # Review 9 (r406c): three bots froze face to face 1.5 s after a strike and were shot.
+    if "struck < kMeleeTakesMs && swinging" not in body_of(squad, "void Think("):
+        problems.append("squad.cpp: a bot stands still 1.5 s after every strike again (face to face, shot)")
     return problems
 
 

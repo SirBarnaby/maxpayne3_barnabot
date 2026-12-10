@@ -365,7 +365,7 @@ const float kRecoverPerSecond = 11.0f;
 const int kOptionHealth = 3, kOptionAim = 4, kAimHardcore = 2;
 // (A strike every 2.2 s at most, was 3: blind review 2, r393c, saw a bot strike and then stand shoulder to shoulder
 // with its opponent for 2 s. Players strike again or shoot point-blank; the quiet gun is looked into by firelog.)
-const unsigned long kMeleeEveryMs = 2200, kMeleeTakesMs = 1500;
+const unsigned long kMeleeEveryMs = 2200, kMeleeTakesMs = 1500, kMeleeSwingMs = 650;
 // The shooting goes on while the target was in the line of fire this short a time ago and is not much farther away.
 const unsigned long kLostSightMs = 2500;
 const float kShootSlack = 5.0f;
@@ -4987,7 +4987,12 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         // runner over to the stunners.)
         const float strikeWithin = g.runAndStun && member.special ? member.weapon->shootWithin : member.traits->strikes;
         doing = member.lastDistance <= strikeWithin && now - member.lastMelee >= kMeleeEveryMs ? Doing::Melee : Doing::Shooting;
-        if (sameTarget && member.doing == Doing::Melee && now - member.lastOrder < kMeleeTakesMs) {
+        // (The strike is let finish, and no longer: review 9, r406c, three bots stood face to face 1.5 s after a strike
+        // and were shot. Past kMeleeSwingMs it holds only while the game still has the body in its melee. Lab word
+        // longstrike: the whole kMeleeTakesMs, as before.)
+        const unsigned long struck = now - member.lastOrder;
+        const bool swinging = member.doing == Doing::Melee && (struck < kMeleeSwingMs || LabOption("longstrike") || Call(thread, kIsPedInMeleeCombat, handle).Bool());
+        if (sameTarget && member.doing == Doing::Melee && struck < kMeleeTakesMs && swinging) {
             doing = Doing::Melee;  // let the strike finish
         } else if (doing == Doing::Melee) {
             ToolkitStand(thread, member, handle);
