@@ -179,6 +179,8 @@ def check() -> list[str]:
         problems.append("mind.inc: a bot hit from behind turns at the game's slow pace again (body 80-140 degrees off 600 ms later)")
     if "kCloudMs = 9000" not in (ROOT / "toolkit.inc").read_text():
         problems.append("toolkit.inc: a bot's smoke hides an opponent long after the game's smoke has gone again (12 s aiming at a visible foe, no shot)")
+    if "g_looker = std::thread(" not in (ROOT / "uitick.cpp").read_text() or "g_looker.join()" not in (ROOT / "uitick.cpp").read_text():
+        problems.append("uitick.cpp: keepfocus waits for the first script work again, so a lab game that comes to the front in the menus never reaches a match")
     dive = (ROOT / "dive.inc").read_text()
     if "kIsPedPlayingAnim, handle, dictText, clipText" not in body_of(dive, "bool DiveClipDone("):
         problems.append("dive.inc: a shootdodge's steps run to their longest times again (4 s a dodge, 2 to 3 s lying with the gun quiet)")

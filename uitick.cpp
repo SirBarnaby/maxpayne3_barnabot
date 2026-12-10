@@ -2,6 +2,9 @@
 
 #include <windows.h>
 
+#include <atomic>
+#include <thread>
+
 #include "log.h"
 
 namespace kex {
@@ -65,10 +68,17 @@ BOOL CALLBACK FindGameWindow(HWND window, LPARAM) {
     return FALSE;
 }
 
-bool g_pending = false;  // started before the game had its window: looked for again (UiTickRetry)
+std::atomic<bool> g_pending{false};  // started before the game had its window: looked for again (UiTickRetry)
 unsigned long g_lookedAt = 0;
+// (r436c, r431c: the game came to the front in the menus, before any script work ran to look again, and the run
+// never reached a match. A thread of this library looks for the window every 500 ms from the start instead, for at
+// most kLookMostMs; UiTickStop ends it before the library goes.)
+const unsigned long kLookEveryMs = 500, kLookMostMs = 300000;
+std::atomic<bool> g_looking{false}, g_stopLooking{false};
+std::thread g_looker;
 
 bool Subclass() {
+    if (g_window && (WNDPROC)GetWindowLongPtrW(g_window, GWLP_WNDPROC) == &Proc) return true;  // (never twice: Proc would call itself)
     g_window = nullptr;
     EnumWindows(FindGameWindow, 0);
     if (!g_window) return false;
@@ -93,16 +103,36 @@ void UiTickStart(UiWorkFn work, bool keepFocus) {
     if (Subclass()) return;
     // (The logic library starts before the game makes its window: r422c and r423c never had keepfocus.)
     g_pending = true;
+    if (keepFocus && !g_looking.exchange(true)) {
+        g_stopLooking = false;
+        g_looker = std::thread([] {
+            for (unsigned long waited = 0; waited < kLookMostMs && !g_stopLooking; waited += kLookEveryMs) {
+                Sleep(kLookEveryMs);
+                if (g_stopLooking) break;
+                if (Subclass()) {
+                    g_pending = false;
+                    break;
+                }
+            }
+        });
+        Log("menu thread: the game's window was not found yet; a thread looks for it every %lu ms", kLookEveryMs);
+        return;
+    }
     Log("menu thread: the game's window was not found yet; it is looked for again every 2 s");
 }
 
 void UiTickRetry(unsigned long nowMs) {
-    if (!g_pending || nowMs - g_lookedAt < 2000) return;
+    if (!g_pending || g_looking || nowMs - g_lookedAt < 2000) return;
     g_lookedAt = nowMs;
     if (Subclass()) g_pending = false;
 }
 
 void UiTickStop() {
+    if (g_looking) {
+        g_stopLooking = true;
+        if (g_looker.joinable()) g_looker.join();
+        g_looking = false;
+    }
     if (!g_window) return;
     DWORD_PTR answer = 0;
     SendMessageTimeoutW(g_window, kStopMessage, 0, 0, SMTO_ABORTIFHUNG, 500, &answer);
