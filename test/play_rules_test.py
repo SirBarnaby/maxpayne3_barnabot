@@ -161,6 +161,8 @@ def check() -> list[str]:
     # Plan P1 (combat first): an opponent in sight within reach is fought before hiding, cover or holding an angle.
     if "const bool fights = answers || Engages(member, target, firesWithin, now);" not in think or "!fights && BrainFight(" not in think or "!fights && GoesToHide(" not in think:
         problems.append("squad.cpp: a bot hides, takes cover or holds an angle again with an opponent in sight it could shoot (gun quiet, 'not fighting')")
+    if "const bool found = (settled && member.lastClear) || open;" not in body_of(squad, "bool Hides("):
+        problems.append("squad.cpp: a bot 'hides' in the open again with an opponent in sight it could shoot (10 s, healing, gun quiet)")
     if 'snprintf(word, sizeof word, "map%d", i);' not in (ROOT / "tour.cpp").read_text():
         problems.append("tour.cpp: a lab run can no longer pin its map (lab word mapN); each run's first map is random again")
     if "its thought stops after %s" not in (ROOT / "spectate.inc").read_text():

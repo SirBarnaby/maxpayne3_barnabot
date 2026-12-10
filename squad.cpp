@@ -4503,7 +4503,11 @@ bool Hides(void* thread, Member& member, uint32_t handle, const Spot& here, uint
     const bool arrived = !member.moveUntil || now >= member.moveUntil || BetweenFlat(here, member.moveTo) <= (member.tk.coverStepped ? kCoverStepThere : kMoveThere);
     // Whether it is seen there is judged once its body is down: low cover hides a crouching body, not a standing one.
     const bool settled = member.ducked && now - member.duckedAt >= kDuckTakesMs;
-    const bool found = settled && member.lastClear;
+    // (Combat first, plan P1: away from a cover pose, an opponent it sees and could shoot finds it unhidden: it fights.
+    // r408c: Vega "hid" 10 s in the open, no wall within 6 m, healing, an opponent 20 m off in view, gun quiet; the
+    // fire log's quiet gun stopped in this hiding 228 times of 677. Engages; lab word oldorder: as before.)
+    const bool open = member.engaged && !member.tk.coverPose && !LabOption("oldorder");
+    const bool found = (settled && member.lastClear) || open;
     // (Another opponent is no reason to come out while that one cannot see it either.)
     const bool other = target != member.hideTarget && member.lastClear;
     // (Healed is no reason to leave a pose just taken: the owner saw no blindfire in a whole match, 2026-12-06, as a
