@@ -5693,6 +5693,7 @@ void SquadWork(void* thread, unsigned long now) {
         LogicFolder(L"walk", folder);
         WalkMapOpen(folder, g.level);
         CoverMapOpen(folder, g.level);
+        SpectateLeftover();
         BrainMatchStart();
         if (WalkMapPutBack()) Log("squad: walk map: %d level link(s) that bots had taken out one way are put back (older file)", WalkMapPutBack());
         if (WalkMapNoNavMesh()) {

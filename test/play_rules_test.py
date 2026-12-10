@@ -78,6 +78,8 @@ def check() -> list[str]:
     if "winner.foesSeen > 1" not in kill:
         problems.append("toolkit.inc: a bot rolls after a kill with nobody else about (every roll of r389c was one)")
     spectate = (ROOT / "spectate.inc").read_text()
+    if "Stale(file.ftLastWriteTime)" not in (ROOT / "film.cpp").read_text() or "SpectateLeftover();" not in squad:
+        problems.append("film.cpp/squad.cpp: a film request left by a closed lab game is obeyed again (r392c filmed over r391c)")
     if "FiredWithin(member.slot" not in spectate or "# time 0 = clock" not in spectate:
         problems.append("spectate.inc: the match log's firing column or its clock line is gone (the reviewer could not trust them)")
     if "bool Spectating() { return g.humanOut && LabOption(\"spectate\"); }" not in spectate:

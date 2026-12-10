@@ -116,12 +116,27 @@ void Start() {
     if (HANDLE thread = CreateThread(nullptr, 0, Writer, nullptr, 0, nullptr)) CloseHandle(thread);
 }
 
+// True when `written` is before this game process started.
+bool Stale(const FILETIME& written) {
+    FILETIME created, exited, kernel, user;
+    if (!GetProcessTimes(GetCurrentProcess(), &created, &exited, &kernel, &user)) return false;
+    return CompareFileTime(&written, &created) < 0;
+}
+
 // Reads plugins\MP3Kex.film: "<name> <every ms>". The name keeps letters, digits, '-' and '_' only.
 void LookForRequest(const char* folder) {
     char path[MAX_PATH + 40];
     snprintf(path, sizeof path, "%sMP3Kex.film", folder);
     char line[96] = "";
-    if (!g_name[0] && GetFileAttributesA(path) == INVALID_FILE_ATTRIBUTES) return;  // (the usual case: no film asked for)
+    WIN32_FILE_ATTRIBUTE_DATA file;
+    if (!g_name[0] && !GetFileAttributesExA(path, GetFileExInfoStandard, &file)) return;  // (the usual case: no film asked for)
+    // A request from before this game started is a leftover of a lab game that was closed while filming (r392c took
+    // r391c's request over and filmed into its folder from f00001 on): it is taken away, not obeyed.
+    if (!g_name[0] && Stale(file.ftLastWriteTime)) {
+        DeleteFileA(path);
+        Log("film: a request left over from an earlier game was taken away");
+        return;
+    }
     if (FILE* f = fopen(path, "rb")) {
         const size_t got = fread(line, 1, sizeof line - 1, f);
         fclose(f);

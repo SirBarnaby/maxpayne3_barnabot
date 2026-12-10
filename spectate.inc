@@ -33,6 +33,11 @@ struct Spectate {
 } g_spec;
 
 bool HumanOutOfPlay() { return g.humanOut; }
+// (A lab game closed while it filmed leaves its request behind; the next game must not film into that folder. The
+// loader also ignores a request older than its game.)
+void SpectateLeftover() {
+    if (!g_spec.film[0]) LabRequest(L"MP3Kex.film", nullptr);
+}
 bool Spectating() { return g.humanOut && LabOption("spectate"); }
 
 Spot SpecLerp(const Spot& a, const Spot& b, float k) { return Spot{a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, a.z + (b.z - a.z) * k}; }
