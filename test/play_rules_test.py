@@ -111,6 +111,13 @@ def check() -> list[str]:
         problems.append("squad.cpp: a bot changes its gun with every life again")
     if "kSpecNewBodyMs" not in spectate:
         problems.append("spectate.inc: a new body's first health read is logged as a hit again")
+    # Blind review 3 (r397c): the giveaways of that footage stay fixed.
+    if "GunLineClear(member, gunAim, targetHandle, at, now)" not in body_of(mind, "bool RunBullet("):
+        problems.append("mind.inc: RunBullet fires without looking at its gun's own line again (a sniper shot into a helicopter for two minutes)")
+    if "member.mi.gunBlockedWhom" not in body_of(squad, "uint32_t ChooseTarget("):
+        problems.append("squad.cpp: a blocked gun line no longer sends the bot for another line (ChooseTarget)")
+    if "kSetPedToAnimated" not in body_of(squad, "void Think("):
+        problems.append("squad.cpp: a knocked-over bot lying still is not stood up by the game any more (it lay 10 s)")
     return problems
 
 

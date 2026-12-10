@@ -608,6 +608,38 @@ void AimLook(Mind& mi, uint32_t targetHandle, const Spot& from, const Spot& at, 
     mi.aimWhom = targetHandle, mi.aimThem = at, mi.aimMe = from, mi.aimAt = now;
 }
 
+// The gun's own line to the opponent's chest, by the game's line probe (blind review 3, r397c: a sniper fired into a
+// parked helicopter for two minutes, sparks and holes in its windows; the game's sight line between two bodies looks
+// through glass and past props). Probed at most every kGunLineEveryMs per bot. Blocked: no shot; blocked for
+// kGunLineGivesUpMs, the opponent counts as out of sight for kGunBlockedMs (ChooseTarget), so the bot moves for
+// another line as it does for one it cannot see. Lab word nogunline: not looked at.
+const unsigned long kGunLineEveryMs = 250, kGunLineGivesUpMs = 900, kGunBlockedMs = 2500;
+const float kGunLineShort = 0.6f;  // the probe stops this short of the opponent's chest (their own body, what they hold)
+bool GunLineClear(Member& member, const GunAim& gun, uint32_t targetHandle, const Spot& at, unsigned long now) {
+    Mind& mi = member.mi;
+    if (mi.gunLineWhom != targetHandle) mi.gunLineWhom = targetHandle, mi.gunLineAt = 0, mi.gunLineBlockedSince = 0;
+    if (!mi.gunLineAt || now - mi.gunLineAt >= kGunLineEveryMs) {
+        mi.gunLineAt = now ? now : 1;
+        const Spot muzzle = gun.Muzzle(member.tk.crouched ? kGunUpCrouched : kGunUp);
+        const float dx = at.x - muzzle.x, dy = at.y - muzzle.y, dz = at.z + kChestUp - muzzle.z, flat = std::sqrt(dx * dx + dy * dy);
+        const float ends = flat > kGunLineShort ? (flat - kGunLineShort) / flat : 0.0f;
+        const float start[3] = {muzzle.x, muzzle.y, muzzle.z}, end[3] = {muzzle.x + dx * ends, muzzle.y + dy * ends, muzzle.z + dz * ends};
+        LineHit hit;
+        const bool clear = ends <= 0.0f || LabOption("nogunline") || LineProbe(start, end, kProbeLevel, &hit) != 1;
+        mi.gunLineBlockedSince = clear ? 0 : mi.gunLineBlockedSince ? mi.gunLineBlockedSince : now ? now : 1;
+    }
+    if (!mi.gunLineBlockedSince) return true;
+    if (now - mi.gunLineBlockedSince >= kGunLineGivesUpMs && now >= mi.gunBlockedUntil) {
+        mi.gunBlockedWhom = targetHandle, mi.gunBlockedUntil = now + kGunBlockedMs;
+        mi.legUntil = 0;  // (a new leg at the next thought: the bot goes for another line)
+        if (++g.gunLinesBlocked <= 10 || LabOption("coverlog")) {
+            Log("squad: %s holds its fire: something solid is between its gun and the player it shoots at (%.0f m); it looks for another line", member.name,
+                member.lastDistance);
+        }
+    }
+    return false;
+}
+
 // A real bullet from its gun at the opponent, as close as the aim model puts it (the game's fire command fires nothing
 // for a running body). The bot owns it, so the kill is its own. False, and no shot, while its gun is not on them yet
 // (gun.inc: the body still turns their way); asked before anything else, so a shot held back leaves the aim as it was.
@@ -621,12 +653,25 @@ bool RunBullet(void* thread, Member& member, uint32_t handle, uint32_t targetHan
     if (length < 0.5f) return false;
     const GunAim gunAim = GunOn(thread, member, handle, from, at, now);
     if (g.fireLog) member.mi.heldOff = std::max(member.mi.heldOff, gunAim.Off());
+    Mind& mi = member.mi;
     if (!gunAim.On()) {
         *retryMs = gunAim.WaitMs();
+        Held(mi, kHeldGun);
+        return false;
+    }
+    const bool justHit = now - member.hurtAt < kFlinchMs, blind = !member.lastClear;
+    // (Blindfire from cover, cover.inc: the gun held over or round the cover without a look, far wider, and from over
+    // a low wall's top.)
+    const bool blindfire = member.tk.blindUntil && now < member.tk.blindUntil;
+    // (Its gun's line, not for blindfire over its cover: that goes over what is in the way. A spray at a shooter it
+    // does not see is held too while that one's line was found blocked: GunLineClear.)
+    const bool lineBlocked = targetHandle == mi.gunBlockedWhom && now < mi.gunBlockedUntil;
+    if (!blindfire && (blind ? lineBlocked : !GunLineClear(member, gunAim, targetHandle, at, now))) {
+        Held(mi, kHeldLine);
+        *retryMs = kGunLineEveryMs;
         return false;
     }
     x /= length, y /= length;
-    Mind& mi = member.mi;
     const bool old = Classic("oldaim");
     if (!old) AimLook(mi, targetHandle, from, at, x, y, now);
     const MindSkill& ms = MindOf(member);
@@ -634,10 +679,6 @@ bool RunBullet(void* thread, Member& member, uint32_t handle, uint32_t targetHan
     const unsigned long tracked = now - mi.trackSince;
     const float settled = tracked >= ms.settleMs ? 1.0f : (float)tracked / (float)ms.settleMs;
     const float stance = mi.leg == kLegStand ? kStandSpread * (member.tk.crouched ? kCrouchSpread : 1.0f) : mi.leg == kLegSpray ? kSpraySpread : 1.0f;
-    const bool justHit = now - member.hurtAt < kFlinchMs, blind = !member.lastClear;
-    // (Blindfire from cover, cover.inc: the gun held over or round the cover without a look, far wider, and from over
-    // a low wall's top.)
-    const bool blindfire = member.tk.blindUntil && now < member.tk.blindUntil;
     // (A sniper rifle fired on the move, even down its sights at a walk, is far off: kSniperMoveSpread.)
     const GunClass gunClass = GunClassOf(*member.weapon);
     const bool longOnTheMove = CarriesSniper(member) && mi.leg == kLegMove;
@@ -706,7 +747,6 @@ void MindRunFire(void* thread, Member& member, uint32_t handle, unsigned long no
         unsigned long retryMs = kGunNotOnMs;
         if (!RunBullet(thread, member, handle, mi.legWhom, now, &retryMs)) {
             mi.nextShotAt = now + retryMs;
-            Held(mi, kHeldGun);
             return;
         }
         if (g.fireLog) ++mi.heldShots;

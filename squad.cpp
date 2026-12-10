@@ -72,7 +72,7 @@ const uint32_t kGetPlayerId = 0x1CC648EA, kGetPlayerPed = 0x6E31E993, kDoesPedEx
                kAddAmmoToPed = 0x7F0580C7, kTaskGoStraightToCoord = 0x80A9E7A7, kSetPedAiTemplate = 0x740A036E,
                kGetIndexOfCurrentLevel = 0x6F203C6E, kIsPedInWater = 0x2A7FBBDF, kTaskJumpForward = 0x3F5D4488, kTaskJump = 0x0356E3CE, kSetPedCoordsNoOffset = 0x293C3D75, kSetPedHeading = 0xE9288F19, kSetPedDiesWhenInjured = 0xE94E24D4, kRemoveAllPedWeapons = 0xA44CE817, kRequestWeapon = 0xA9D5ADEC, kHasWeaponLoaded = 0x4132E42F, kGetWeaponFromHand = 0xF5A9F0F9, kGetWeaponType = 0x706A4B6F,
                kIsPedInAir = 0xD0060B64, kHasPedClearLosToSphere = 0x07D2C95F, kIsPedInCombat = 0xFE027CB5,
-               kIsPedInMeleeCombat = 0xFD7814A5, kIsPedFleeing = 0x85D813C6, kIsPedRagdoll = 0xC833BBE1, kIsPedGettingUp = 0x320813E6,
+               kIsPedInMeleeCombat = 0xFD7814A5, kIsPedFleeing = 0x85D813C6, kIsPedRagdoll = 0xC833BBE1, kIsPedGettingUp = 0x320813E6, kSetPedToAnimated = 0x48ED4F81,
                kSetBlockingOfNonTemporaryEvents = 0xDFE34E4A, kReviveInjuredPed = 0x14D3E6E3, kSetPedHealth = 0x0A325D05,
                kClearPedTasksImmediately = 0xBC045625;
 
@@ -475,6 +475,11 @@ const int kDeadEnds = 96;
 const float kDeadEndNear = 2.5f;
 const unsigned long kStuckAfterMs = 3000;  // an exploring run that stands still after this long is stuck
 const unsigned long kLyingTooLongMs = 10000;  // knocked over for this long: the body will not get up by itself
+// Knocked over and lying still this long, the game is asked to take the body out of its ragdoll (SET_PED_TO_ANIMATED),
+// so that it gets up as a player does (blind review 3, r397c: a bot lay 10 s with an opponent in view, until the
+// stand-up above). Lab word slowgetup: not asked.
+const unsigned long kLyingStillMs = 1800;
+const float kLyingStillSpeed = 0.3f;
 // A body getting up (after a fall from a ledge, say) takes no orders; one that does not finish getting up in this
 // time is cut out of it, and then the game's word that it is getting up is not believed for a while.
 const unsigned long kGettingUpTooLongMs = 4000, kUpIgnoredMs = 8000;
@@ -706,6 +711,7 @@ struct Member {
     int kit = kAnyKit;                // the kind of weapon it has changed to in this match (kAnyKit: what it likes)
     Spot at;                          // where it was at its last thought
     int pills = 0;                    // painkillers in its pocket (Painkiller, Loot)
+    bool upAsked = false;  // knocked over: the game was asked to stand it up (kLyingStillMs)
     unsigned long lootNotBefore = 0;
     uint32_t lastKiller = kSlots;     // who killed it last, how often in a row, and from how far
     int sameKiller = 0;
@@ -910,6 +916,7 @@ struct Squad {
     int navVaults = 0, navVaultsJumped = 0;  // vaults over waist-high walls on nav routes (NavVault): with the clip, with the game's climb
     int hidesAside = 0, hidesByWay = 0, hidesBack = 0, hidesNone = 0, hidesNav = 0, hidesAtWall = 0, hidesCoverMap = 0, hidesDeadWall = 0;  // where hurt bots found their place out of sight (GoesToHide)
     int answers = 0;  // exchanges of fire in which a bot fired back first (mind.inc AnswersFirst)
+    int upAsked = 0, gunLinesBlocked = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line
     int coverFights = 0, coverReloads = 0;  // ... bots sent to cover in a fight while healthy (of them, to reload)
     int ducksSeen = 0;           // ... and how many of those waiting the game said had ducked
     int hideWhy[5] = {};  // why bots left a place out of sight (HideWhy)
@@ -2018,7 +2025,9 @@ uint32_t ChooseTarget(void* thread, Member& member, uint32_t handle, const Spot&
             // (The one it fights and saw a moment ago stays in view as it turns to follow them.)
             if (honest && !looks && slot == member.target && SawWithin(member.mi, slot, kStillSeenMs, now)) looks = true, off = view;
         }
-        bool clear = looks && distance <= kSeeWithin && !ToolkitSmokeBetween(here, theirs, now) && ClearSight(thread, member.slot, handle, slot, other);
+        // (Its gun's own line to them was blocked a moment ago, mind.inc GunLineClear: out of sight, it moves for another.)
+        const bool gunBlocked = other == member.mi.gunBlockedWhom && now < member.mi.gunBlockedUntil;
+        bool clear = looks && distance <= kSeeWithin && !gunBlocked && !ToolkitSmokeBetween(here, theirs, now) && ClearSight(thread, member.slot, handle, slot, other);
         const bool firing = (honest || !clear) && Firing(thread, slot, other, now);
         if (honest) {
             if (clear) clear = Noticed(member, slot, distance, off, firing, now);
@@ -4529,7 +4538,13 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     if (Floored(thread, member, handle, now)) return;
     // Knocked over: no orders while it lies. A body that never gets up again is stood up where it lies.
     if (Call(thread, kIsPedRagdoll, handle, 0).Bool()) {
-        if (!member.lyingSince) member.lyingSince = now;
+        if (!member.lyingSince) member.lyingSince = now, member.upAsked = false;
+        if (!member.upAsked && now - member.lyingSince >= kLyingStillMs && Call(thread, kGetPedSpeed, handle).Float() < kLyingStillSpeed &&
+            !LabOption("slowgetup")) {
+            member.upAsked = true;
+            Call(thread, kSetPedToAnimated, handle, 1);
+            if (++g.upAsked <= 8) Log("squad: %s lies still after %.1f s knocked over; the game is asked to stand it up", member.name, (float)(now - member.lyingSince) / 1000.0f);
+        }
         if (now - member.lyingSince < kLyingTooLongMs) return;
         const Spot lies = Where(thread, handle);
         Log("squad: %s lay at (%.1f, %.1f, %.1f) for %lu s and is stood up", member.name, lies.x, lies.y, lies.z, (now - member.lyingSince) / 1000);

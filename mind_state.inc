@@ -9,8 +9,9 @@ enum MindWay : int { kWayRunGun, kWayAimFire, kWayShootMove, kWayStepBurst, kWay
 enum MindLeg : int { kLegNone, kLegMove, kLegStand, kLegTap, kLegSpray };
 
 // Why a fighting bot's gun stayed quiet (Mind::held): no clear sight, reloading or switching guns, its body not facing
-// the opponent, a leg or a pause without fire, or not fighting at all (hiding, moving, a goal) with the opponent in sight.
-enum HeldKind : int { kHeldSight, kHeldReload, kHeldGun, kHeldLeg, kHeldNotFighting, kHeldKinds };
+// the opponent, a leg or a pause without fire, not fighting at all (hiding, moving, a goal) with the opponent in sight,
+// or something solid between its gun and them (GunLineClear).
+enum HeldKind : int { kHeldSight, kHeldReload, kHeldGun, kHeldLeg, kHeldNotFighting, kHeldLine, kHeldKinds };
 struct Mind {
     // The fight's legs: what the present one is, until when, to where, and the rounds the gun had when it began.
     MindLeg leg = kLegNone;
@@ -61,6 +62,10 @@ struct Mind {
     // Why its gun stayed quiet with an opponent in sight, counted each MindFrame look (lab word firelog: the followed
     // bot's last second in the log, spectate.inc), the shots it did fire, and how far its body faced off at worst.
     int held[kHeldKinds] = {}, heldShots = 0;
+    // The gun's own line to the one it shoots at (GunLineClear): when it was last probed and what it found, since when
+    // it has been blocked, and the body it then counts as out of sight until when (ChooseTarget).
+    unsigned long gunLineAt = 0, gunLineBlockedSince = 0, gunBlockedUntil = 0;
+    uint32_t gunLineWhom = 0, gunBlockedWhom = 0;
     float heldOff = 0.0f;
     // Hit hard lately: it changes how it fights (until evadeUntil: wider steps away; forceDiveUntil: it dives at the
     // next chance), and not again before changeNotBefore.

@@ -68,6 +68,9 @@ class GunAim {
 public:
     bool On() const { return off <= kGunCone; }
     float Off() const { return off; }  // (how far off it faces, for the log of a quiet gun: Mind::heldOff)
+    // The muzzle, as GunOn found it: a little in front of the body the way it faces, `up` over its feet (for the
+    // probe of what stands between the gun and the place; GunShot works out its own the same way).
+    Spot Muzzle(float up) const { return Spot{ahead.x, ahead.y, ahead.z + up}; }
     // How long a shot held back waits before it is looked at again: until the body could have turned onto the place.
     unsigned long WaitMs() const {
         const float rest = off - kGunCone;
@@ -79,6 +82,7 @@ private:
     uint32_t handle;
     Spot from;
     float heading = 0.0f, off = 180.0f;
+    Spot ahead{};  // (the muzzle's ground point: Muzzle)
     friend GunAim GunOn(void* thread, Member& member, uint32_t handle, const Spot& from, const Spot& to, unsigned long now);
     friend bool GunShot(void* thread, Member& member, const GunAim& gun, const Spot* aims, int count, int damage, float height, unsigned long now);
 };
@@ -89,6 +93,8 @@ private:
 GunAim GunOn(void* thread, Member& member, uint32_t handle, const Spot& from, const Spot& to, unsigned long now) {
     GunAim gun(handle, from);
     gun.off = FacingOff(thread, handle, from, to, &gun.heading);
+    gun.ahead.z = from.z;
+    LookPoint(gun.heading, from.x, from.y, &gun.ahead.x, &gun.ahead.y, kGunAhead);
     Mind& mi = member.mi;
     if (!mi.gunHeldSince || now - mi.gunHeldSince >= kGunShotForgetMs) {
         ++g.mi.gunLooks[gun.off <= kGunCone ? 0 : gun.off <= 60.0f ? 1 : gun.off <= 90.0f ? 2 : 3];
