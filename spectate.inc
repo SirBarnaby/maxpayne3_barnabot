@@ -67,7 +67,11 @@ void SpecFilmStart(unsigned long now) {
     LogicFolder(name, folder);
     swprintf(file, 300, L"%lsmatch.txt", folder);
     g_spec.log = _wfopen(file, L"wb");
-    if (g_spec.log) fputs("time s | picture | player | health | armour | weapon | speed m/s | stance | firing | opponents in view | nearest opponent m | events\n", g_spec.log);
+    // (Time 0 is the clock reading below; the loader's frames.txt gives each picture's reading of the same clock.)
+    if (g_spec.log) {
+        fprintf(g_spec.log, "# time 0 = clock %lu\n", now);
+        fputs("time s | player | health | armour | weapon | speed m/s | stance | firing | opponents in view | nearest opponent m | events\n", g_spec.log);
+    }
     char request[64];
     snprintf(request, sizeof request, "%s %lu", g_spec.film, kSpecFrameMs);
     LabRequest(L"MP3Kex.film", request);
@@ -132,14 +136,17 @@ void SpectateTick(void* thread, uint32_t player, unsigned long now) {
                          : member.tk.diveStep != kDiveNone ? "shootdodge"
                          : member.tk.crouched ? "crouched"
                                               : "standing";
-    const bool firing = alive && Call(thread, kIsPedShooting, body).Bool();
+    // (A shot is a moment: "firing" is any shot since the last line, as the fire record has it.)
+    const bool firing = alive && (FiredWithin(member.slot, kSpecSampleMs + 50, now) || Call(thread, kIsPedShooting, body).Bool());
     const bool reloading = alive && !firing && Call(thread, kIsPedReloading, body).Bool();
     char nearest[16] = "-";
     if (member.target != kSlots) snprintf(nearest, sizeof nearest, "%.0f", member.lastDistance);
     const unsigned long t = now - g_spec.filmSince;
-    fprintf(g_spec.log, "%.2f | %lu | %s | %d | %d | %s | %.1f | %s | %s | %d | %s | %s\n", t / 1000.0, t / kSpecFrameMs + 1, member.name, health,
+    // (In view: the opponents it saw at its last look, and at least the one it fights while its line of fire is clear.)
+    const int inView = !alive ? 0 : std::max(member.foesSeen, member.target != kSlots && member.lastClear ? 1 : 0);
+    fprintf(g_spec.log, "%.2f | %s | %d | %d | %s | %.1f | %s | %s | %d | %s | %s\n", t / 1000.0, member.name, health,
             alive ? Call(thread, kGetPedArmour, body).Int() : 0, member.weapon ? member.weapon->name : "-", alive ? Call(thread, kGetPedSpeed, body).Float() : 0.0f,
-            stance, firing ? "yes" : reloading ? "reloading" : "no", alive ? member.foesSeen : 0, nearest, g_spec.events);
+            stance, firing ? "yes" : reloading ? "reloading" : "no", inView, nearest, g_spec.events);
     if (++g_spec.lines % 20 == 0) fflush(g_spec.log);
     g_spec.events[0] = 0;
 }

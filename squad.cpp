@@ -350,6 +350,7 @@ const struct {
 const int kHealthNone = 100;           // a body's health runs from kFullHealth down to this
 const float kBackOffBelow = 0.5f;      // its own health, as a part of full, below which it thinks about leaving
 const float kBackOffOdds = -0.15f;     // ... and how bad the fight must look (see Odds)
+const float kSoreOdds = 0.25f;         // a sore bot backs off too when the fight looks this much worse still
 const float kOddsPerBody = 0.25f;      // what one more body on a side counts for, as a part of full health
 const float kFriendNear = 15.0f, kFoeNear = 25.0f;
 const float kBackOffFrom = 5.0f;       // not from an opponent nearer than this: turning its back there loses for sure
@@ -390,6 +391,9 @@ const float kOnLevel = 0.35f, kPastStairEnd = 0.6f;
 const unsigned long kLabSetEveryMs = 15000;
 const float kSlowWithin = 3.0f;
 const int kSlowPace = 2;
+// After getting stuck on a route a bot goes on point by point, at a walk only this long: blind review 1 (r389c) saw a
+// bot creep 22 s at 1 m/s down a gap toward an opponent it could not see (all of it point by point after one stop).
+const unsigned long kCarefulWalkMs = 3000;
 const float kSprintFrom = 6.0f;  // a walk map point at least this far is sprinted to (mind.inc TravelPace); nearer ones are run to
 
 // Stairs and ramps are narrow: no straight stretch is walked across the point where a route begins to climb or go
@@ -411,6 +415,12 @@ const unsigned long kThreatKnownMs = 8000, kNavShutMs = 60000;
 const float kOnLink = 3.0f;      // a bot that gets nowhere this near a link of its route was stopped on that link
 const float kOnLine = 0.6f;      // ... and this near its line, by something on that link (not by cutting a corner)
 const float kBlockedAhead = 0.5f, kBlockedNear = 0.3f;  // what stopped it is this far ahead; links that pass this near it go too
+// A closed way (blind review 1, r389c: two bots ran into the same closed garage shutter for 75 s, each stop shut one
+// link and the next route led into the shutter a metre to the side): a bot stopped within kClosedNear of where any bot
+// was stopped in the last kClosedMs leaves out every link within kClosedWide of it, for kClosedShutMs.
+const int kStopsKept = 16;
+const float kClosedNear = 3.0f, kClosedWide = 2.5f;
+const unsigned long kClosedMs = 180000, kClosedShutMs = 300000;
 const float kCorridor = 0.6f;    // points this near a straight line are walked as one stretch
 const int kKeepHeading = 6;
 const unsigned long kKeepHeadingMs = 4000;
@@ -768,6 +778,7 @@ struct Member {
     unsigned long hopAt = 0;
     int hops = 0;
     bool careful = false;         // after getting stuck on a route: point by point, no straight stretches
+    unsigned long carefulAt = 0;  // when it began (it walks only for kCarefulWalkMs after that)
     unsigned long asideAt = 0;    // when it last stepped aside from what stopped it on a nav link (Unstick)
     bool asideDue = false;        // stopped on a nav link for the first time a while: a step aside before the link is left out
     bool exploreOnTrail = false;
@@ -852,6 +863,11 @@ struct Squad {
     int tourBeenCount = 0, tourStops = 0;
     Spot deadEnds[kDeadEnds];  // where exploring runs got stuck, newest over oldest
     int deadEndCount = 0;
+    // Where bots were stopped on nav links lately (DropLink), newest over oldest: a second stop near one of them is a
+    // way that is shut in this match (a closed shutter or door the survey saw open), and the whole place goes.
+    Spot stops[kStopsKept];
+    unsigned long stopAt[kStopsKept] = {};
+    int stopCount = 0, closedWays = 0;
     bool parade = false;  // lab aid: no fighting, the bots line up in front of the human (to look at them)
     bool humanOut = false;  // lab words showcase and spectate: the lab's own player is out of play (HumanOutOfPlay)
     bool bulletClock = false;  // lab aid: the bots' bullets timed against the game's own fire (mind.inc BulletClockFrame)
@@ -2303,7 +2319,8 @@ bool OrderRoute(void* thread, Member& member, uint32_t handle, const Spot& here,
         last = end;
         index = end + 1;
     }
-    Call(thread, kTaskFollowPointRoute, handle, member.careful ? kSlowPace : TravelPace(member, now), 0);
+    const bool walk = member.careful && now - member.carefulAt < kCarefulWalkMs;
+    Call(thread, kTaskFollowPointRoute, handle, walk ? kSlowPace : TravelPace(member, now), 0);
     NoteOrderPlace(member.slot, first.x, first.y, first.z);
     ++g.routeOrders;
     if (g.routesLogged < 12 || LabOption("routelog")) {
@@ -2311,7 +2328,7 @@ bool OrderRoute(void* thread, Member& member, uint32_t handle, const Spot& here,
         const Spot end = member.routeAt[last];
         Log("squad: %s gets a point route of %d point(s): first (%.1f, %.1f, %.1f), %.1f m away%s, last (%.1f, %.1f, %.1f), route point %d of %d%s",
             member.name, fed, first.x, first.y, first.z, Between(here, first), member.ordered[0] < 0 ? " (back onto its stretch)" : "", end.x, end.y, end.z,
-            last, member.routeCount, member.careful ? ", at a walk" : "");
+            last, member.routeCount, walk ? ", at a walk" : "");
     }
     member.orderedCount = fed;
     member.routeLeg = last;
@@ -2494,6 +2511,9 @@ float RoomToward(const Spot& here, float angle, float look);
 
 // The bot got nowhere on its route: the link it was on is taken out of the walk map (on the nav data: out of routes for
 // a while), and the route is planned again.
+// After getting stuck on a route: point by point, at a walk for kCarefulWalkMs.
+void BeCareful(Member& member, unsigned long now) { member.careful = true, member.carefulAt = now; }
+
 void DropLink(Member& member, const Spot& here, unsigned long now) {
     bool onLink = member.routeNext > 0 && member.routeNext < member.routeCount;
     int next = member.routeNext;
@@ -2517,7 +2537,7 @@ void DropLink(Member& member, const Spot& here, unsigned long now) {
         // cut a corner of a straight stretch: the first time it then only goes point by point.
         member.routeCount = 0;
         const bool cutCorner = !member.careful && off > kOnLine;
-        member.careful = true;
+        BeCareful(member, now);
         if (!onLink || cutCorner) return;
         // The first time a while: the bot steps aside, to the side with room, and goes on point by point (Unstick).
         // A link is left out only when that did not help: on 2026-12-05 the owner's matches left 106 links out.
@@ -2530,7 +2550,18 @@ void DropLink(Member& member, const Spot& here, unsigned long now) {
         const float length = std::sqrt(dx * dx + dy * dy);
         const Spot ahead = length > 0.01f ? Spot{here.x + dx / length * kBlockedAhead, here.y + dy / length * kBlockedAhead, here.z} : here;
         const unsigned long out = NavShut(a, b, now, kNavShutMs);
-        const int beside = NavShutNear(ahead, kBlockedNear, now, kNavShutMs);
+        bool closed = false;
+        for (int i = 0; i < std::min(g.stopCount, kStopsKept) && !closed; ++i) {
+            closed = now - g.stopAt[i] <= kClosedMs && Between(g.stops[i], ahead) <= kClosedNear && std::fabs(g.stops[i].z - ahead.z) <= kOtherFloor;
+        }
+        const int slot = g.stopCount++ % kStopsKept;
+        g.stops[slot] = ahead, g.stopAt[slot] = now;
+        const int beside = NavShutNear(ahead, closed ? kClosedWide : kBlockedNear, now, closed ? kClosedShutMs : kNavShutMs);
+        if (closed) {
+            ++g.closedWays;
+            Log("squad: %s was stopped again where a bot was stopped before, at (%.1f, %.1f, %.1f): the way there is closed; %d link(s) within %.1f m are left out of routes",
+                member.name, ahead.x, ahead.y, ahead.z, beside, kClosedWide);
+        }
         g.navShut += 1 + beside;
         if (g.linksLogged < 40) {
             ++g.linksLogged;
@@ -2545,7 +2576,7 @@ void DropLink(Member& member, const Spot& here, unsigned long now) {
     const bool seen = guessed || (onLink && WalkMapLinkSeen(a, b));
     member.routeCount = 0;
     if (!seen && !member.careful) {
-        member.careful = true;
+        BeCareful(member, now);
         return;
     }
     if (!onLink) return;
@@ -2767,7 +2798,7 @@ bool Unstick(void* thread, Member& member, uint32_t handle, bool onRoute, unsign
         member.hopSpot = watched ? here : to;  // (a walk that did not get it away counts as a hop that did not help)
         member.hopAt = now;
         member.routeCount = 0;
-        member.careful = true;
+        BeCareful(member, now);
         member.lastOrder = 0;
         member.progressAt = 0;
         // (Not "moved": that would tell the others that nobody is held. But the walk from here gets its own time
@@ -3449,7 +3480,9 @@ bool BackOff(void* thread, Member& member, uint32_t handle, const Spot& here, ui
     if (odds >= kBackOffOdds) return false;
     // Decided once for this fight.
     member.backOffNotBefore = now + kBackOffEveryMs;
-    if (BanterTemper(member.slot, now).hurry > 1.0f) {
+    // A sore bot (a score to settle) presses on, but only in a fight it could still win: blind review 1 (r389c) saw a
+    // bot at a third of its health run into the open at its killer and die at once.
+    if (BanterTemper(member.slot, now).hurry > 1.0f && odds >= kBackOffOdds - kSoreOdds) {
         Log("squad: %s is losing to the player in slot %u (health %d against %d) and is too sore to back off", member.name, (unsigned)target,
             member.health, theirHealth);
         return false;
@@ -4581,7 +4614,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
             }
         }
         member.standSince = now;
-        member.careful = true;  // (the link it stands on goes at once, in Unstick)
+        BeCareful(member, now);  // (the link it stands on goes at once, in Unstick)
         member.lastOrder = 0;
         if (Unstick(thread, member, handle, true, now)) return;
     }
@@ -5506,9 +5539,9 @@ void Summary() {
     }
     if (NavReady()) {
         Log("squad: nav data in that match: %d route(s) found on it, %d time(s) none (the walk map then), %d step(s) aside from what stopped a bot, %d link(s) left out a while as "
-            "a bot could not get along; %d vault(s) over waist-high walls with the players' clip, %d with the game's climb; %d way(s) not looked for again "
+            "a bot could not get along (%d closed way(s)); %d vault(s) over waist-high walls with the players' clip, %d with the game's climb; %d way(s) not looked for again "
             "as just found missing",
-            g.navRoutes, g.navNoRoute, g.asides, g.navShut, g.navVaults, g.navVaultsJumped, g.noWayAgain);
+            g.navRoutes, g.navNoRoute, g.asides, g.navShut, g.closedWays, g.navVaults, g.navVaultsJumped, g.noWayAgain);
     }
     if (g.count) {
         Log("squad: native finish in that match: experience %d award(s), %d asked, %d counted (xp %s); Vendettas: %d declared by bots, %d won, %d lost, "

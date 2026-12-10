@@ -959,7 +959,9 @@ void ToolkitStand(void* thread, Member& member, uint32_t handle) {
 const char* const kAnimDicts[kAnimDictCount] = {"NPC_PSTL_DODGE", "NPC_RIFLE_DODGE", "MPED_GRENADE_CORE", "MPED_PSTL_CORE", "MPED_RIFLE_CORE", "GETUPS_PSTL", "GETUPS_RIFLE",
                                                 "MPED_DFLT_CORE", "MPED_DFLT_COVER", "MPED_RIFLE_COVER"};
 const char* const kRollKit[] = {"pstl", "rifle"};  // (in the roll clips' names, for kAnimPistolRoll and kAnimRifleRoll)
-const unsigned long kAnimAskEveryMs = 1000, kAnimRollTakesMs = 2200, kAnimRollLookMs = 2300;
+// (The clip's last 1.5 s are the gunman getting his bearings on the spot: blind review 1 saw every roll end in 1 to 4 s
+// of standing still. The bot's next order takes over after kAnimRollTakesMs, when the roll's ground is covered.)
+const unsigned long kAnimAskEveryMs = 1000, kAnimRollTakesMs = 1500, kAnimRollLookMs = 1600;
 const int kAnimAsksMost = 30;
 const int kAnimOnce = 32;           // TASK_PLAY_ANIM's flags: once, the whole body, the clip's own movement
 const float kAnimRollMoved = 0.8f;  // (a roll that ends against a wall still counts as one)
@@ -1200,9 +1202,10 @@ void Speak(void* thread, Member& member, uint32_t handle, const char* context, u
     if (LabOption("voicelog")) Log("squad: %s says %s (way %d)", member.name, context, g.tk.voiceVariant);
 }
 
-// After a kill, as players do: a roll off the spot it fired from (the fallen one's friends saw where the shots came
-// from), now and then; the stronger, the more often. Then it looks round (MindLookRound) before it goes on.
-const int kKillRollChance[] = {0, 15, 25, 35, 40, 45};  // in a hundred kills
+// After a kill, as players do now and then: a roll off the spot it fired from, when another opponent is in its sight
+// (who saw where the shots came from); the stronger, the more often. Blind review 1 (r389c): all 5 rolls of the match
+// came right after a kill with nobody else about, which no player does (it was 15 to 45 in a hundred kills, always).
+const int kKillRollChance[] = {0, 5, 8, 12, 15, 18};  // in a hundred kills with another opponent in sight
 static_assert(sizeof kKillRollChance / sizeof kKillRollChance[0] == kSkillCount, "roll after a kill per skill");
 const unsigned long kKillRollAfterMs = 250, kKillRollLateMs = 1500;
 
@@ -1225,7 +1228,7 @@ void ToolkitKill(void* thread, Member& winner, const Spot* fell, unsigned long n
     ToolkitAdrenaline(winner, kAdrenalineKill);
     if (fell && !LabOption("nokillroll") && winner.step == Step::Fighting && !winner.hurt && (!winner.tk.rollAt || now - winner.tk.rollAt >= kRollEveryMs / 2)) {
         const float far = Between(*fell, winner.at);
-        if (far >= kRollFrom / 2 && far <= kRollTo + 10.0f && Dice(100) < (uint32_t)kKillRollChance[winner.skill - kSkills])
+        if (winner.foesSeen > 1 && far >= kRollFrom / 2 && far <= kRollTo + 10.0f && Dice(100) < (uint32_t)kKillRollChance[winner.skill - kSkills])
             winner.tk.killRollDue = winner.thinkAt = now + kKillRollAfterMs + Dice(300), winner.tk.killRollFrom = *fell;
     }
     if (winner.step != Step::Fighting || winner.hurt || winner.foesSeen > 1) return;

@@ -12,7 +12,9 @@ weapon of their kind. This reads the code and fails when:
   - Bullet Time is kept back because of who the opponent is (a test of slot 0, the human, in its case);
   - the strong bots' weapon choice takes the single best of its kind again (WeaponWanted must use WeaponTakenBy);
   - the spectate film's lab player is not left out of the bots' targets, or the film's request file is written
-    outside the spectate code.
+    outside the spectate code;
+  - a giveaway of blind review 1 (r389c) comes back: a closed way tried again and again, careful walking for good,
+    sore bots that never back off, rolls after kills with nobody else about, an untrustworthy match log.
 
 Usage:  play_rules_test.py   (from anywhere; exit status 0 when all is well)
 """
@@ -64,7 +66,20 @@ def check() -> list[str]:
         if path.name in ("spectate.inc", "film.cpp") or not re.search(r'L?"MP3Kex\.film"', path.read_text()):
             continue
         problems.append(f"{path.name}: names MP3Kex.film; only the spectate code (lab word spectate) writes it")
+    # Blind review 1 (r389c): the giveaways of that footage stay fixed.
+    drop = body_of(squad, "void DropLink(")
+    if "closed ? kClosedWide" not in drop:
+        problems.append("squad.cpp: DropLink no longer leaves out a closed way (bots ran into the same shutter for 75 s)")
+    if not re.search(r"const bool walk = member\.careful && now - member\.carefulAt < kCarefulWalkMs;", squad) or "careful = true;" in squad:
+        problems.append("squad.cpp: a careful route walks for good again (bots crept 20 s toward unseen opponents)")
+    if "odds >= kBackOffOdds - kSoreOdds" not in squad:
+        problems.append("squad.cpp: a sore bot never backs off again (it ran at its killer at a third of its health)")
+    kill = body_of(toolkit, "void ToolkitKill(")
+    if "winner.foesSeen > 1" not in kill:
+        problems.append("toolkit.inc: a bot rolls after a kill with nobody else about (every roll of r389c was one)")
     spectate = (ROOT / "spectate.inc").read_text()
+    if "FiredWithin(member.slot" not in spectate or "# time 0 = clock" not in spectate:
+        problems.append("spectate.inc: the match log's firing column or its clock line is gone (the reviewer could not trust them)")
     if "bool Spectating() { return g.humanOut && LabOption(\"spectate\"); }" not in spectate:
         problems.append("spectate.inc: Spectating() must ask for the lab word in a game the lab started (g.humanOut)")
     if not re.search(r'g\.humanOut = LabGame\(\) && \(LabOption\("showcase"\) \|\| LabOption\("spectate"\)\);', squad):

@@ -5,29 +5,39 @@
 # sheets go to <out>/sheet_NNN.jpg, with the match log copied beside them. A short video (film.mp4, 4 pictures a
 # second) is made too when ffmpeg is there. Needs ImageMagick (montage).
 #
-# Usage: film_sheets.sh <film folder> <out folder> [first second] [last second]
+# Each picture is marked with its time on the match log's clock: frames.txt (from the loader: picture and clock
+# reading) and match.txt's first line ("# time 0 = clock N"). Older films without them count 250 ms a picture.
+#
+# Usage: film_sheets.sh <film folder> <out folder> [first second] [last second] [first sheet number]
 set -euo pipefail
 FILM="$1"
 OUT="$2"
 FROM="${3:-0}"
 TO="${4:-100000}"
+FIRST="${5:-1}"
 EVERY=2      # every second picture: 2 a second
 PER=16       # pictures a sheet
 mkdir -p "$OUT"
 cp "$FILM/match.txt" "$OUT/match.txt" 2>/dev/null || true
+# Each picture's time in ms (on the match log's clock when the film has one).
+declare -A at
+zero=$(sed -n '1s/^# time 0 = clock \([0-9]*\).*/\1/p' "$FILM/match.txt" 2>/dev/null)
+if [[ -n "$zero" && -f "$FILM/frames.txt" ]]; then
+  while read -r f tick; do at[$f]=$(( tick - zero )); done < "$FILM/frames.txt"
+fi
 mapfile -t frames < <(ls "$FILM" | grep -E '^f[0-9]{5}\.jpg$' | sort)
 picked=()
 for f in "${frames[@]}"; do
   n=$((10#${f:1:5}))
-  t=$(( (n - 1) / 4 ))
+  [[ -n "${at[$f]:-}" ]] || at[$f]=$(( (n - 1) * 250 ))
+  t=$(( ${at[$f]} / 1000 ))
   if (( (n - 1) % EVERY == 0 && t >= FROM && t <= TO )); then picked+=("$f"); fi
 done
-sheet=0
+sheet=$((FIRST - 1))
 for ((i = 0; i < ${#picked[@]}; i += PER)); do
   args=()
   for f in "${picked[@]:i:PER}"; do
-    n=$((10#${f:1:5}))
-    ms=$(( (n - 1) * 250 ))
+    ms=$(( ${at[$f]} < 0 ? 0 : ${at[$f]} ))
     args+=(-label "$(printf '%d:%02d.%d' $((ms / 60000)) $(((ms / 1000) % 60)) $(((ms % 1000) / 100)))" "$FILM/$f")
   done
   sheet=$((sheet + 1))

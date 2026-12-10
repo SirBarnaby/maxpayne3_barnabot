@@ -36,6 +36,9 @@ bool g_started = false;
 // The film asked for: its folder and its pace; empty name when none.
 char g_name[40] = "";
 DWORD g_everyMs = kEveryDefaultMs, g_lastLook = 0, g_lastFrame = 0, g_lastReport = 0;
+// frames.txt in the film's folder: "<picture file> <GetTickCount when the frame was drawn>", so a match log written by
+// the same clock (spectate.inc's match.txt) can be laid beside the pictures exactly.
+FILE* g_frames = nullptr;
 int g_number = 0;
 // (For the log: pictures taken, dropped, not written, and the game's time spent copying frames.)
 long g_taken = 0, g_dropped = 0;
@@ -135,6 +138,7 @@ void LookForRequest(const char* folder) {
     g_everyMs = every >= (long)kEveryLeastMs && every <= (long)kEveryMostMs ? (DWORD)every : kEveryDefaultMs;
     if (strcmp(name, g_name) != 0) {
         if (g_name[0]) Log("film '%s': stopped after %d picture(s)", g_name, g_number);
+        if (g_frames) fclose(g_frames), g_frames = nullptr;
         snprintf(g_name, sizeof g_name, "%s", name);
         g_number = 0;
         if (g_name[0]) {
@@ -144,6 +148,8 @@ void LookForRequest(const char* folder) {
             CreateDirectoryA(path, nullptr);
             snprintf(path, sizeof path, "%sshots\\film\\%s", folder, g_name);
             CreateDirectoryA(path, nullptr);
+            snprintf(path, sizeof path, "%sshots\\film\\%s\\frames.txt", folder, g_name);
+            g_frames = fopen(path, "ab");
             Start();
             Log("film '%s': a picture every %lu ms at half size (no wait for the graphics card)", g_name, static_cast<unsigned long>(g_everyMs));
         }
@@ -169,6 +175,7 @@ void FilmFrame(IDXGISwapChain* chain, const char* folder) {
             InterlockedIncrement(&g_failed);
         } else if (g_name[0]) {
             snprintf(picture.path, sizeof picture.path, "%sshots\\film\\%s\\f%05d.jpg", folder, g_name, ++g_number);
+            if (g_frames) fprintf(g_frames, "f%05d.jpg %lu\n", g_number, static_cast<unsigned long>(g_lastFrame));
             EnterCriticalSection(&g_lock);
             g_waiting.push_back(std::move(picture));
             LeaveCriticalSection(&g_lock);

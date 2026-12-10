@@ -172,14 +172,27 @@ void DeathRecordHit(void* thread, uint32_t player, int lost, int bone) {
     }
     const CommandResult number = Call(thread, kSlotToPlayerNumber, 0u);
     const uint32_t victim = number.ok && number.Int() >= 0 && number.Int() < 32 ? (uint32_t)number.Int() : 0;
-    const Spot at = RecordPlace(thread, player, bone);
+    Spot at = RecordPlace(thread, player, bone);
+    // (Lab word hitmarkab, r390c: with the hit's world place the marks still bunch on the right hip. Each life of the
+    // human gets one way of giving the place, and deathshot pictures each: 0 the world's place, 1 from the body's own
+    // place on the world's axes, 2 the same turned to the body's heading (x right, y ahead).)
+    const int way = LabOption("hitmarkab") ? g.dm.humanDeaths % 3 : 0;
+    const Spot body = Where(thread, player);
+    if (way > 0) {
+        const float dx = at.x - body.x, dy = at.y - body.y, dz = at.z - body.z;
+        if (way == 1) {
+            at = Spot{dx, dy, dz};
+        } else {
+            const float h = Call(thread, kGetPedHeading, player).Float() * 0.0174533f, c = std::cos(h), n = std::sin(h);
+            at = Spot{dx * c + dy * n, -dx * n + dy * c, dz};
+        }
+    }
     alignas(16) float place[4] = {at.x, at.y, at.z, 0.0f};
     const int part = RecordPart();
     ((AddShotFn)add)(victim, shooter, (float)lost, part, place, 1, bot->weapon ? bot->weapon->hash : 0, clock, 0);
-    if (++g.dm.recorded <= 3 || LabOption("hitmarkdrill")) {
-        const Spot body = Where(thread, player);
-        Log("squad: %s's hit on the human (%d, part %d, bone %d, %+.2f m up from the body's place) is in the game's record (player number %u)", bot->name, lost, part,
-            bone, at.z - body.z, (unsigned)victim);
+    if (++g.dm.recorded <= 3 || LabOption("hitmarkdrill") || LabOption("hitmarkab")) {
+        Log("squad: %s's hit on the human (%d, part %d, bone %d, place (%.2f, %.2f, %.2f) given the %s way, body at (%.1f, %.1f, %.1f)) is in the game's record (player number %u)",
+            bot->name, lost, part, bone, at.x, at.y, at.z, way == 0 ? "world's" : way == 1 ? "body's" : "body-turned", body.x, body.y, body.z, (unsigned)victim);
     }
 }
 
