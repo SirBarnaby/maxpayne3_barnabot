@@ -702,6 +702,10 @@ struct Member {
     float grenadePlanned = 0, grenadeLaunchSpeed = 0;
     unsigned long vaultAt = 0;        // a climb onto a ledge is under way: the body is set on vaultTo then (see Vault)
     Spot vaultTo;
+    unsigned long climbTurnSince = 0, climbTurnAt = 0;  // turning to face a climb since then, and last (ClimbGivenUp)
+    Spot climbTurnTo;
+    unsigned long noClimbUntil = 0;    // the climb at noClimbAt is not tried again before then
+    Spot noClimbAt;
     // A vault over a waist-high wall of the nav data under way (NavVault): the body is carried from carryFrom to carryTo
     // over the top, frame by frame, between carryAt and carryUntil.
     Spot carryFrom, carryTo;
@@ -927,7 +931,7 @@ struct Squad {
     int hidesAside = 0, hidesByWay = 0, hidesBack = 0, hidesNone = 0, hidesNav = 0, hidesAtWall = 0, hidesCoverMap = 0, hidesDeadWall = 0;  // where hurt bots found their place out of sight (GoesToHide)
     int answers = 0;  // exchanges of fire in which a bot fired back first (mind.inc AnswersFirst)
     bool hitLog = false;  // lab word hitlog (set beside fireLog)
-    int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
+    int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, climbsGivenUp = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
                                                               // throws whose stay a hit ended
     int coverFights = 0, coverReloads = 0;  // ... bots sent to cover in a fight while healthy (of them, to reload)
     int ducksSeen = 0;           // ... and how many of those waiting the game said had ducked
@@ -2664,6 +2668,28 @@ bool TurnsToClimb(void* thread, Member& member, uint32_t handle, const Spot& her
     return true;
 }
 
+// A climb it cannot face is given up: r403c, a bot turned toward a ledge it never faced for 3 minutes (a fresh turn
+// order every thought, so its thought never got past the climb: no stuck check, no target, no shot), and r401c, 42 s
+// still in a corner while it was shot dead. Lab word climbturn: as before.
+const unsigned long kTurnToClimbMostMs = 2500, kNoClimbMs = 30000, kClimbTurnGapMs = 1500;  // (turns further apart: a new try)
+bool ClimbGivenUp(Member& member, const Spot& to, unsigned long now) {
+    if (now < member.noClimbUntil && Between(to, member.noClimbAt) < 0.5f) return true;
+    if (LabOption("climbturn")) return false;
+    const bool goesOn = member.climbTurnSince && Between(to, member.climbTurnTo) <= 0.3f && now - member.climbTurnAt <= kClimbTurnGapMs;
+    member.climbTurnAt = now;
+    if (!goesOn) {
+        member.climbTurnSince = now, member.climbTurnTo = to;
+        return false;
+    }
+    if (now - member.climbTurnSince < kTurnToClimbMostMs) return false;
+    Log("squad: %s gives up the climb at (%.1f, %.1f, %.1f): it has turned toward it for %.1f s and does not face it", member.name, to.x, to.y, to.z,
+        (float)(now - member.climbTurnSince) / 1000.0f);
+    member.noClimbAt = to, member.noClimbUntil = now + kNoClimbMs;
+    member.climbTurnSince = 0;
+    ++g.climbsGivenUp;
+    return true;
+}
+
 bool PlayAnim(void* thread, uint32_t handle, AnimDict dict, const char* clip);  // (toolkit.inc)
 bool Sidearm(const Member& member);
 bool Vault(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
@@ -2672,8 +2698,9 @@ bool Vault(void* thread, Member& member, uint32_t handle, const Spot& here, unsi
     for (int i = walkingTo; i < member.routeCount && i < walkingTo + kVaultLooksAhead; ++i) {
         const Spot to = member.routeAt[i];
         const float up = to.z - here.z;
-        if (up < kVaultUpLeast || up > kVaultUp || BetweenFlat(here, to) > kVaultReach) continue;
+        if (up < kVaultUpLeast || up > kVaultUp || BetweenFlat(here, to) > kVaultReach || ClimbGivenUp(member, to, now)) continue;
         if (TurnsToClimb(thread, member, handle, here, to, now)) return true;
+        member.climbTurnSince = 0;
         // The players' own climb clip (MPED_PSTL_CORE or MPED_RIFLE_CORE: a low ledge, a waist-high one) while it is
         // lifted on; without it the game's hop.
         const bool sidearm = Sidearm(member);
@@ -2714,7 +2741,9 @@ bool NavVault(void* thread, Member& member, uint32_t handle, const Spot& here, u
     if (NavLinkKind(member.route[i - 1], member.route[i], &via) != kNavVaultLink) return false;
     if (BetweenFlat(here, via) > kNavVaultFrom || std::fabs(here.z - member.routeAt[i - 1].z) > 1.2f) return false;
     const Spot to = member.routeAt[i];
+    if (ClimbGivenUp(member, to, now)) return false;
     if (TurnsToClimb(thread, member, handle, here, to, now)) return true;
+    member.climbTurnSince = 0;
     Call(thread, kClearPedTasksImmediately, handle);
     const bool sidearm = Sidearm(member);
     const AnimDict dict = sidearm ? kAnimDefaultCore : kAnimRifleCore;

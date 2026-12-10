@@ -146,6 +146,9 @@ def check() -> list[str]:
         problems.append("squad.cpp: the thought log no longer says where a bot's thought stops (42 s still, no line)")
     if "SpecThoughtLog(thread, member, body, now)" not in (ROOT / "spectate.inc").read_text():
         problems.append("spectate.inc: the followed bot's stuck thought is not logged again")
+    # r403c thought log: 3 minutes turning toward a ledge it never faced, its thought stopped at the climb each time.
+    if "ClimbGivenUp(member, to, now)" not in body_of(squad, "bool Vault(") or "ClimbGivenUp(member, to, now)" not in body_of(squad, "bool NavVault("):
+        problems.append("squad.cpp: a bot turns toward a climb it never faces for minutes again (no stuck check, no shot)")
     return problems
 
 
