@@ -134,6 +134,7 @@ void FrontGuardOff() {
     }
 }
 
+bool g_markedNoActivate = false;  // nofront set WS_EX_NOACTIVATE on the window (taken off in UiTickStop)
 std::atomic<bool> g_pending{false};  // started before the game had its window: looked for again (UiTickRetry)
 unsigned long g_lookedAt = 0;
 // (r436c, r431c: the game came to the front in the menus, before any script work ran to look again, and the run
@@ -157,6 +158,17 @@ bool Subclass() {
     }
     PostMessageW(g_window, kStartMessage, 0, 0);
     Log("menu thread: window %p now hands its messages to the plugin first%s", (void*)g_window, g_keepFocus ? " (lab word keepfocus)" : "");
+    // (Lab word nofront: r441c and r442c, with the game's own SetForegroundWindow answered, still had the game come
+    // to the front, at random times: none of its calls asked. Windows itself makes the next window in line the front
+    // one when the owner closes or hides theirs, and the hidden game is a window like any other. A window marked "no
+    // activate", at the bottom of the line, is never chosen that way. The mark comes off when the library stops.)
+    if (LabOption("nofront")) {
+        const LONG_PTR ex = GetWindowLongPtrW(g_window, GWL_EXSTYLE);
+        g_markedNoActivate = !(ex & WS_EX_NOACTIVATE);
+        if (g_markedNoActivate) SetWindowLongPtrW(g_window, GWL_EXSTYLE, ex | WS_EX_NOACTIVATE);
+        SetWindowPos(g_window, HWND_BOTTOM, 0, 0, 0, 0, SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE);
+        Log("menu thread: window %p is marked not to be made the front window, at the bottom of the windows (lab word nofront)", (void*)g_window);
+    }
     return true;
 }
 
@@ -202,6 +214,10 @@ void UiTickStop() {
         g_looking = false;
     }
     if (!g_window) return;
+    if (g_markedNoActivate) {
+        SetWindowLongPtrW(g_window, GWL_EXSTYLE, GetWindowLongPtrW(g_window, GWL_EXSTYLE) & ~(LONG_PTR)WS_EX_NOACTIVATE);
+        g_markedNoActivate = false;
+    }
     DWORD_PTR answer = 0;
     SendMessageTimeoutW(g_window, kStopMessage, 0, 0, SMTO_ABORTIFHUNG, 500, &answer);
     if ((WNDPROC)GetWindowLongPtrW(g_window, GWLP_WNDPROC) == &Proc) {
