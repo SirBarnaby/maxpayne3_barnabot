@@ -344,7 +344,9 @@ __declspec(dllexport) int KexLogicStart(const kex::HostApi* api) {
     kex::SayLabGame();
     kex::SettingsInit(kex::g_self);
     kex::WorldWatchFaultOn(true);
-    if (kex::LabOption("windowtick")) kex::UiTickStart(kex::WindowThreadWork);
+    if (kex::LabOption("windowtick") || kex::LabOption("keepfocus")) {
+        kex::UiTickStart(kex::LabOption("windowtick") ? kex::WindowThreadWork : nullptr, kex::LabOption("keepfocus"));
+    }
     kex::LogWindows();
     // Lab option "displayon": with the display off the game draws nothing but black, so a lab run that needs pictures
     // asks Windows to keep the display on, the way a video player does. The request ends with the game.

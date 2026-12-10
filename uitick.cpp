@@ -16,7 +16,24 @@ WNDPROC g_gameProc = nullptr;
 UiWorkFn g_work = nullptr;
 bool g_logged = false;
 
+// Lab word keepfocus: the hidden lab game is never told it lost the front. r411c, r418c and r419c ended mid-match a
+// moment after "ghost: the game came to the front" (the plugin hands the front straight back): every bot down at once,
+// the session gone (7 -> -1) and the game closed, with no crash entry. Only lab games read lab words.
+bool g_keepFocus = false;
+bool LeavesFront(UINT message, WPARAM wParam) {
+    return (message == WM_ACTIVATEAPP && !wParam) || (message == WM_ACTIVATE && LOWORD(wParam) == WA_INACTIVE) || message == WM_KILLFOCUS ||
+           (message == WM_NCACTIVATE && !wParam);
+}
+
 LRESULT CALLBACK Proc(HWND window, UINT message, WPARAM wParam, LPARAM lParam) {
+    if (g_keepFocus && LeavesFront(message, wParam)) {
+        static DWORD lastLog = 0;
+        if (GetTickCount() - lastLog > 2000) {
+            lastLog = GetTickCount();
+            Log("menu thread: the game was told it lost the front (message 0x%04X); it is kept from it (lab word keepfocus)", message);
+        }
+        return message == WM_NCACTIVATE ? TRUE : 0;
+    }
     if (message == kStartMessage) {
         SetTimer(window, kTimerId, kWorkEveryMs, nullptr);
         return 0;
@@ -50,8 +67,9 @@ BOOL CALLBACK FindGameWindow(HWND window, LPARAM) {
 
 }  // namespace
 
-void UiTickStart(UiWorkFn work) {
+void UiTickStart(UiWorkFn work, bool keepFocus) {
     g_work = work;
+    g_keepFocus = keepFocus;
     g_window = nullptr;
     EnumWindows(FindGameWindow, 0);
     if (!g_window) {
