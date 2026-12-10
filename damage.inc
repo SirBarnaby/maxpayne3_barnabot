@@ -141,7 +141,14 @@ const int kRecordPartGame = 1;
 const float kRecordChestUp = 0.35f, kRecordScatter = 0.06f;
 const unsigned long kDeathShotMs = 2500;
 
-int RecordPart() { return LabOption("hitmarkdrill") ? g.dm.humanDeaths % 21 : kRecordPartGame; }
+// (Lab word hitmarkdrill: life n of the human gets part n, from 0, or from 7 or 14 with hitmarkfrom7 / hitmarkfrom14,
+// and deathshot pictures each. r392c: the dead screen draws every mark on the right hip whatever place it is given
+// (the world's, the body's own, turned to the body), so the part must be what places it.)
+int RecordPart() {
+    if (!LabOption("hitmarkdrill")) return kRecordPartGame;
+    const int from = LabOption("hitmarkfrom14") ? 14 : LabOption("hitmarkfrom7") ? 7 : 0;
+    return (from + g.dm.humanDeaths) % 21;
+}
 
 Spot RecordPlace(void* thread, uint32_t player, int bone) {
     const Spot body = Where(thread, player);
