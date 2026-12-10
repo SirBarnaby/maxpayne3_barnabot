@@ -95,7 +95,7 @@ def check() -> list[str]:
         problems.append("squad.cpp/mind.inc: the fire-back-first rule (AnswersFirst) is gone (15 of 22 hits on one bot got no shot back)")
     if "kLootAfterHitMs" not in body_of(squad, "bool Loot("):
         problems.append("squad.cpp: Loot no longer waits until the bot is out of fire (a bot looted a body while being shot)")
-    if "kPressedMs && Pressing(" not in squad:
+    if ": kPressedMs) && Pressing(" not in squad:
         problems.append("squad.cpp: a bot pressed against something on its route waits 8 s again (8 s into a closed gate)")
     melee = re.search(r"const unsigned long kMeleeEveryMs = (\d+)", squad)
     if not melee or int(melee.group(1)) > 2500:
@@ -167,6 +167,8 @@ def check() -> list[str]:
         problems.append("squad.cpp: a bot hit from past its gun's reach does not fire back again (hits at 25 to 38 m unanswered)")
     if "CarriesShotgun(member)" not in body_of(brain, "void ToolkitSideSwap("):
         problems.append("brain.inc: a bot keeps a shotgun in fights at 25 to 38 m again (6 shots in 576 samples)")
+    if "kPressedMs = 1500" not in squad:
+        problems.append("squad.cpp: a bot pushes into a wall or closed door 2.5 s and more again before it takes another way")
     if 'snprintf(word, sizeof word, "map%d", i);' not in (ROOT / "tour.cpp").read_text():
         problems.append("tour.cpp: a lab run can no longer pin its map (lab word mapN); each run's first map is random again")
     if "its thought stops after %s" not in (ROOT / "spectate.inc").read_text():

@@ -466,7 +466,10 @@ const float kStandRoom = 1.5f;
 const unsigned long kStoodTooLongMs = 8000;
 // ... and sooner on a route whose next point is still ahead: pressed against something (blind review 2, r393c: a bot
 // pushed into a closed chain-link gate for 8 s, jittering, before this check took it off). Lab word slowunstick: 8 s.
-const unsigned long kPressedMs = 2500;
+// (1.5 s since review 10, r410c: a bot stood nose to the same brick corner three times in 30 s and pushed into closed
+// doors, 2.6 to 6 s each; the reviewer's rule: "not moved for 1.5 s when you meant to: take another route". Lab word
+// slowpress: 2.5 s as before.)
+const unsigned long kPressedMs = 1500, kPressedOldMs = 2500;
 const unsigned long kJumpTakesMs = 1200;
 const int kSightLooks = 3;
 const float kLookAhead = 8.0f;   // exploring new ground: how far ahead a bot looks for open space
@@ -4729,7 +4732,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     if (!sent || !member.standSince || Between(here, member.standSpot) > kStandRoom || EverybodyHeld(now)) {
         member.standSpot = here;
         member.standSince = now;
-    } else if (now - member.standSince >= kStoodTooLongMs || (now - member.standSince >= kPressedMs && Pressing(thread, member, handle, here))) {
+    } else if (now - member.standSince >= kStoodTooLongMs || (now - member.standSince >= (LabOption("slowpress") ? kPressedOldMs : kPressedMs) && Pressing(thread, member, handle, here))) {
         Log("squad: %s has stood at (%.1f, %.1f, %.1f) for %.1f s although sent somewhere", member.name, here.x, here.y, here.z,
             (float)(now - member.standSince) / 1000.0f);
         // (A body it was going to loot lies beyond what stopped it: another one, or none, for a while.)
