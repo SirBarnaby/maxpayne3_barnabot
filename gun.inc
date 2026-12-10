@@ -67,6 +67,7 @@ bool GunShot(void* thread, Member& member, const GunAim& gun, const Spot* aims, 
 class GunAim {
 public:
     bool On() const { return off <= kGunCone; }
+    float Off() const { return off; }  // (how far off it faces, for the log of a quiet gun: Mind::heldOff)
     // How long a shot held back waits before it is looked at again: until the body could have turned onto the place.
     unsigned long WaitMs() const {
         const float rest = off - kGunCone;

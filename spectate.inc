@@ -10,7 +10,7 @@
 // player, health, armour, weapon, speed, stance, firing, opponents in view and the nearest, events. The events come
 // from where they happen (LabShowcase, the Bursts, painkillers, Tally's kills). The HUD is hidden: it is the
 // spectator's own. Nothing in either file is the project's own wording.
-const unsigned long kSpecSwitchMs = 150000, kSpecSampleMs = 250, kSpecFrameMs = 250, kSpecHumanEveryMs = 1000;
+const unsigned long kSpecSwitchMs = 150000, kSpecSampleMs = 250, kSpecFrameMs = 250, kSpecHumanEveryMs = 1000, kSpecNewBodyMs = 1500;
 const float kSpecBack = 2.9f, kSpecRight = 0.75f, kSpecUp = 0.75f, kSpecLookAhead = 4.0f, kSpecLookUp = 0.45f, kSpecFov = 55.0f;
 const float kSpecEase = 7.0f, kSpecJump = 6.0f, kSpecWallGap = 0.3f;
 const float kSpecHumanUnder = 1.2f, kSpecHumanFollow = 4.0f;
@@ -21,7 +21,7 @@ const uint32_t kSetPedVisible = 0xD599744F, kSetPedCollision = 0xDB1B8AAC, kSetP
 struct Spectate {
     int index = -1;              // the place in g.members of the bot followed
     unsigned long since = 0;     // when the camera took it
-    unsigned long filmSince = 0, sampleAt = 0, humanAt = 0, frameAt = 0;
+    unsigned long filmSince = 0, sampleAt = 0, humanAt = 0, frameAt = 0, fireLogAt = 0;
     bool eased = false, hudLogged = false;
     int frames = 0;
     Spot camAt{}, lookAt{}, wantAt{};
@@ -114,6 +114,29 @@ void SpecHuman(void* thread, uint32_t player, unsigned long now) {
     Call(thread, kFreezePedPosition, player, 1);
 }
 
+// Lab word firelog: once a second, why the followed bot's gun stayed quiet while it had an opponent in sight
+// (Mind::held, counted each MindFrame look), beside the shots it fired. Blind review 2 (r393c) saw bots take hit after
+// hit without a shot back. Every bot's counts start again each second; only the followed one's are written.
+const unsigned long kSpecFireLogMs = 1000;
+void SpecFireLog(const Member& followed, unsigned long now) {
+    if (now - g_spec.fireLogAt < kSpecFireLogMs) return;
+    g_spec.fireLogAt = now;
+    const Mind& mi = followed.mi;
+    int quiet = 0;
+    for (const int one : mi.held) quiet += one;
+    if (quiet && g.fireLog) {
+        Log("squad: spectate: %s's gun, last second: %d shot(s); quiet for no sight %d, reload or switch %d, body not facing %d (up to %.0f deg), a leg "
+            "or pause without fire %d, not fighting %d (%s)",
+            followed.name, mi.heldShots, mi.held[kHeldSight], mi.held[kHeldReload], mi.held[kHeldGun], mi.heldOff, mi.held[kHeldLeg],
+            mi.held[kHeldNotFighting], DoingText(followed));
+    }
+    for (int i = 0; i < g.count && g.fireLog; ++i) {
+        Mind& one = g.members[i].mi;
+        std::fill(one.held, one.held + kHeldKinds, 0);
+        one.heldShots = 0, one.heldOff = 0.0f;
+    }
+}
+
 // Once a tick (SquadWork): the human out of play, the bot followed, the match log.
 void SpectateTick(void* thread, uint32_t player, unsigned long now) {
     if (!Spectating()) return;
@@ -128,12 +151,14 @@ void SpectateTick(void* thread, uint32_t player, unsigned long now) {
     const uint32_t body = BridgeSlotHandle(member.slot);
     const bool alive = Living(thread, body);
     const int health = alive ? Call(thread, kGetPedHealth, body).Int() : 0;
-    if (alive && g_spec.health > 0 && health < g_spec.health - 2) {
+    // (A new body reads 200 for a moment before the game gives it its 300: no hit. r393c logged one at each spawn.)
+    if (alive && g_spec.health > 0 && health < g_spec.health - 2 && now - member.bodySince >= kSpecNewBodyMs) {
         char text[40];
         snprintf(text, sizeof text, "was hit (-%d)", g_spec.health - health);
         SpecEvent(member, text);
     }
     g_spec.health = health;
+    SpecFireLog(member, now);
     const char* stance = !alive ? "dead"
                          : member.tk.coverPose ? "in cover"
                          : Call(thread, kIsPedRagdoll, body, 0).Bool() ? "knocked down"

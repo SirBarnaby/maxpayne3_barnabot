@@ -121,8 +121,35 @@ static_assert(sizeof kUnnoticedPct / sizeof kUnnoticedPct[0] == kSkillCount, "cr
 const int kEvadeUnseenPct[] = {0, 20, 40, 60, 75, 90};
 static_assert(sizeof kEvadeUnseenPct / sizeof kEvadeUnseenPct[0] == kSkillCount, "ways out of an unseen shooter's line, per skill");
 const unsigned long kEvadeOwedMs = 2500;
+// Fire back first (blind review 2, r393c: one bot shot back at 7 of its 22 hits within a second; a hit from afar sent
+// it to cover, backing off, out of sight or to loot at once, its back to the shooter). Hit by the one it sees, a bot
+// trades fire for this long (from the first hit of the exchange: kAnswerQuietMs without a hit starts a new one)
+// before it hides, backs off or breaks off. A dive or a roll is still an answer. Lab word noanswer: the old way.
+const unsigned long kAnswerQuietMs = 3000;
+const unsigned long kAnswerFirstMs[] = {600, 800, 1000, 1200, 1300, 1400};
+static_assert(sizeof kAnswerFirstMs / sizeof kAnswerFirstMs[0] == kSkillCount, "fire back first, per skill");
+bool AnswersFirst(const Member& member, uint32_t target, unsigned long now) {
+    const Mind& mi = member.mi;
+    if (target == kSlots || !member.lastClear || !mi.answerFrom || now >= mi.whoHitUntil || mi.whoHit != target || LabOption("noanswer")) return false;
+    return now - mi.answerFrom < kAnswerFirstMs[member.skill - kSkills];
+}
+// A quiet gun's reason, counted only while the film's fire log is on (spectate.inc SpecFireLog).
+void Held(Mind& mi, HeldKind kind) {
+    if (g.fireLog) ++mi.held[kind];
+}
+// The exchange's first answer is counted (and logged, a few a match, or all with lab word coverlog).
+void AnswerCounted(Member& member, uint32_t target, unsigned long now) {
+    Mind& mi = member.mi;
+    if (mi.answerTold == mi.answerFrom) return;
+    mi.answerTold = mi.answerFrom;
+    if (++g.answers <= 12 || LabOption("coverlog")) {
+        Log("squad: %s fires back at the player in slot %u first (hit by them %.1f s ago, %.0f m off)", member.name, (unsigned)target,
+            (float)(now - mi.answerFrom) / 1000.0f, member.lastDistance);
+    }
+}
 // The plugin's own bullets from a standing body are steadier, and steadier again from a crouch.
 const float kStandSpread = 0.75f, kCrouchSpread = 0.85f, kSpraySpread = 1.4f;
+const float kSniperMoveSpread = 2.5f;  // a sniper rifle fired on the move (blind review 2, r393c: kills at a run, 8 to 27 m)
 
 const MindSkill& MindOf(const Member& member) { return kMindSkills[member.skill - kSkills]; }
 int MagSize(const Member& member);
@@ -492,8 +519,24 @@ void MindStartLeg(void* thread, Member& member, uint32_t handle, const Spot& her
 
 // Run and gun: the gun's own rate of fire, its magazine and its reload, by the kind of gun; weak bots pull the trigger
 // a little slower.
+// (Sniper rifles and machine guns are rifles to KitOf, but fired like them a heavy sniper rifle emptied 25 rounds at
+// 8 a second: blind review 2, r393c, saw 16 kills in 2.5 minutes from about 9 s of fire. Their own rate, magazine and
+// hit now: GunClass.)
+enum class GunClass { Other, Sniper, HeavySniper, MachineGun };
+GunClass GunClassOf(const Weapon& weapon) {
+    if (!strcmp(weapon.name, "SNIPER_M82")) return GunClass::HeavySniper;
+    if (!strncmp(weapon.name, "SNIPER", 6)) return GunClass::Sniper;
+    if (!strncmp(weapon.name, "MG_", 3)) return GunClass::MachineGun;
+    return GunClass::Other;
+}
 int MagSize(const Member& member) {
     const int dual = member.tk.dual ? 2 : 1;
+    switch (GunClassOf(*member.weapon)) {
+        case GunClass::Sniper:
+        case GunClass::HeavySniper: return 10;
+        case GunClass::MachineGun: return 100;
+        default: break;
+    }
     switch (KitOf(*member.weapon)) {
         case kPistol: return 15 * dual;
         case kShotgun: return 8;
@@ -502,12 +545,18 @@ int MagSize(const Member& member) {
     }
 }
 unsigned long ShotEveryMs(const Member& member) {
-    unsigned long ms;
-    switch (KitOf(*member.weapon)) {
-        case kPistol: ms = member.tk.dual ? 140 : 210; break;
-        case kShotgun: ms = 700; break;
-        case kRifle: ms = 125; break;
-        default: ms = 95; break;
+    unsigned long ms = 95;
+    switch (GunClassOf(*member.weapon)) {
+        case GunClass::Sniper: ms = 480; break;
+        case GunClass::HeavySniper: ms = 700; break;
+        case GunClass::MachineGun: ms = 105; break;
+        default:
+            switch (KitOf(*member.weapon)) {
+                case kPistol: ms = member.tk.dual ? 140 : 210; break;
+                case kShotgun: ms = 700; break;
+                case kRifle: ms = 125; break;
+                default: break;
+            }
     }
     static const int kSlower[] = {140, 125, 115, 108, 103, 100};  // in a hundred, by skill
     return ms * (unsigned long)kSlower[member.skill - kSkills] / 100 + Dice(40);
@@ -571,6 +620,7 @@ bool RunBullet(void* thread, Member& member, uint32_t handle, uint32_t targetHan
     const float length = std::sqrt(x * x + y * y);
     if (length < 0.5f) return false;
     const GunAim gunAim = GunOn(thread, member, handle, from, at, now);
+    if (g.fireLog) member.mi.heldOff = std::max(member.mi.heldOff, gunAim.Off());
     if (!gunAim.On()) {
         *retryMs = gunAim.WaitMs();
         return false;
@@ -588,14 +638,18 @@ bool RunBullet(void* thread, Member& member, uint32_t handle, uint32_t targetHan
     // (Blindfire from cover, cover.inc: the gun held over or round the cover without a look, far wider, and from over
     // a low wall's top.)
     const bool blindfire = member.tk.blindUntil && now < member.tk.blindUntil;
-    const float times = (old ? 1.0f : AimTimes(s, mi.aimCross, mi.aimOwn, now - mi.jukeAt < kJukeMs, justHit, blind)) * (blindfire ? kBlindSpread : 1.0f);
+    // (A sniper rifle fired on the move, even down its sights at a walk, is far off: kSniperMoveSpread.)
+    const GunClass gunClass = GunClassOf(*member.weapon);
+    const bool longOnTheMove = CarriesSniper(member) && mi.leg == kLegMove;
+    const float times = (old ? 1.0f : AimTimes(s, mi.aimCross, mi.aimOwn, now - mi.jukeAt < kJukeMs, justHit, blind)) * (blindfire ? kBlindSpread : 1.0f) *
+                        (longOnTheMove ? kSniperMoveSpread : 1.0f);
     const float spread = AimSpreadAt(s, old, stance, times, settled, length);
     mi.aimErrSide = old ? AimDice() : AimDrift(mi.aimErrSide, AimDice());
     mi.aimErrUp = old ? AimDice() : AimDrift(mi.aimErrUp, AimDice());
     const bool head = old ? member.skill->mindsRange && Dice(100) < (uint32_t)(ms.tapPct + 5)
                           : AimMayHead(length, mi.aimCross, settled) && Dice(100) < (uint32_t)kHeadPct[s];
     const int gun = KitOf(*member.weapon);
-    int damage = gun == kPistol ? 30 : gun == kRifle ? 32 : gun == kShotgun ? 11 : 24;
+    int damage = gunClass == GunClass::HeavySniper ? 100 : gunClass == GunClass::Sniper ? 75 : gun == kPistol ? 30 : gun == kRifle ? 32 : gun == kShotgun ? 11 : 24;
     // (Hollow points: a sixth more on an opponent without armour.)
     if ((member.tk.items & kItemHollowPoints) && Call(thread, kGetPedArmour, targetHandle).Int() <= 0) damage += damage / 6;
     const int pellets = gun == kShotgun ? kPellets : 1;
@@ -628,7 +682,19 @@ bool RunBullet(void* thread, Member& member, uint32_t handle, uint32_t targetHan
 void MindRunFire(void* thread, Member& member, uint32_t handle, unsigned long now) {
     Mind& mi = member.mi;
     // (A spray at someone it does not see is suppressing fire where the shots came from: situation 3, RunBullet.)
-    if ((!member.lastClear && (mi.leg != kLegSpray || Classic("noblind"))) || now < mi.reloadUntil || now < mi.nextShotAt || !mi.legWhom) return;
+    if (!member.lastClear && (mi.leg != kLegSpray || Classic("noblind"))) {
+        Held(mi, kHeldSight);
+        return;
+    }
+    if (now < mi.reloadUntil) {
+        Held(mi, kHeldReload);
+        return;
+    }
+    if (now < mi.nextShotAt) return;  // (the gun's own rate)
+    if (!mi.legWhom) {
+        Held(mi, kHeldLeg);
+        return;
+    }
     if (mi.magLeft <= 0) mi.magLeft = MagSize(member);
     const bool weakest = member.skill == kSkills;
     if (weakest && mi.burstLeft <= 0) mi.burstLeft = kWeakBurstFrom + (int)Dice(kWeakBurstTo - kWeakBurstFrom + 1);
@@ -640,8 +706,10 @@ void MindRunFire(void* thread, Member& member, uint32_t handle, unsigned long no
         unsigned long retryMs = kGunNotOnMs;
         if (!RunBullet(thread, member, handle, mi.legWhom, now, &retryMs)) {
             mi.nextShotAt = now + retryMs;
+            Held(mi, kHeldGun);
             return;
         }
+        if (g.fireLog) ++mi.heldShots;
     } else {
         Call(thread, kSetPedForceFire, handle);
         mi.forcedFrame = g.mi.frame;
@@ -892,7 +960,11 @@ void MindFrame(void* thread, unsigned long now) {
     for (int i = 0; i < g.count; ++i) {
         Member& member = g.members[i];
         Mind& mi = member.mi;
-        if (mi.leg == kLegNone || member.doing != Doing::Shooting || member.hurt || member.step == Step::Joining) continue;
+        if (member.hurt || member.step == Step::Joining) continue;
+        if (mi.leg == kLegNone || member.doing != Doing::Shooting) {
+            if (member.target != kSlots && member.lastClear && member.health > 0) Held(mi, kHeldNotFighting);
+            continue;
+        }
         const uint32_t handle = BridgeSlotHandle(member.slot);
         if (!handle || !Living(thread, handle)) continue;
         const bool shooting = Call(thread, kIsPedShooting, handle).Bool();
@@ -905,12 +977,17 @@ void MindFrame(void* thread, unsigned long now) {
         if (shooting) ++mi.legFiring;
         if (mi.forcedFrame && g.mi.frame - mi.forcedFrame <= kForceSeenFrames && shooting) ++g.mi.forceSeen, mi.forcedFrame = 0;
         if (mi.forcedFrame && g.mi.frame - mi.forcedFrame > kForceSeenFrames) mi.forcedFrame = 0;
-        if (!LegKept(member)) continue;  // (the leg's fire ends with the leg)
+        if (!LegKept(member)) {  // (the leg's fire ends with the leg)
+            Held(mi, kHeldLeg);
+            continue;
+        }
         if (mi.leg == kLegMove && mi.legWay == kWayRunGun) {
             MindRunFire(thread, member, handle, now);
             RunPaceLook(thread, member, handle, now);
         } else if ((mi.leg == kLegStand || mi.leg == kLegSpray) && now < mi.fireUntil && !Classic("standtask")) {
             MindRunFire(thread, member, handle, now);
+        } else {
+            Held(mi, kHeldLeg);
         }
     }
 }
@@ -965,7 +1042,13 @@ void MindHit(void* thread, Member& member, uint32_t handle, unsigned long now) {
         else ++g.mi.hitsOther;
     }
     if (who != kSlots) {
+        if (now - mi.lastHitAt > kAnswerQuietMs) mi.answerFrom = now ? now : 1;  // (a new exchange of fire: AnswersFirst)
+        mi.lastHitAt = now;
         OweCover(member, false, now);
+        // (Fire back first: the cover a hit owes is owed from the end of the answer, so it is not used up by then.)
+        if (now < mi.coverOwedUntil && !mi.coverForReload && !LabOption("noanswer")) {
+            mi.coverOwedUntil = std::max(mi.coverOwedUntil, mi.answerFrom + kAnswerFirstMs[member.skill - kSkills] + kHitCoverWithinMs);
+        }
         mi.whoHit = who;
         mi.whoHitUntil = now + kWhoHitMs;
         const bool unseen = who != member.target || !member.lastClear;

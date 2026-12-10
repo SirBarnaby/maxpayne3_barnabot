@@ -45,6 +45,38 @@ bool CarriesSniper(const Member& member) {
     return member.weapon && !strncmp(member.weapon->name, "SNIPER", 6);
 }
 
+// A sniper rifle up close (blind review 2, r393c: a bot killed with a heavy sniper rifle at 1 to 5 m after its melees
+// and never put it away): a player switches to the sidearm, with the game's own switch (not at once), and back to the
+// rifle once the fight is far again or over. No shot while the switch plays. Lab word nosideswap: it keeps the rifle.
+const float kSideUpClose = 7.0f, kSideBackFrom = 16.0f;
+const unsigned long kSideSwitchMs = 700, kSideBackAfterMs = 3000;
+void SideSwitch(void* thread, Member& member, uint32_t handle, const Weapon* to, unsigned long now) {
+    member.weapon = to;
+    Call(thread, kSetCurrentPedWeapon, handle, to->hash, 0);
+    Call(thread, kSetPedCombatRangeMax, handle, to->range);
+    member.mi.reloadUntil = std::max(member.mi.reloadUntil, now + kSideSwitchMs);
+    member.mi.magLeft = 0;  // (its magazine is the other gun's: MindRunFire fills it)
+    member.tk.sideSince = now;
+}
+void ToolkitSideSwap(void* thread, Member& member, uint32_t handle, uint32_t target, unsigned long now) {
+    Kit& kit = member.tk;
+    if (member.special || kit.happyGun || kit.ownWeapon || !kit.side || kit.diveStep != kDiveNone || kit.coverPose) return;
+    if (!kit.longGun) {
+        if (target == kSlots || !member.lastClear || member.lastDistance > kSideUpClose || !CarriesSniper(member) || LabOption("nosideswap")) return;
+        kit.longGun = member.weapon;
+        SideSwitch(thread, member, handle, kit.side, now);
+        ++g.tk.sideSwaps;
+        if (g.tk.sideSwaps <= 8 || LabOption("burstlog")) Log("squad: %s switches to its sidearm %s up close (%.0f m)", member.name, kit.side->name, member.lastDistance);
+        SpecEvent(member, "switched to its sidearm");
+        return;
+    }
+    const bool far = target == kSlots || member.lastDistance >= kSideBackFrom;
+    if (!far || now - kit.sideSince < kSideBackAfterMs) return;
+    SideSwitch(thread, member, handle, kit.longGun, now);
+    kit.longGun = nullptr;
+    SpecEvent(member, "switched back to its rifle");
+}
+
 // Where nobody plays in teams (Deathmatch, Payne Killer's open season) a sniper or a marksman keeps to the high, long
 // places and an anchor to the strong ones near the fights, as an overwatch and an anchor do in a team: they no longer
 // roam the map with a rifle meant for one place.

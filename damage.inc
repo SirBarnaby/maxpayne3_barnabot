@@ -139,7 +139,7 @@ const uint32_t kRecordDamagedByPed = 0xEA58F6FB, kRecordClearDamageEntity = 0xBD
 // either way as bullets land, or the chest when the game names no bone.
 const int kRecordPartGame = 1;
 const float kRecordChestUp = 0.35f, kRecordScatter = 0.06f;
-const unsigned long kDeathShotMs = 2500;
+const unsigned long kDeathShotMs = 2500, kDeathShotMenuMs = 400;
 
 // (Lab word hitmarkdrill: life n of the human gets part n, from 0, or from 7 or 14 with hitmarkfrom7 / hitmarkfrom14,
 // and deathshot pictures each. r392c: the dead screen draws every mark on the right hip whatever place it is given
@@ -219,6 +219,8 @@ void LabRequest(const wchar_t* file, const char* text) {
     }
 }
 
+bool ShowcaseMenuUp(void* thread, unsigned long now);  // (cover.inc)
+
 // A lab picture (the plugin's own picture file, MP3Kex.shot: frameshot.cpp takes it at the next frame). Only lab words
 // in a game the lab started call this (deathshot here, coverdrill in cover.inc); never in the owner's game.
 void LabShot(const char* name) { LabRequest(L"MP3Kex.shot", name); }
@@ -251,11 +253,16 @@ void DamageWatchHuman(void* thread, uint32_t player, unsigned long now) {
         LabShot(name);
     }
     if (g.dm.deathShotAt && now >= g.dm.deathShotAt) {
-        // (Lab: a picture of the dead screen, by the plugin's own picture file; never in the owner's game.)
-        g.dm.deathShotAt = 0;
-        char name[16];
-        snprintf(name, sizeof name, "death%02d", g.dm.humanDeaths);
-        LabShot(name);
+        // (Lab: a picture of the dead screen, by the plugin's own picture file; never in the owner's game. r394c: the
+        // game's pause menu covered both pictures, so the picture waits while Esc closes it.)
+        if (ShowcaseMenuUp(thread, now)) {
+            g.dm.deathShotAt = now + kDeathShotMenuMs;
+        } else {
+            g.dm.deathShotAt = 0;
+            char name[16];
+            snprintf(name, sizeof name, "death%02d", g.dm.humanDeaths);
+            LabShot(name);
+        }
     }
     g.dm.humanHealth = health;
     if (!log) return;

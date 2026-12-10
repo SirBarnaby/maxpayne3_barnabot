@@ -363,7 +363,9 @@ const float kBackOffWell = 0.8f;       // well enough to come back
 const unsigned long kRecoverAfterMs = 6000;
 const float kRecoverPerSecond = 11.0f;
 const int kOptionHealth = 3, kOptionAim = 4, kAimHardcore = 2;
-const unsigned long kMeleeEveryMs = 3000, kMeleeTakesMs = 1500;
+// (A strike every 2.2 s at most, was 3: blind review 2, r393c, saw a bot strike and then stand shoulder to shoulder
+// with its opponent for 2 s. Players strike again or shoot point-blank; the quiet gun is looked into by firelog.)
+const unsigned long kMeleeEveryMs = 2200, kMeleeTakesMs = 1500;
 // The shooting goes on while the target was in the line of fire this short a time ago and is not much farther away.
 const unsigned long kLostSightMs = 2500;
 const float kShootSlack = 5.0f;
@@ -461,6 +463,9 @@ const unsigned long kWedgedMs = 20000;
 // goes back and forth between a goal and an opponent starts each of them afresh and would never count as stuck).
 const float kStandRoom = 1.5f;
 const unsigned long kStoodTooLongMs = 8000;
+// ... and sooner on a route whose next point is still ahead: pressed against something (blind review 2, r393c: a bot
+// pushed into a closed chain-link gate for 8 s, jittering, before this check took it off). Lab word slowunstick: 8 s.
+const unsigned long kPressedMs = 2500;
 const unsigned long kJumpTakesMs = 1200;
 const int kSightLooks = 3;
 const float kLookAhead = 8.0f;   // exploring new ground: how far ahead a bot looks for open space
@@ -871,6 +876,7 @@ struct Squad {
     int stopCount = 0, closedWays = 0;
     bool parade = false;  // lab aid: no fighting, the bots line up in front of the human (to look at them)
     bool humanOut = false;  // lab words showcase and spectate: the lab's own player is out of play (HumanOutOfPlay)
+    bool fireLog = false;   // lab words spectate and firelog: why the followed bot's gun stays quiet (mind.inc Held)
     bool bulletClock = false;  // lab aid: the bots' bullets timed against the game's own fire (mind.inc BulletClockFrame)
     // The factors the game's fire multiplies a gun's bullet speed by (MatchBulletSpeed): the human's body's, and the
     // one the game gives a bot's new body before it is raised; -1 until read. Said in the log once a match, and once
@@ -903,6 +909,7 @@ struct Squad {
     int nowhere = 0, hides = 0;  // bots started again somewhere else (GoesNowhere); times a bot waited out of sight (Hides)
     int navVaults = 0, navVaultsJumped = 0;  // vaults over waist-high walls on nav routes (NavVault): with the clip, with the game's climb
     int hidesAside = 0, hidesByWay = 0, hidesBack = 0, hidesNone = 0, hidesNav = 0, hidesAtWall = 0, hidesCoverMap = 0, hidesDeadWall = 0;  // where hurt bots found their place out of sight (GoesToHide)
+    int answers = 0;  // exchanges of fire in which a bot fired back first (mind.inc AnswersFirst)
     int coverFights = 0, coverReloads = 0;  // ... bots sent to cover in a fight while healthy (of them, to reload)
     int ducksSeen = 0;           // ... and how many of those waiting the game said had ducked
     int hideWhy[5] = {};  // why bots left a place out of sight (HideWhy)
@@ -1336,6 +1343,17 @@ const Weapon* WeaponWanted(const Member& member) {
     return &kWeapons[0];
 }
 
+// A player keeps a loadout for many lives and changes it now and then (blind review 2, r393c: a bot's gun changed
+// with nearly every life). Kept unless the dice say this life is a change, or its kind changed (KitAfterDeath), or
+// its level no longer has it. Lab word newloadout: a new choice every life, as before.
+const uint32_t kLoadoutChangePct = 15;
+bool KeepsLoadout(const Member& member) {
+    const Weapon* had = member.wanted;
+    if (!had || LabOption("newloadout")) return false;
+    if (!WeaponAllowed(member, (int)(had - kWeapons)) || (member.kit != kAnyKit && KitOf(*had) != member.kit)) return false;
+    return Dice(100) >= kLoadoutChangePct;
+}
+
 void AddPlace(const Spot& spot) {
     for (int i = 0; i < g.placeCount; ++i) {
         if (Between(g.places[i], spot) < kSamePlace) return;
@@ -1382,7 +1400,7 @@ void NewBody(void* thread, Member& member, uint32_t handle, unsigned long now) {
     member.trialAt = 0;
     member.exploreOnTrail = false;
     WalkMapLost((int)member.slot);
-    member.wanted = WeaponWanted(member);
+    if (!KeepsLoadout(member)) member.wanted = WeaponWanted(member);
     member.handLookAt = 0;
     Call(thread, kRequestWeapon, member.wanted->hash);  // so that the game has it loaded when the body is armed
     Call(thread, kRequestWeapon, kGrenade);
@@ -2228,6 +2246,17 @@ bool Passed(const Member& member, int i, const Spot& here) {
 int WalkingTo(const Member& member) {
     const int to = PointRoutes() ? member.routeNext : member.routeLeg;
     return member.routeCount && to >= 0 && to < member.routeCount ? to : -1;
+}
+
+// Whether a bot on a route stands short of its next point facing it (kPressedMs): pressed against something in its
+// way, as a player who walks into a closed gate is.
+const float kPressedFacing = 45.0f;
+bool Pressing(void* thread, const Member& member, uint32_t handle, const Spot& here) {
+    const int to = WalkingTo(member);
+    if (to < 0 || Passed(member, to, here) || LabOption("slowunstick")) return false;
+    float off = std::fabs(Call(thread, kGetPedHeading, handle).Float() - HeadingTo(here, member.routeAt[to]));
+    off = std::isfinite(off) ? std::fmod(off, 360.0f) : 180.0f;
+    return std::min(off, 360.0f - off) <= kPressedFacing;
 }
 
 // Looks again at a point route order given a moment ago: did it move the body? (See kRouteTrialMs.)
@@ -3538,12 +3567,14 @@ void Painkiller(void* thread, Member& member, uint32_t handle, unsigned long now
 // A bot without an opponent goes to where a fighter fell a short while ago and takes the painkiller they left, when
 // it has room for one. A scavenger goes a long way for it.
 const float kLootReach = 2.0f, kLootNear = 15.0f, kLootFar = 35.0f;
-const unsigned long kLootWithinMs = 45000, kLootAgainMs = 20000;
+const unsigned long kLootWithinMs = 45000, kLootAgainMs = 20000, kLootAfterHitMs = 4000, kLootStuckMs = 30000;
 bool Loot(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
     const bool after = member.doing == Doing::Goal && member.modeGoal == kGoalLoot;
     int nearest = -1;
     const int holds = member.tk.items & kItemPills ? kPillsHeldWithBottle : kPillsHeld;  // (the pill bottle item: toolkit.inc)
-    if (!LabOption("noloot") && !member.special && member.pills < holds && now >= member.lootNotBefore) {
+    // (Not under fire: blind review 2, r393c, saw a bot loot a body while it was being shot, and die.)
+    const bool shotAt = member.dm.hitAt && now - member.dm.hitAt < kLootAfterHitMs;
+    if (!LabOption("noloot") && !member.special && member.pills < holds && now >= member.lootNotBefore && !shotAt) {
         float best = PersonaOf(member) == Persona::Scavenger ? kLootFar : kLootNear;
         for (int i = 0; i < kFallenKept; ++i) {
             const Squad::Fallen& one = g.fallen[i];
@@ -4546,9 +4577,11 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     if (!sent || !member.standSince || Between(here, member.standSpot) > kStandRoom || EverybodyHeld(now)) {
         member.standSpot = here;
         member.standSince = now;
-    } else if (now - member.standSince >= kStoodTooLongMs) {
-        Log("squad: %s has stood at (%.1f, %.1f, %.1f) for %lu s although sent somewhere", member.name, here.x, here.y, here.z,
-            (now - member.standSince) / 1000);
+    } else if (now - member.standSince >= kStoodTooLongMs || (now - member.standSince >= kPressedMs && Pressing(thread, member, handle, here))) {
+        Log("squad: %s has stood at (%.1f, %.1f, %.1f) for %.1f s although sent somewhere", member.name, here.x, here.y, here.z,
+            (float)(now - member.standSince) / 1000.0f);
+        // (A body it was going to loot lies beyond what stopped it: another one, or none, for a while.)
+        if (member.doing == Doing::Goal && member.modeGoal == kGoalLoot) member.lootNotBefore = now + kLootStuckMs;
         const int walkingTo = WalkingTo(member);
         if (walkingTo >= 0) {
             const Spot to = member.routeAt[walkingTo];
@@ -4660,12 +4693,15 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     const uint32_t target = g.learn ? kSlots : ChooseTarget(thread, member, handle, here, now);
     PerfSlowMark("the target choice");
     if (MindOn()) MindEntry(member, target, now), MindSaw(thread, member, target, now);
-    if (!g.learn) ToolkitBurst(thread, member, handle, here, target, now);
+    if (!g.learn) ToolkitBurst(thread, member, handle, here, target, now), ToolkitSideSwap(thread, member, handle, target, now);
     PerfSlowMark("the senses");
     // (An objective player goes for its mode's goal and fights only who is upon it.)
     const bool minds = target != kSlots && !(PersonaOf(member) == Persona::Objective && member.traits != &kTraits[0] && member.lastDistance > kObjectiveFights);
     if (!g.deathmatch && !g.learn && now >= member.noGoalUntil && PlayGoal(thread, member, handle, here, minds, now)) return;
-    if (BackOff(thread, member, handle, here, target, now)) return;
+    // (Hit by the one it sees: it fires back first, then hides, backs off or breaks off: mind.inc AnswersFirst.)
+    const bool answers = MindOn() && AnswersFirst(member, target, now);
+    if (answers) AnswerCounted(member, target, now);
+    if (!answers && BackOff(thread, member, handle, here, target, now)) return;
     if (g.runAndStun && !member.special && target != kSlots && RunFromStunner(thread, member, handle, here, target, now)) return;
     if (target == kSlots || now >= member.hideUntil + 1000) {
         if (member.hideUntil || member.ducked) StandUp(thread, member, handle);
@@ -4710,7 +4746,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     PerfSlowMark("the grenade");
     // (The native cover trial hands hurt bots to the game's cover task before their own hiding.)
     const bool nativeFirst = LabOption("nativecover") && !g.runAndStun;
-    if (nativeFirst && TakeCover(thread, member, handle, here, targetHandle, now)) {
+    if (nativeFirst && !answers && TakeCover(thread, member, handle, here, targetHandle, now)) {
         ToolkitStand(thread, member, handle);
         member.doing = Doing::Shooting;
         member.target = target;
@@ -4718,14 +4754,14 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         return;
     }
     if (Hides(thread, member, handle, here, target, targetHandle, now) ||
-        (!g.runAndStun && GoesToHide(thread, member, handle, here, target, targetHandle, now))) {
+        (!g.runAndStun && !answers && GoesToHide(thread, member, handle, here, target, targetHandle, now))) {
         ToolkitStand(thread, member, handle);
         member.doing = Doing::Shooting;
         member.target = target;
         return;
     }
     PerfSlowMark("hiding");
-    if (!(g.runAndStun) && !nativeFirst && TakeCover(thread, member, handle, here, targetHandle, now)) {
+    if (!(g.runAndStun) && !nativeFirst && !answers && TakeCover(thread, member, handle, here, targetHandle, now)) {
         ToolkitStand(thread, member, handle);
         member.doing = Doing::Shooting;
         member.target = target;
@@ -4735,7 +4771,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
 
     // How it takes this fight (brain.inc): holding an angle, waiting, breaking off and lying in wait are the brain's.
     PerfSlowMark("the cover task");
-    if (BrainFight(thread, member, handle, here, target, targetHandle, now)) return;
+    if (!answers && BrainFight(thread, member, handle, here, target, targetHandle, now)) return;
     PerfSlowMark("the brain's fight");
 
     // Shoot or close in?
@@ -5649,6 +5685,7 @@ void SquadWork(void* thread, unsigned long now) {
         g.dice = (uint32_t)now;
         g.parade = LabOption("parade");
         g.humanOut = LabGame() && (LabOption("showcase") || LabOption("spectate"));
+        g.fireLog = g.humanOut && LabOption("spectate") && LabOption("firelog");
         g.bulletClock = LabOption("bulletclock");
         g.learn = LabOption("learn");
         WalkMapChecking(g.learn);

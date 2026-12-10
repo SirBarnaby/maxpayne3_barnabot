@@ -38,6 +38,8 @@ struct Kit {
     float rangeTimes = 1.0f, burstTimes = 1.0f, pauseTimes = 1.0f;
     bool suppressed = false;       // its shots are heard from half as far
     const struct Weapon* ownWeapon = nullptr;  // its own gun while Trigger Happy lends it another
+    const struct Weapon* longGun = nullptr;    // its sniper rifle while it fights up close with its sidearm (ToolkitSideSwap)
+    unsigned long sideSince = 0;               // ... since when
     // Bursts (ToolkitBurst).
     Burst burst = Burst::None;     // the one it plays with, and how many of its three levels it has
     int burstLevels = 0;
@@ -144,6 +146,7 @@ struct KitMatch {
     // Cover the players' way (cover.inc): poses taken by kind (low left, low right, high left, high right), times the
     // pose waited for the body to turn, blindfire bursts and their bullets, climbs onto ledges with the players' clip.
     int coverPoses[4] = {}, coverTurns = 0, coverClipFailed = 0, blindfires = 0, blindShots = 0, blindByHolders = 0, climbClips = 0;
+    int sideSwaps = 0;  // switches from a sniper rifle to the sidearm up close (brain.inc ToolkitSideSwap)
     int coverSteps = 0, coverNoWall = 0;  // steps up to the cover's wall, hiding places with no wall near (no pose)
     int coverSnaps = 0, coverDead = 0;                   // hiding places moved up to the wall that hides them as they were chosen (GoesToHide)
     int coverDrill = 0, coverDrillShots = 0;  // lab word coverdrill: the clip shown next, the pictures of the last one taken

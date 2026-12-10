@@ -86,6 +86,31 @@ def check() -> list[str]:
         problems.append("spectate.inc: Spectating() must ask for the lab word in a game the lab started (g.humanOut)")
     if not re.search(r'g\.humanOut = LabGame\(\) && \(LabOption\("showcase"\) \|\| LabOption\("spectate"\)\);', squad):
         problems.append("squad.cpp: g.humanOut must be set only in a game the lab started (LabGame)")
+    # Blind review 2 (r393c): the giveaways of that footage stay fixed.
+    think = body_of(squad, "void Think(")
+    for call in ("BackOff(", "GoesToHide(", "BrainFight("):
+        if not re.search(r"!answers && [^;]*?" + re.escape(call), think):
+            problems.append(f"squad.cpp: Think calls {call[:-1]} during the answer (hit by the one it sees, a bot fires back before it hides, backs off or breaks off)")
+    if "AnswersFirst(member, target, now)" not in think or "bool AnswersFirst(" not in mind:
+        problems.append("squad.cpp/mind.inc: the fire-back-first rule (AnswersFirst) is gone (15 of 22 hits on one bot got no shot back)")
+    if "kLootAfterHitMs" not in body_of(squad, "bool Loot("):
+        problems.append("squad.cpp: Loot no longer waits until the bot is out of fire (a bot looted a body while being shot)")
+    if "kPressedMs && Pressing(" not in squad:
+        problems.append("squad.cpp: a bot pressed against something on its route waits 8 s again (8 s into a closed gate)")
+    melee = re.search(r"const unsigned long kMeleeEveryMs = (\d+)", squad)
+    if not melee or int(melee.group(1)) > 2500:
+        problems.append("squad.cpp: kMeleeEveryMs over 2.5 s (a bot stood shoulder to shoulder with its opponent after a strike)")
+    for name in ("int MagSize(", "unsigned long ShotEveryMs("):
+        if "GunClassOf(" not in body_of(mind, name):
+            problems.append(f"mind.inc: {name.split('(')[0].split()[-1]} treats sniper rifles as assault rifles again (16 kills from 9 s of M82 fire)")
+    if "kSniperMoveSpread" not in body_of(mind, "bool RunBullet("):
+        problems.append("mind.inc: a sniper rifle fired on the move is as sure as one fired standing again")
+    if "ToolkitSideSwap(thread, member, handle, target, now)" not in think:
+        problems.append("squad.cpp: a sniper no longer switches to its sidearm up close")
+    if "if (!KeepsLoadout(member)) member.wanted = WeaponWanted(member);" not in squad:
+        problems.append("squad.cpp: a bot changes its gun with every life again")
+    if "kSpecNewBodyMs" not in spectate:
+        problems.append("spectate.inc: a new body's first health read is logged as a hit again")
     return problems
 
 

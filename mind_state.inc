@@ -8,6 +8,9 @@ enum MindWay : int { kWayRunGun, kWayAimFire, kWayShootMove, kWayStepBurst, kWay
 // What one leg of a fight is.
 enum MindLeg : int { kLegNone, kLegMove, kLegStand, kLegTap, kLegSpray };
 
+// Why a fighting bot's gun stayed quiet (Mind::held): no clear sight, reloading or switching guns, its body not facing
+// the opponent, a leg or a pause without fire, or not fighting at all (hiding, moving, a goal) with the opponent in sight.
+enum HeldKind : int { kHeldSight, kHeldReload, kHeldGun, kHeldLeg, kHeldNotFighting, kHeldKinds };
 struct Mind {
     // The fight's legs: what the present one is, until when, to where, and the rounds the gun had when it began.
     MindLeg leg = kLegNone;
@@ -53,6 +56,12 @@ struct Mind {
     // Hit by someone it was not fighting or not looking at: it turns on them then (flickAt; 0 = no flick owed).
     uint32_t whoHit = 0xFFFFFFFFu;      // slot of the last one who hit it
     unsigned long whoHitUntil = 0, flickAt = 0;
+    unsigned long answerFrom = 0, lastHitAt = 0;  // the first hit of this exchange, and the latest (AnswersFirst)
+    unsigned long answerTold = 0;                 // the exchange (answerFrom) whose first answer is counted
+    // Why its gun stayed quiet with an opponent in sight, counted each MindFrame look (lab word firelog: the followed
+    // bot's last second in the log, spectate.inc), the shots it did fire, and how far its body faced off at worst.
+    int held[kHeldKinds] = {}, heldShots = 0;
+    float heldOff = 0.0f;
     // Hit hard lately: it changes how it fights (until evadeUntil: wider steps away; forceDiveUntil: it dives at the
     // next chance), and not again before changeNotBefore.
     unsigned long evadeUntil = 0, forceDiveUntil = 0, changeNotBefore = 0;
