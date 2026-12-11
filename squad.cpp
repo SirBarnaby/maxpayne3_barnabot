@@ -824,6 +824,8 @@ struct Member {
     Spot hopSpot;                 // where the last wedge rescue set it down, when, and how many in a row
     unsigned long airSince = 0;   // since when its body has hung "in the air" without moving (Hangs), and the tries so far
     int airTries = 0;
+    Spot hangSpot;                // ... where and when the last try was (tries at the same place go on to the next kind)
+    unsigned long hangAt = 0;
     Spot putSpot;                 // where it was last put back (stuck check) and when: a body stuck there again is frozen
     unsigned long putAt = 0;
     unsigned long hopAt = 0;
@@ -3638,20 +3640,27 @@ bool Floored(void* thread, Member& member, uint32_t handle, unsigned long now) {
 // (r504c Rook 200 s, r507c Quinn 120 s, r512c Vega: "body: in the air on foot, speed 0.0" at every stuck check; a
 // knock-down did not free it). Tries in turn, kHangTryMs apart, each logged: a drop from a little above where it stands
 // (the game's own landing), the game's jump, a knock-down. Lab word oldhang: as before.
-const unsigned long kHangMs = 1500, kHangTryMs = 1500;
-const float kHangStill = 0.1f, kHangDrop = 0.6f;
+const unsigned long kHangMs = 1500, kHangTryMs = 1500, kHangForgetMs = 15000;
+const float kHangStill = 0.1f, kHangDrop = 0.6f, kHangLeft = 2.0f;
 bool Hangs(void* thread, Member& member, uint32_t handle, unsigned long now) {
     if (LabOption("oldhang") || member.carryUntil || member.tk.diveStep != 0 || !Call(thread, kIsPedInAir, handle).Bool() ||
         Call(thread, kGetPedSpeed, handle).Float() >= kHangStill) {
         if (member.airSince && member.airTries) {
             Log("squad: %s is on its feet again after %d try(s) (%.1f s held in the air)", member.name, member.airTries, (float)(now - member.airSince) / 1000.0f);
         }
-        member.airSince = 0, member.airTries = 0;
+        member.airSince = 0;
+        // (r519c: Marlowe, stood up after lying 10 s, hung at one place four times in 9 s, each time "on its feet again"
+        // after the first kind of try, which was all it ever got. Tries are kept while it stays at the place a while;
+        // the next hang there takes the next kind. Lab word hangreset: as before.)
+        if (member.airTries && (LabOption("hangreset") || now - member.hangAt >= kHangForgetMs || Between(Where(thread, handle), member.hangSpot) > kHangLeft)) {
+            member.airTries = 0;
+        }
         return false;
     }
     if (!member.airSince) member.airSince = now;
-    if (now - member.airSince < kHangMs + (unsigned long)member.airTries * kHangTryMs) return false;
+    if (now - member.airSince < kHangMs || (member.hangAt >= member.airSince && now - member.hangAt < kHangTryMs)) return false;
     const Spot at = Where(thread, handle);
+    member.hangSpot = at, member.hangAt = now;
     const int kind = member.airTries++ % 3;
     Call(thread, kClearPedTasksImmediately, handle);
     if (kind == 0) Call(thread, kSetPedCoordsNoOffset, handle, at.x, at.y, at.z + kHangDrop);

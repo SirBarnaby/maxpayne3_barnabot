@@ -230,6 +230,8 @@ def check() -> list[str]:
         problems.append("cover.inc: bots fire blind at players they have not seen, 30 m off, again (review 21)")
     if "shotgunFar && kit.sideSince && now - kit.sideSince < kSwapRestMs" not in (ROOT / "brain.inc").read_text():
         problems.append("brain.inc: a bot flips shotgun and sidearm every second or two under fire again (review 21, Rook)")
+    if "now - member.hangAt >= kHangForgetMs" not in squad:
+        problems.append("squad.cpp: a body that hangs at one place again and again gets only the first kind of try each time (r519c, Marlowe)")
     if "its thought stops after %s" not in (ROOT / "spectate.inc").read_text():
         problems.append("spectate.inc: the fire log no longer says where the quiet bot's thought stopped")
     return problems
