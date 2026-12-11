@@ -821,6 +821,8 @@ struct Member {
     bool adopted = false;         // taken over from an earlier load of this library: its body did not just appear
     unsigned long moveSince = 0;  // since when it has been closing in the present way
     Spot hopSpot;                 // where the last wedge rescue set it down, when, and how many in a row
+    unsigned long airSince = 0;   // since when its body has hung "in the air" without moving (Hangs), and the tries so far
+    int airTries = 0;
     Spot putSpot;                 // where it was last put back (stuck check) and when: a body stuck there again is frozen
     unsigned long putAt = 0;
     unsigned long hopAt = 0;
@@ -955,7 +957,7 @@ struct Squad {
     int engages = 0;  // fights taken on at sight before hiding, cover or holding (Engages)
     int trapsLeft = 0;  // dead ends a bot found by its stops and left (Trapped)
     bool hitLog = false;  // lab word hitlog (set beside fireLog)
-    int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, climbsGivenUp = 0, climbsSkipped = 0, frozenLogs = 0, frozenFalls = 0, openRuns = 0, gunLinesGivenUp = 0, badStartsSkipped = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
+    int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, climbsGivenUp = 0, climbsSkipped = 0, frozenLogs = 0, frozenFalls = 0, hangTries = 0, openRuns = 0, gunLinesGivenUp = 0, badStartsSkipped = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
                                                               // throws whose stay a hit ended
     int coverFights = 0, coverReloads = 0;  // ... bots sent to cover in a fight while healthy (of them, to reload)
     int ducksSeen = 0;           // ... and how many of those waiting the game said had ducked
@@ -3629,6 +3631,40 @@ bool Floored(void* thread, Member& member, uint32_t handle, unsigned long now) {
     return true;
 }
 
+// A body the game holds "in the air" while it does not move: set on the floor after a fall (Floored) or carried over a
+// rail by hand (NavVault), it keeps its falling pose, arms spread and no gun in hand, and walks nowhere until it dies
+// (r504c Rook 200 s, r507c Quinn 120 s, r512c Vega: "body: in the air on foot, speed 0.0" at every stuck check; a
+// knock-down did not free it). Tries in turn, kHangTryMs apart, each logged: a drop from a little above where it stands
+// (the game's own landing), the game's jump, a knock-down. Lab word oldhang: as before.
+const unsigned long kHangMs = 1500, kHangTryMs = 1500;
+const float kHangStill = 0.1f, kHangDrop = 0.6f;
+bool Hangs(void* thread, Member& member, uint32_t handle, unsigned long now) {
+    if (LabOption("oldhang") || member.carryUntil || member.tk.diveStep != 0 || !Call(thread, kIsPedInAir, handle).Bool() ||
+        Call(thread, kGetPedSpeed, handle).Float() >= kHangStill) {
+        if (member.airSince && member.airTries) {
+            Log("squad: %s is on its feet again after %d try(s) (%.1f s held in the air)", member.name, member.airTries, (float)(now - member.airSince) / 1000.0f);
+        }
+        member.airSince = 0, member.airTries = 0;
+        return false;
+    }
+    if (!member.airSince) member.airSince = now;
+    if (now - member.airSince < kHangMs + (unsigned long)member.airTries * kHangTryMs) return false;
+    const Spot at = Where(thread, handle);
+    const int kind = member.airTries++ % 3;
+    Call(thread, kClearPedTasksImmediately, handle);
+    if (kind == 0) Call(thread, kSetPedCoordsNoOffset, handle, at.x, at.y, at.z + kHangDrop);
+    else if (kind == 1) Call(thread, kTaskJump, handle, true);
+    else Call(thread, kSetPedToRagdoll, handle, kFrozenFallMs, kFrozenFallMs, 0, 0, 0, 0, 0);
+    ++g.hangTries;
+    Log("squad: %s hangs in the air at (%.1f, %.1f, %.1f) for %.1f s without moving; try %d: %s", member.name, at.x, at.y, at.z,
+        (float)(now - member.airSince) / 1000.0f, member.airTries, kind == 0 ? "a drop from a little above" : kind == 1 ? "the game's jump" : "a knock-down");
+    member.routeCount = 0;
+    member.lastOrder = 0;
+    member.progressAt = 0;
+    member.holdUntil = now + 600, member.holdWhy = "kHangTry";
+    return true;
+}
+
 // Health as a part of full: 1 = unhurt, 0 = about to go down.
 float Well(int health) {
     return std::min(1.0f, std::max(0.0f, (float)(health - kHealthNone) / (float)(kFullHealth - kHealthNone)));
@@ -4815,6 +4851,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     ToolkitEarly(thread, member, handle, now);
     ThinkMark(member, "its health and kit");
     if (Floored(thread, member, handle, now)) return;
+    if (Hangs(thread, member, handle, now)) return;
     // Knocked over: no orders while it lies. A body that never gets up again is stood up where it lies.
     if (Call(thread, kIsPedRagdoll, handle, 0).Bool()) {
         if (!member.lyingSince) member.lyingSince = now, member.upAsked = false;
