@@ -1140,6 +1140,12 @@ void LookLog() {
         if (m.quietBy[k]) used += std::snprintf(quiet + used, sizeof quiet - used, "%s%s %d", used ? ", " : "", kQuietBy[k], m.quietBy[k]);
     Log("squad: look: frames with the target in sight and no fight under way: %s; %d of them under a hold, %d past its gun's range", quiet,
         m.quietHeld, m.quietFar);
+    char marks[500];
+    used = 0;
+    marks[0] = 0;
+    for (int k = 0; k < m.quietMarkKinds && used < (int)sizeof marks - 80; ++k)
+        used += std::snprintf(marks + used, sizeof marks - used, "%s%s %lu", k ? ", " : "", m.quietMarks[k].mark, m.quietMarks[k].ms);
+    Log("squad: look: shooting with no leg and no hold, by where the thought stopped: %s", marks);
 }
 
 void MindFrame(void* thread, unsigned long now) {
@@ -1177,6 +1183,15 @@ void MindFrame(void* thread, unsigned long now) {
                 // (Lab ruler: why the gun is quiet with the target in sight: no leg while shooting, or which doing.)
                 ++g.mi.quietBy[mi.leg == kLegNone && member.doing == Doing::Shooting ? 0 : 1 + (int)member.doing];
                 if (member.holdUntil > now) ++g.mi.quietHeld;
+                else if (mi.leg == kLegNone && member.doing == Doing::Shooting) {  // (by where the last thought stopped)
+                    MindMatch& m = g.mi;
+                    int k = 0;
+                    while (k < m.quietMarkKinds && std::strcmp(m.quietMarks[k].mark, member.thoughtMark) != 0) ++k;
+                    if (k < 12) {
+                        if (k == m.quietMarkKinds) ++m.quietMarkKinds, m.quietMarks[k].mark = member.thoughtMark;
+                        ++m.quietMarks[k].ms;
+                    }
+                }
                 if (member.weapon && member.lastDistance > member.weapon->range * member.tk.rangeTimes) ++g.mi.quietFar;
             }
             continue;
