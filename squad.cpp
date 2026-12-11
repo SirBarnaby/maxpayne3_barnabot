@@ -2300,6 +2300,16 @@ int WalkingTo(const Member& member) {
     return member.routeCount && to >= 0 && to < member.routeCount ? to : -1;
 }
 
+unsigned long PressedMs() { return LabOption("slowpress") ? kPressedOldMs : kPressedMs; }
+// Not a step on (kVaultStill) for kPressedMs: pressed, not walking slowly toward its point (a careful walk stays within
+// kStandRoom for a second). Not the body's speed: a body that runs on the spot against a wall says 4 to 5 m/s (review 16,
+// r457c: Marlowe 8 s at a crate by a stair, speed 0 / 5.4 / 0.6 / 4.9, never counted as pressed; r449c-r456c with the
+// speed rule). Lab word speedpress: the speed rule.
+bool PressedStill(void* thread, const Member& member, uint32_t handle, unsigned long now) {
+    if (LabOption("speedpress")) return Call(thread, kGetPedSpeed, handle).Float() < kNotMovingSpeed;
+    return member.stillSince && now - member.stillSince >= PressedMs();
+}
+
 // Whether a bot on a route stands short of its next point facing it (kPressedMs): pressed against something in its
 // way, as a player who walks into a closed gate is.
 const float kPressedFacing = 45.0f;
@@ -2311,9 +2321,6 @@ bool Pressing(void* thread, const Member& member, uint32_t handle, const Spot& h
     const bool straightRun = to < 0 && member.doing == Doing::Exploring && !member.exploreByRoute && !member.exploreOnTrail &&
                              BetweenFlat(here, member.goal) > kReached && !LabOption("oldstuck");
     if (!straightRun && (to < 0 || Passed(member, to, here))) return false;
-    // (Standing, not walking slowly toward it: a careful walk stays within kStandRoom for a second. r447c: Rook stood
-    // 1.8 s face to a wall before the step along it, 3.7 s in all.)
-    if (Call(thread, kGetPedSpeed, handle).Float() >= kNotMovingSpeed) return false;
     float off = std::fabs(Call(thread, kGetPedHeading, handle).Float() - HeadingTo(here, straightRun ? member.goal : member.routeAt[to]));
     off = std::isfinite(off) ? std::fmod(off, 360.0f) : 180.0f;
     return std::min(off, 360.0f - off) <= kPressedFacing;
@@ -4801,7 +4808,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     if (!sent || !member.standSince || Between(here, member.standSpot) > kStandRoom || EverybodyHeld(now)) {
         member.standSpot = here;
         member.standSince = now;
-    } else if (now - member.standSince >= kStoodTooLongMs || (now - member.standSince >= (LabOption("slowpress") ? kPressedOldMs : kPressedMs) && Pressing(thread, member, handle, here))) {
+    } else if (now - member.standSince >= kStoodTooLongMs || (now - member.standSince >= PressedMs() && PressedStill(thread, member, handle, now) && Pressing(thread, member, handle, here))) {
         Log("squad: %s has stood at (%.1f, %.1f, %.1f) for %.1f s although sent somewhere", member.name, here.x, here.y, here.z,
             (float)(now - member.standSince) / 1000.0f);
         if (Trapped(member, here, now)) {

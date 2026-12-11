@@ -95,7 +95,7 @@ def check() -> list[str]:
         problems.append("squad.cpp/mind.inc: the fire-back-first rule (AnswersFirst) is gone (15 of 22 hits on one bot got no shot back)")
     if "kLootAfterHitMs" not in body_of(squad, "bool Loot("):
         problems.append("squad.cpp: Loot no longer waits until the bot is out of fire (a bot looted a body while being shot)")
-    if ": kPressedMs) && Pressing(" not in squad:
+    if "now - member.standSince >= PressedMs() && PressedStill(" not in squad or "kPressedOldMs : kPressedMs" not in squad:
         problems.append("squad.cpp: a bot pressed against something on its route waits 8 s again (8 s into a closed gate)")
     melee = re.search(r"const unsigned long kMeleeEveryMs = (\d+)", squad)
     if not melee or int(melee.group(1)) > 2500:
@@ -189,6 +189,8 @@ def check() -> list[str]:
         problems.append("squad.cpp: a bot seen from beyond its gun's reach runs at its opponent across open ground again (review 15: 0 and 9)")
     if "FiredWithin(slot, kSneakyShotShowsMs, now)" not in body_of((ROOT / "toolkit.inc").read_text(), "bool ToolkitSneakedPast("):
         problems.append("toolkit.inc: a bot on Sneaky that fires the plugin's bullets is never noticed again (6 hits taken, no turn)")
+    if "now - member.stillSince >= PressedMs()" not in body_of(squad, "bool PressedStill("):
+        problems.append("squad.cpp: pressing against a wall is judged by the body's speed again (a body running on the spot says 5 m/s: 8 s at a crate)")
     if "char text[1024]" not in (ROOT / "lab.cpp").read_text():
         problems.append("lab.cpp: lab words past 199 characters of MP3Kex.quiet are cut off again without a word (r430c fastturn, r440c nofront)")
     dive = (ROOT / "dive.inc").read_text()
