@@ -4697,8 +4697,21 @@ const float kTrapNear = 4.0f, kTrapShut = 5.0f;
 const float kTrapAhead = 2.0f, kTrapAheadShut = 1.5f, kTrapBack = 2.0f;  // shut round the place this far ahead; back off this far
 const unsigned long kTrapBackMs = 900;
 const unsigned long kTrapMs = 30000, kTrapShutMs = 60000, kTrapLeaveMs = 8000;
+// (Review 17, r462c: a bot closing in on an opponent a few metres off behind a wall, out of sight, pressed into that
+// wall for 5 to 9 s, its route through it: Sable at a graffiti wall with the opponent 4 m off, Marlowe nose to a
+// container with the opponent 5 to 7 m off; the reviewer read it as seeing through walls. A wall between it and an
+// opponent that near ends the way through it at the first stop: it backs off and goes round, the opponent kept.
+// Lab word pressfoe: as before.)
+const float kTrapFoeNear = 10.0f;
+bool FoeBehindWall(const Member& member) {
+    return !LabOption("pressfoe") && member.target != kSlots && !member.lastClear && member.lastDistance <= kTrapFoeNear;
+}
 bool Trapped(Member& member, const Spot& here, unsigned long now) {
     if (LabOption("notrap")) return false;
+    if (FoeBehindWall(member)) {
+        member.trapStops = 0;
+        return true;
+    }
     member.trapStop[member.trapStops % 3] = here, member.trapStopAt[member.trapStops % 3] = now;
     ++member.trapStops;
     int near = 0;
@@ -4811,9 +4824,10 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     } else if (now - member.standSince >= kStoodTooLongMs || (now - member.standSince >= PressedMs() && PressedStill(thread, member, handle, now) && Pressing(thread, member, handle, here))) {
         Log("squad: %s has stood at (%.1f, %.1f, %.1f) for %.1f s although sent somewhere", member.name, here.x, here.y, here.z,
             (float)(now - member.standSince) / 1000.0f);
+        const bool foeBehind = FoeBehindWall(member);
         if (Trapped(member, here, now)) {
             ++g.trapsLeft;
-            if (member.target != kSlots) member.leaveAloneUntil[member.target] = now + kTrapLeaveMs;
+            if (member.target != kSlots && !foeBehind) member.leaveAloneUntil[member.target] = now + kTrapLeaveMs;
             const int blockedAt = WalkingTo(member);
             float dx = 0, dy = 0;
             if (blockedAt >= 0) dx = member.routeAt[blockedAt].x - here.x, dy = member.routeAt[blockedAt].y - here.y;
@@ -4838,9 +4852,15 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
             const Spot ahead{here.x + dx * kTrapAhead, here.y + dy * kTrapAhead, here.z};
             const int navShut = NavShutNear(ahead, kTrapAheadShut, now, kTrapShutMs);
             const int walkShut = WalkMapShutNear(ahead, kTrapAheadShut, kTrapShutMs);
-            Log("squad: %s was stopped %d times within %.0f m in %lu s: a dead end; %d nav and %d walk map link(s) ahead of it are left out for "
-                "%lu s and it backs off to look for another way",
-                member.name, kTrapStops, kTrapNear, kTrapMs / 1000, navShut, walkShut, kTrapShutMs / 1000);
+            if (foeBehind) {
+                Log("squad: %s is stopped by a wall between it and the player in slot %u (%.0f m off, out of its line of fire); %d nav and %d walk map "
+                    "link(s) ahead of it are left out for %lu s and it backs off to go round",
+                    member.name, member.target, member.lastDistance, navShut, walkShut, kTrapShutMs / 1000);
+            } else {
+                Log("squad: %s was stopped %d times within %.0f m in %lu s: a dead end; %d nav and %d walk map link(s) ahead of it are left out "
+                    "for %lu s and it backs off to look for another way",
+                    member.name, kTrapStops, kTrapNear, kTrapMs / 1000, navShut, walkShut, kTrapShutMs / 1000);
+            }
             Call(thread, kTaskGoStraightToCoord, handle, here.x - dx * kTrapBack, here.y - dy * kTrapBack, here.z, 2, 20000);
             member.holdUntil = now + kTrapBackMs, member.holdWhy = "kTrapBackMs";
             member.routeLeg = -1;

@@ -191,6 +191,8 @@ def check() -> list[str]:
         problems.append("toolkit.inc: a bot on Sneaky that fires the plugin's bullets is never noticed again (6 hits taken, no turn)")
     if "now - member.stillSince >= PressedMs()" not in body_of(squad, "bool PressedStill("):
         problems.append("squad.cpp: pressing against a wall is judged by the body's speed again (a body running on the spot says 5 m/s: 8 s at a crate)")
+    if "if (FoeBehindWall(member))" not in body_of(squad, "bool Trapped("):
+        problems.append("squad.cpp: a bot presses into the wall between it and a near opponent out of sight again (5 to 9 s, read as a wallhack)")
     if "char text[1024]" not in (ROOT / "lab.cpp").read_text():
         problems.append("lab.cpp: lab words past 199 characters of MP3Kex.quiet are cut off again without a word (r430c fastturn, r440c nofront)")
     dive = (ROOT / "dive.inc").read_text()
