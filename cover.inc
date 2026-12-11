@@ -29,7 +29,12 @@ const char* const kCoverBlind[kCoverPoses] = {"", "edgebfire_left_low_po_setl_45
                                               "leanbfire_right_hi_po_setl_45"};
 const char* const kCoverPoseText[kCoverPoses] = {"", "low cover, edge on its left", "low cover, edge on its right", "a corner on its left", "a corner on its right"};
 const float kBlindUpLow = 0.75f;     // a blindfire shot over low cover leaves from this high over the body's place
-const float kBlindWithin = 35.0f;    // blindfire only at an opponent this near
+const float kBlindWithin = 35.0f;    // blindfire only at an opponent this near (lab word oldambush; else kBlindNear)
+// Blindfire at nothing (review 21, r515c: Rook fired blind at a player 32 m off whom it had not seen, Vega at 24 m): a
+// player fires blind at one who is near and whom they know is there: seen, or hit by them, within kBlindKnownMs.
+const float kBlindNear = 20.0f;
+const unsigned long kBlindKnownMs = 4000;
+const int kBlindLogged = 20;
 const unsigned long kBlindOutMs = 350, kBlindMsLeast = 900, kBlindMsMost = 2200, kBlindEveryMs = 3500;
 const int kBlindPct[] = {10, 25, 40, 50, 60, 65};  // in a hundred per look, by skill; a corridor holder kBlindHolderPct
 // The first look from a new hiding place always fires blind when it can (the owner saw none in a match, 2026-12-06);
@@ -207,9 +212,21 @@ bool CoverHold(void* thread, Member& member, uint32_t handle, uint32_t target, u
         member.thinkAt = std::min(kit.blindShotAt, kit.blindUntil);
         return true;
     }
-    // Blind only at the opponent it hides from, who does not see it, from not too near and not too far.
+    // Blind only at the opponent it hides from, who does not see it, from not too near and not too far, and whom it
+    // knows to be there.
+    const bool oldWay = LabOption("oldambush");
     if (now < kit.blindNotBefore || target != member.hideTarget || member.lastClear || member.lastDistance < kHideBreak ||
-        member.lastDistance > kBlindWithin || LabOption("noblindfire")) {
+        member.lastDistance > (oldWay ? kBlindWithin : kBlindNear) || LabOption("noblindfire")) {
+        return true;
+    }
+    const bool knows = (member.mi.knownAt && now - member.mi.knownAt < kBlindKnownMs) ||
+                       (member.mi.whoHit == target && member.dm.hitAt && now - member.dm.hitAt < kBlindKnownMs);
+    if (!knows && !oldWay) {
+        kit.blindNotBefore = now + kBlindEveryMs;
+        if (++tk.blindUnknown <= kCoverLogged) {
+            Log("squad: %s holds its blindfire: it has not seen the player in slot %u (%.0f m off) for %lu s", member.name, (unsigned)target,
+                member.lastDistance, member.mi.knownAt ? (now - member.mi.knownAt) / 1000 : 0);
+        }
         return true;
     }
     kit.blindNotBefore = now + kBlindEveryMs;
@@ -225,7 +242,7 @@ bool CoverHold(void* thread, Member& member, uint32_t handle, uint32_t target, u
     kit.blindYet = true;
     LabShowcase(member, kShowBlind, now);
     if (holder) ++tk.blindByHolders;
-    if (log || fires <= kCoverLogged) {
+    if (log || fires <= kBlindLogged) {
         Log("squad: %s fires blind from %s at the player in slot %u, %.0f m off (%lu ms)%s", member.name, kCoverPoseText[kit.coverPose], (unsigned)target,
             member.lastDistance, burst, holder ? " (a corridor holder)" : "");
     }

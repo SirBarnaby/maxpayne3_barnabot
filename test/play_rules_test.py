@@ -224,6 +224,10 @@ def check() -> list[str]:
         problems.append("squad.cpp: a bot hit from beyond its gun's reach walks on into the fire for up to 15 s again (review 21, Vega nine hits)")
     if "if (Hangs(thread, member, handle, now)) return;" not in squad:
         problems.append("squad.cpp: a body held 'in the air' after a fall stands frozen, arms spread, until it dies again (r504c, r507c, r512c)")
+    if "member.lastDistance + kHideClosed <= member.hideTargetAt" not in squad:
+        problems.append("squad.cpp: a hiding bot waits crouched while its opponent walks right up to it again (review 21, Calla)")
+    if "if (!knows && !oldWay)" not in (ROOT / "cover.inc").read_text():
+        problems.append("cover.inc: bots fire blind at players they have not seen, 30 m off, again (review 21)")
     if "its thought stops after %s" not in (ROOT / "spectate.inc").read_text():
         problems.append("spectate.inc: the fire log no longer says where the quiet bot's thought stopped")
     return problems

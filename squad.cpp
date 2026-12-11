@@ -743,6 +743,7 @@ struct Member {
     unsigned long nowhereSince = 0;
     unsigned long hideUntil = 0;      // cover: until then it stays out of its opponent's sight (Hides)
     uint32_t hideTarget = 0;          // ... the opponent it hides from
+    float hideTargetAt = 0;           // ... and how far off they were when it set off to hide (Hides: closing in)
     bool hideEvades = false;          // ... out of an unseen shooter's line (situation 3), or to cover in a fight: its health does not end it
     Spot hideFrom;                    // ... where it stood before, and steps out to again
     bool hideStraight = false;        // ... and whether the way between the two is a straight one
@@ -963,6 +964,7 @@ struct Squad {
     int ducksSeen = 0;           // ... and how many of those waiting the game said had ducked
     int coverOpenSkipped = 0;    // healthy bots' cover in a fight passed over: no wall at the place out of sight
     int hideWhy[5] = {};  // why bots left a place out of sight (HideWhy)
+    int hideMeets = 0;    // ... of them, to meet an opponent closing in on it (Hides)
     bool summed = false;         // the log has this match's summary (Summary)
     int routeOrders = 0, routeMoved = 0, routeStood = 0;  // point route orders in this match; those looked at again that moved the bot, or left it standing
     bool routeTaskOff = false;                            // ... the game's point route does not move bodies here: straight orders
@@ -4327,6 +4329,12 @@ const float kCoverStepThere = 0.3f;         // a step up to the cover's wall is 
 // Cover in a fight whatever its health (GoesToHide): players reload behind cover and break the line of a shooter who
 // hits them from afar. Once per reload and once per hit the dice say whether this bot does, per skill in a hundred.
 const float kCoverFightFrom = 9.0f;  // only with the opponent at least this far
+// Hiding while the one it hides from walks up on it (review 21, r515c: Calla crouched behind a container 6 s as the
+// shooter came from 16 m to 6 m round its open side, gun quiet, and died there): a player meets them with the gun up
+// before they are on top of it. Out of hiding once they are within kHideMeets and kHideClosed nearer than when it hid.
+// Lab word oldambush: as before (only within kHideBreak), and blindfire as before (cover.inc).
+const float kHideMeets = 10.0f, kHideClosed = 4.0f;
+const int kHideMeetsLogged = 12;
 const int kReloadCoverPct[] = {0, 15, 30, 45, 55, 60};
 const int kHitCoverPct[] = {0, 10, 20, 30, 40, 45};
 const int kHolderCoverPct = 80;      // a corridor holder
@@ -4629,6 +4637,7 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
     member.hideEvades = unseen || fightCover;
     member.tk.coverStepped = 0;
     member.hideTarget = target;
+    member.hideTargetAt = member.lastDistance;
     member.hideFrom = here;
     member.hideStraight = straight;
     member.moveFrom = here;
@@ -4661,9 +4670,15 @@ bool Hides(void* thread, Member& member, uint32_t handle, const Spot& here, uint
     // bot's health came back over kHideWell before its first chance to fire blind. CoverKeeps holds it there.)
     const bool healed = !member.hideEvades && Well(member.health) >= (CoverLover(member) ? kHolderWell : kHideWell) && !CoverKeeps(member, now),
                near = member.lastDistance < kHideBreak && target == member.hideTarget;
-    if (other || now >= member.hideUntil || healed || near || found) {
-        const HideWhy why = healed ? HideWhy::Healed : found ? HideWhy::Seen : near ? HideWhy::Near : other ? HideWhy::Other : HideWhy::TimeUp;
+    const bool meets = !near && target == member.hideTarget && member.lastDistance <= kHideMeets &&
+                       member.lastDistance + kHideClosed <= member.hideTargetAt && !LabOption("oldambush");
+    if (other || now >= member.hideUntil || healed || near || meets || found) {
+        const HideWhy why = healed ? HideWhy::Healed : found ? HideWhy::Seen : near || meets ? HideWhy::Near : other ? HideWhy::Other : HideWhy::TimeUp;
         ++g.hideWhy[(int)why];
+        if (meets && !healed && !found && ++g.hideMeets <= kHideMeetsLogged) {
+            Log("squad: %s comes out to meet the player in slot %u closing in on its hiding place (%.0f m, %.0f m when it hid)", member.name,
+                (unsigned)target, member.lastDistance, member.hideTargetAt);
+        }
         // Out again to fire, the way it came, when the opponent is still where they were; else it fights from here.
         const bool out = target == member.hideTarget && !member.lastClear && member.lastDistance >= kHideBreak && member.hideStraight &&
                          BetweenFlat(here, member.moveTo) <= kMoveThere;
