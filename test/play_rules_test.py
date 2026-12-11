@@ -218,6 +218,8 @@ def check() -> list[str]:
         problems.append("tour.cpp: a lab run can no longer pin its map (lab word mapN); each run's first map is random again")
     if "kSetPedToRagdoll, handle, kFrozenFallMs" not in squad or "member.putSpot = *to, member.putAt = now" not in squad:
         problems.append("squad.cpp: a frozen body (arms spread, no gun) is put back where it appeared again and again for minutes (r504c, r507c)")
+    if "MindHideFire(thread, member, handle, targetHandle, firesWithin, now);" not in squad:
+        problems.append("squad.cpp: a bot hiding with its opponent in plain sight keeps its gun quiet again (r509c: 391 of 638 quiet frames)")
     if "its thought stops after %s" not in (ROOT / "spectate.inc").read_text():
         problems.append("spectate.inc: the fire log no longer says where the quiet bot's thought stopped")
     return problems

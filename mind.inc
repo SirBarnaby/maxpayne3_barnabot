@@ -742,6 +742,7 @@ bool RunBullet(void* thread, Member& member, uint32_t handle, uint32_t targetHan
 
 // One shot of a running bot's gun, when its time has come: the game's own fire command while that is seen to fire
 // (its sound, its flash, its bullet), else a real bullet; the magazine counts down and is reloaded on the run.
+void MindShootAt(void* thread, Member& member, uint32_t handle, uint32_t whom, unsigned long now);
 void MindRunFire(void* thread, Member& member, uint32_t handle, unsigned long now) {
     Mind& mi = member.mi;
     // (A spray at someone it does not see is suppressing fire where the shots came from: situation 3, RunBullet.)
@@ -758,6 +759,12 @@ void MindRunFire(void* thread, Member& member, uint32_t handle, unsigned long no
         Held(mi, kHeldLeg);
         return;
     }
+    MindShootAt(thread, member, handle, mi.legWhom, now);
+}
+
+// One round at `whom` when the gun's rate allows and its gun is on them (the leg's fire, and the fire while it hides).
+void MindShootAt(void* thread, Member& member, uint32_t handle, uint32_t whom, unsigned long now) {
+    Mind& mi = member.mi;
     if (mi.magLeft <= 0) mi.magLeft = MagSize(member);
     const bool weakest = member.skill == kSkills;
     if (weakest && mi.burstLeft <= 0) mi.burstLeft = kWeakBurstFrom + (int)Dice(kWeakBurstTo - kWeakBurstFrom + 1);
@@ -767,7 +774,7 @@ void MindRunFire(void* thread, Member& member, uint32_t handle, unsigned long no
         // (Its gun not on them yet, the body still turning: no round leaves the magazine, and the shot is looked at again
         // once the body could have turned onto them.)
         unsigned long retryMs = kGunNotOnMs;
-        if (!RunBullet(thread, member, handle, mi.legWhom, now, &retryMs)) {
+        if (!RunBullet(thread, member, handle, whom, now, &retryMs)) {
             mi.nextShotAt = now + retryMs;
             return;
         }
@@ -1145,7 +1152,8 @@ void LookLog() {
     marks[0] = 0;
     for (int k = 0; k < m.quietMarkKinds && used < (int)sizeof marks - 80; ++k)
         used += std::snprintf(marks + used, sizeof marks - used, "%s%s %lu", k ? ", " : "", m.quietMarks[k].mark, m.quietMarks[k].ms);
-    Log("squad: look: shooting with no leg and no hold, by where the thought stopped: %s", marks);
+    Log("squad: look: shooting with no leg and no hold, by where the thought stopped: %s; %d round(s) fired while hiding, %d in all", marks,
+        m.hideShots, m.shotsDriven);
 }
 
 void MindFrame(void* thread, unsigned long now) {
@@ -1250,6 +1258,24 @@ void MindFight(void* thread, Member& member, uint32_t handle, const Spot& here, 
     if (goingOn && !nowhere && !stalled && !noticed && !hitStanding && !heldLong && now < mi.legUntil && !(mi.leg == kLegMove && BetweenFlat(here, mi.legTo) <= kMoveThere)) return;
     MindEndLeg(thread, member, handle, here, now);
     MindStartLeg(thread, member, handle, here, target, targetHandle, now);
+}
+
+// Hiding, or on its way to hide (Hides: aimed at them, crouched at its place or walking there), with the opponent in
+// plain sight within its gun's reach: it fires at them as it goes, as a player falling back does, instead of a quiet gun.
+// r509c: hiding was the commonest stop of a quiet gun with a target in sight and no hold (391 of 638 frames, the quiet
+// ruler). Lab word quiethide: as before.
+void MindHideFire(void* thread, Member& member, uint32_t handle, uint32_t targetHandle, float reach, unsigned long now) {
+    Mind& mi = member.mi;
+    if (LabOption("quiethide") || !member.lastClear || member.lastDistance > reach || now < member.holdUntil || mi.leg != kLegNone) return;
+    if (mi.trackWhom != targetHandle) {
+        mi.trackWhom = targetHandle, mi.trackSince = now;
+        return;  // (its aim settles first: MindSure)
+    }
+    if (now < mi.reloadUntil || now < mi.nextShotAt) return;
+    if (now - mi.trackSince < MindOf(member).settleMs / 2) return;
+    const int before = g.mi.shotsDriven;
+    MindShootAt(thread, member, handle, targetHandle, now);
+    if (g.mi.shotsDriven > before) ++g.mi.hideShots;
 }
 
 // Hit: by whom (the game keeps who damaged a body last), whether it saw them, and whether it has been hit hard
