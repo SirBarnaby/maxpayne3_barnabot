@@ -957,7 +957,7 @@ struct Squad {
     int engages = 0;  // fights taken on at sight before hiding, cover or holding (Engages)
     int trapsLeft = 0;  // dead ends a bot found by its stops and left (Trapped)
     bool hitLog = false;  // lab word hitlog (set beside fireLog)
-    int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, climbsGivenUp = 0, climbsSkipped = 0, frozenLogs = 0, frozenFalls = 0, hangTries = 0, openRuns = 0, gunLinesGivenUp = 0, badStartsSkipped = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
+    int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, climbsGivenUp = 0, climbsSkipped = 0, frozenLogs = 0, frozenFalls = 0, hangTries = 0, outgunned = 0, openRuns = 0, gunLinesGivenUp = 0, badStartsSkipped = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
                                                               // throws whose stay a hit ended
     int coverFights = 0, coverReloads = 0;  // ... bots sent to cover in a fight while healthy (of them, to reload)
     int ducksSeen = 0;           // ... and how many of those waiting the game said had ducked
@@ -4332,7 +4332,7 @@ const int kHitCoverPct[] = {0, 10, 20, 30, 40, 45};
 const int kHolderCoverPct = 80;      // a corridor holder
 const int kCoverFightsLogged = 8;    // the first of a match each get a line (lab word coverlog: all)
 const unsigned long kHitCoverWithinMs = 1500;
-const unsigned long kOpenRunGapMs = 15000;  // seen from beyond its reach: out of sight at most this often (Think)
+const unsigned long kOpenRunGapMs = 15000, kOutgunnedHitMs = 1000, kOutgunnedGapMs = 4000;  // seen from beyond its reach: out of sight at most this often (Think)
 const int kOpenRunsLogged = 40;
 const unsigned long kCoverFightMs[] = {2500, 3000, 3500, 4000, 4500, 5000};  // it waits there at least this long
 static_assert(std::size(kReloadCoverPct) == kSkillCount && std::size(kHitCoverPct) == kSkillCount && std::size(kCoverFightMs) == kSkillCount,
@@ -5159,8 +5159,17 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     // with a short gun does, instead of a run at them across open ground. Review 15 (r450c): Vega sprinted at opponents
     // in view from 33 to 53 m with an Uzi, was hit 3 or 4 times before a shot, and went 0 and 9. Once per kOpenRunGapMs.
     // Lab word openrun: as before.
+    // (Hit by that opponent just now, out-gunned at that range: out of their sight at once, not up to 15 s later. Blind
+    // review 21, r515c: Vega with a sawn-off took nine hits from 28 m on a catwalk, closing in along a learned route with
+    // the gun quiet, before it went for cover. Lab word oldoutgun: the gap as before.)
+    const bool outgunned = member.dm.hitAt && now - member.dm.hitAt < kOutgunnedHitMs && member.mi.whoHit == target &&
+                           member.lastDistance > firesWithin * kAnswerReachTimes && !LabOption("oldoutgun");
     if (!fights && !g.runAndStun && member.lastClear && member.lastDistance > firesWithin && member.lastDistance >= kCoverFightFrom &&
-        now - member.openRunAt >= kOpenRunGapMs && !member.hideUntil && !LabOption("openrun") && Call(thread, kHasPedClearLosToPed, targetHandle, handle).Bool()) {
+        now - member.openRunAt >= (outgunned ? kOutgunnedGapMs : kOpenRunGapMs) && !member.hideUntil && !LabOption("openrun") &&
+        (outgunned || Call(thread, kHasPedClearLosToPed, targetHandle, handle).Bool())) {
+        if (outgunned && ++g.outgunned <= kOpenRunsLogged)
+            Log("squad: %s is hit by the player in slot %u from %.0f m, beyond its gun's reach: out of their sight at once", member.name, (unsigned)target,
+                member.lastDistance);
         member.openRunAt = now;
         member.mi.coverOwedUntil = now + kHitCoverWithinMs;
         member.mi.coverForReload = false;

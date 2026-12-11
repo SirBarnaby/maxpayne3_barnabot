@@ -218,6 +218,8 @@ def check() -> list[str]:
         problems.append("tour.cpp: a lab run can no longer pin its map (lab word mapN); each run's first map is random again")
     if "kSetPedToRagdoll, handle, kFrozenFallMs" not in squad or "member.putSpot = *to, member.putAt = now" not in squad:
         problems.append("squad.cpp: a frozen body (arms spread, no gun) is put back where it appeared again and again for minutes (r504c, r507c)")
+    if "(outgunned ? kOutgunnedGapMs : kOpenRunGapMs)" not in squad:
+        problems.append("squad.cpp: a bot hit from beyond its gun's reach walks on into the fire for up to 15 s again (review 21, Vega nine hits)")
     if "if (Hangs(thread, member, handle, now)) return;" not in squad:
         problems.append("squad.cpp: a body held 'in the air' after a fall stands frozen, arms spread, until it dies again (r504c, r507c, r512c)")
     if "MindHideFire(thread, member, handle, targetHandle, firesWithin, now);" not in squad:
