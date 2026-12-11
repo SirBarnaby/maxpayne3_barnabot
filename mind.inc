@@ -1128,6 +1128,15 @@ void LookSample(void* thread, Member& member, uint32_t handle) {
     }
     m.lookWallBy[k].ms += kLookSampleMs;
 }
+// Lab ruler: one more frame for `mark` in a tally of up to 12 kinds.
+void LookCount(MindMatch::LookBy (&by)[12], int& kinds, const char* mark) {
+    int k = 0;
+    while (k < kinds && std::strcmp(by[k].mark, mark) != 0) ++k;
+    if (k >= 12) return;
+    if (k == kinds) ++kinds, by[k].mark = mark;
+    ++by[k].ms;
+}
+
 void LookLog() {
     const MindMatch& m = g.mi;
     if (!m.lookStillMs) return;
@@ -1154,6 +1163,11 @@ void LookLog() {
         used += std::snprintf(marks + used, sizeof marks - used, "%s%s %lu", k ? ", " : "", m.quietMarks[k].mark, m.quietMarks[k].ms);
     Log("squad: look: shooting with no leg and no hold, by where the thought stopped: %s; %d round(s) fired while hiding, %d in all", marks,
         m.hideShots, m.shotsDriven);
+    used = 0;
+    marks[0] = 0;
+    for (int k = 0; k < m.quietHoldKinds && used < (int)sizeof marks - 80; ++k)
+        used += std::snprintf(marks + used, sizeof marks - used, "%s%s %lu", k ? ", " : "", m.quietHolds[k].mark, m.quietHolds[k].ms);
+    Log("squad: look: quiet frames under a hold, by what set it: %s", marks);
 }
 
 void MindFrame(void* thread, unsigned long now) {
@@ -1190,15 +1204,11 @@ void MindFrame(void* thread, unsigned long now) {
                 Held(mi, kHeldNotFighting);
                 // (Lab ruler: why the gun is quiet with the target in sight: no leg while shooting, or which doing.)
                 ++g.mi.quietBy[mi.leg == kLegNone && member.doing == Doing::Shooting ? 0 : 1 + (int)member.doing];
-                if (member.holdUntil > now) ++g.mi.quietHeld;
-                else if (mi.leg == kLegNone && member.doing == Doing::Shooting) {  // (by where the last thought stopped)
-                    MindMatch& m = g.mi;
-                    int k = 0;
-                    while (k < m.quietMarkKinds && std::strcmp(m.quietMarks[k].mark, member.thoughtMark) != 0) ++k;
-                    if (k < 12) {
-                        if (k == m.quietMarkKinds) ++m.quietMarkKinds, m.quietMarks[k].mark = member.thoughtMark;
-                        ++m.quietMarks[k].ms;
-                    }
+                if (member.holdUntil > now) {
+                    ++g.mi.quietHeld;
+                    LookCount(g.mi.quietHolds, g.mi.quietHoldKinds, member.holdWhy);  // (by what set the hold)
+                } else if (mi.leg == kLegNone && member.doing == Doing::Shooting) {  // (by where the last thought stopped)
+                    LookCount(g.mi.quietMarks, g.mi.quietMarkKinds, member.thoughtMark);
                 }
                 if (member.weapon && member.lastDistance > member.weapon->range * member.tk.rangeTimes) ++g.mi.quietFar;
             }

@@ -161,7 +161,9 @@ struct MindMatch {
     int lookWallKinds = 0;
     int quietBy[11] = {}, quietHeld = 0, quietFar = 0;
     LookBy quietMarks[12] = {};  // ... shooting with no leg and no hold: frames by where the last thought stopped
-    int quietMarkKinds = 0;  // frames with the target in sight and no fight: by doing (0: shooting with no leg)
+    int quietMarkKinds = 0;
+    LookBy quietHolds[12] = {};  // ... under a hold: frames by what set the hold (holdWhy)
+    int quietHoldKinds = 0;  // frames with the target in sight and no fight: by doing (0: shooting with no leg)
     bool tapOff = false;
     MindWay way = kWayRunGun;           // the way in use
     bool wayJudged[kWayCount] = {};
