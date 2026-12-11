@@ -1091,7 +1091,7 @@ bool RollFrom(void* thread, Member& member, uint32_t handle, const Spot& here, c
     kit.rollByAnim = byAnim;
     ++g.tk.rolls;
     LabShowcase(member, kShowRoll, now);
-    member.holdUntil = now + (byAnim ? kAnimRollTakesMs : kRollTakesMs);
+    member.holdUntil = now + (byAnim ? kAnimRollTakesMs : kRollTakesMs), member.holdWhy = "(byAnim ? kAnimRollTakesMs : kRollTakesMs)";
     member.lastOrder = 0;
     return true;
 }
@@ -1118,7 +1118,7 @@ bool ToolkitGrapple(void* thread, Member& member, uint32_t handle, uint32_t targ
     kit.grappleWhom = target;
     kit.grappleFrom = targetHealth;
     ++g.tk.grapples;
-    member.holdUntil = now + kGrappleTakesMs;
+    member.holdUntil = now + kGrappleTakesMs, member.holdWhy = "kGrappleTakesMs";
     member.lastMelee = member.lastOrder = now;
     return true;
 }

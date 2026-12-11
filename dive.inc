@@ -257,7 +257,7 @@ bool ToolkitDive(void* thread, Member& member, uint32_t handle, const Spot& here
     // dive all the same.
     kit.adrenaline = std::max(0.0f, kit.adrenaline - kDiveAdrenaline);
     kit.rollAt = now;
-    member.holdUntil = now + kDiveHoldMost;
+    member.holdUntil = now + kDiveHoldMost, member.holdWhy = "kDiveHoldMost";
     member.lastOrder = 0;
     ++tk.dives;
     member.mi.forceDiveUntil = 0;

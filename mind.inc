@@ -917,7 +917,7 @@ void BulletClockFrame(void* thread, unsigned long now) {
             if (far < kClockFrom || far > kClockTo || !ClearSight(thread, member.slot, handle, 0, player)) continue;
             MindEndLeg(thread, member, handle, here, now);
             Call(thread, kTaskAimGunAtPed, handle, player, (int)holdMs, 0);
-            member.holdUntil = now + holdMs;
+            member.holdUntil = now + holdMs, member.holdWhy = "holdMs";
             member.lastOrder = now;
             c.slot = member.slot, c.handle = handle, c.far = far;
             c.phase = BulletClock::kTurning, c.phaseAt = now;
@@ -1058,7 +1058,7 @@ void MindTurnStart(void* thread, Member& member, uint32_t handle, uint32_t who, 
     // knocked over; the fight's next leg starts once the turn has had its moment.
     if (LabOption("turntask") && off > kTurnTaskFrom && member.tk.diveStep == kDiveNone && !member.carryUntil && !Call(thread, kIsPedRagdoll, handle, 0).Bool()) {
         Call(thread, kTaskTurnPedToFacePed, handle, whom, (int)kTurnTaskMs, 0);
-        member.holdUntil = std::max(member.holdUntil, now + kTurnTaskHoldMs);
+        member.holdUntil = std::max(member.holdUntil, now + kTurnTaskHoldMs), member.holdWhy = "kTurnTaskHoldMs";
         member.lastOrder = now;
         mi.legUntil = 0;
         ++g.mi.turnTasks;

@@ -808,6 +808,7 @@ struct Member {
     unsigned long movedAt = 0;    // when it was last seen moving
     int stalls = 0;               // how often in a row it got nowhere, whatever it tried
     unsigned long holdUntil = 0;  // no new order before then (a jump is under way)
+    const char* holdWhy = "";     // what set holdUntil last (the fire log names it)
     Spot spawnSpot;               // where the present body appeared
     bool spawnKnown = false;
     unsigned long lyingSince = 0;  // knocked over and not up again yet
@@ -1816,7 +1817,7 @@ bool ThrowGrenade(void* thread, Member& member, uint32_t handle, const Spot& her
         ++g.mi.throwTurns;
         AimAt(thread, member, handle, there, now);
         member.lastOrder = now;
-        member.holdUntil = now + kThrowTurnMs;
+        member.holdUntil = now + kThrowTurnMs, member.holdWhy = "kThrowTurnMs";
         return true;
     }
     if (!ThrowCanGetThere(handle, place)) {
@@ -1843,7 +1844,7 @@ bool ThrowGrenade(void* thread, Member& member, uint32_t handle, const Spot& her
     threwAt = now;
     LabShowcase(member, kShowGrenade, now);
     member.lastOrder = now;
-    member.holdUntil = member.throwStayUntil = now + byAnim + stays;
+    member.holdUntil = member.throwStayUntil = now + byAnim + stays, member.holdWhy = "a throw and its stay";
     if (!byAnim) Call(thread, kTaskShootAtPed, handle, targetHandle, (int)stays, kFiringPattern, 1, 0, 0);
     return true;
 }
@@ -2714,7 +2715,7 @@ bool TurnsToClimb(void* thread, Member& member, uint32_t handle, const Spot& her
     if (FacingOff(thread, handle, here, to) <= kFaceCone) return false;
     Call(thread, kTaskGoStraightToCoord, handle, to.x, to.y, to.z, 2, 20000);
     member.lastOrder = now;
-    member.holdUntil = now + kTurnToClimbMs;
+    member.holdUntil = now + kTurnToClimbMs, member.holdWhy = "kTurnToClimbMs";
     return true;
 }
 
@@ -2772,7 +2773,7 @@ bool Vault(void* thread, Member& member, uint32_t handle, const Spot& here, unsi
         member.routeNext = member.routeLeg = i;
         member.orderedCount = 0;
         member.lastOrder = now;
-        member.holdUntil = now + kJumpTakesMs;
+        member.holdUntil = now + kJumpTakesMs, member.holdWhy = "kJumpTakesMs";
         return true;
     }
     return false;
@@ -2807,7 +2808,7 @@ bool NavVault(void* thread, Member& member, uint32_t handle, const Spot& here, u
     member.routeLeg = i;
     member.orderedCount = 0;
     member.lastOrder = now;
-    member.holdUntil = now + kNavVaultTakesMs;
+    member.holdUntil = now + kNavVaultTakesMs, member.holdWhy = "kNavVaultTakesMs";
     member.standSince = member.stillSince = member.movedAt = now;
     const int vaults = ++(clip ? g.navVaults : g.navVaultsJumped);
     if (vaults <= 6 || LabOption("vaultlog")) {
@@ -2890,7 +2891,7 @@ bool StepAside(void* thread, Member& member, uint32_t handle, const Spot& here, 
     Call(thread, kTaskGoStraightToCoord, handle, to.x, to.y, to.z, kSlowPace, 3000);
     member.asideAt = now;
     member.lastOrder = now;
-    member.holdUntil = now + kStepAsideMs;
+    member.holdUntil = now + kStepAsideMs, member.holdWhy = "kStepAsideMs";
     member.orderedCount = 0;
     member.legSince = member.standSince = member.moveSince = now;
     ++g.asides;
@@ -2937,7 +2938,7 @@ bool Unstick(void* thread, Member& member, uint32_t handle, bool onRoute, unsign
         Call(thread, kClearPedTasksImmediately, handle);
         if (watched) Call(thread, kTaskGoStraightToCoord, handle, to.x, to.y, to.z, kSlowPace, 5000);
         else SetBodyAt(thread, handle, to, (int)member.slot);
-        if (watched) member.holdUntil = now + kStepAsideMs;
+        if (watched) member.holdUntil = now + kStepAsideMs, member.holdWhy = "kStepAsideMs";
         member.orderedCount = 0;
         member.hopSpot = watched ? here : to;  // (a walk that did not get it away counts as a hop that did not help)
         member.hopAt = now;
@@ -2968,7 +2969,7 @@ bool Unstick(void* thread, Member& member, uint32_t handle, bool onRoute, unsign
         if (climb) Call(thread, kTaskJump, handle, true);
         else Call(thread, kTaskJumpForward, handle);
         member.lastOrder = now;
-        member.holdUntil = now + kJumpTakesMs;
+        member.holdUntil = now + kJumpTakesMs, member.holdWhy = "kJumpTakesMs";
         member.jumpFrom = here;
         member.jumpAt = now;
         member.jumpClimbs = climb;
@@ -3958,7 +3959,7 @@ void NavTrialStep(void* thread, Member& member, uint32_t handle, unsigned long n
         q.navTrialFrom = here, q.navTrialTo = q.places[farthest], q.navTrialSlot = member.slot;
         Call(thread, kClearPedTasksImmediately, handle);
         Call(thread, kTaskFollowNavMeshToCoord, handle, q.navTrialTo.x, q.navTrialTo.y, q.navTrialTo.z, 2, 20000, 0.25f, 0, 0);
-        member.holdUntil = now + 8500, member.lastOrder = now;
+        member.holdUntil = now + 8500, member.holdWhy = "8500", member.lastOrder = now;
         Log("squad: nav trial: regions loaded now: %s; %s is sent by the nav mesh from (%.1f, %.1f, %.1f) to (%.1f, %.1f, %.1f), %.0f m",
             !after.ok ? "no answer" : after.Bool() ? "yes" : "no", member.name, here.x, here.y, here.z, q.navTrialTo.x, q.navTrialTo.y, q.navTrialTo.z,
             Between(here, q.navTrialTo));
@@ -4824,7 +4825,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
                 "%lu s and it backs off to look for another way",
                 member.name, kTrapStops, kTrapNear, kTrapMs / 1000, navShut, walkShut, kTrapShutMs / 1000);
             Call(thread, kTaskGoStraightToCoord, handle, here.x - dx * kTrapBack, here.y - dy * kTrapBack, here.z, 2, 20000);
-            member.holdUntil = now + kTrapBackMs;
+            member.holdUntil = now + kTrapBackMs, member.holdWhy = "kTrapBackMs";
             member.routeLeg = -1;
             member.orderedCount = 0;
             return;
@@ -4893,7 +4894,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
                 Call(thread, kTaskGoStraightToCoord, handle, here.x + (dy * kStepAside + dx * 0.5f) / length, here.y + (-dx * kStepAside + dy * 0.5f) / length,
                      here.z, 3, 20000);
                 member.standSince = now;
-                member.holdUntil = now + kStepAsideMs;
+                member.holdUntil = now + kStepAsideMs, member.holdWhy = "a step aside from a body in its way";
                 member.lastOrder = 0;
                 member.routeLeg = -1;
                 member.orderedCount = 0;
@@ -5813,7 +5814,7 @@ void LabFollow(void* thread, unsigned long now) {
 
 void SquadLabFollow(uint32_t slot, unsigned long now) {
     for (int i = 0; i < g.count; ++i) {
-        if (g.members[i].slot == slot) g.members[i].holdUntil = now + kLabFollowMs;
+        if (g.members[i].slot == slot) g.members[i].holdUntil = now + kLabFollowMs, g.members[i].holdWhy = "kLabFollowMs";
     }
     g_followed = {slot, now + kLabFollowMs, 0};
 }

@@ -266,7 +266,7 @@ void CoverDrillTick(void* thread, uint32_t player, unsigned long now) {
     if (!bot) return;
     const uint32_t handle = BridgeSlotHandle(bot->slot);
     if (!handle || !Living(thread, handle)) return;
-    bot->holdUntil = now + 600;  // (it stands for the pictures)
+    bot->holdUntil = now + 600, bot->holdWhy = "600";  // (it stands for the pictures)
     Watch(thread, player, kWatchFace + bot->slot);
     const unsigned long in = tk.coverDrillAt ? now - tk.coverDrillAt : kDrillClipMs;
     const int shown = tk.coverDrill - 1;
