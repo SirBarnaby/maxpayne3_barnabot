@@ -74,7 +74,7 @@ const uint32_t kGetPlayerId = 0x1CC648EA, kGetPlayerPed = 0x6E31E993, kDoesPedEx
                kIsPedInAir = 0xD0060B64, kHasPedClearLosToSphere = 0x07D2C95F, kIsPedInCombat = 0xFE027CB5,
                kIsPedInMeleeCombat = 0xFD7814A5, kIsPedFleeing = 0x85D813C6, kIsPedRagdoll = 0xC833BBE1, kIsPedGettingUp = 0x320813E6, kSetPedToAnimated = 0x48ED4F81,
                kSetBlockingOfNonTemporaryEvents = 0xDFE34E4A, kReviveInjuredPed = 0x14D3E6E3, kSetPedHealth = 0x0A325D05,
-               kClearPedTasksImmediately = 0xBC045625;
+               kClearPedTasksImmediately = 0xBC045625, kSetPedToRagdoll = 0x83CB5052, kIsPedVaulting = 0xC3169BDA, kIsPedOnFoot = 0xC60D0785;
 
 // Lab aid: the last orders given to each bot's body, written to the log when a bot stands although it was sent
 // somewhere.
@@ -451,6 +451,10 @@ const int kTrailTries = 3;
 // A bot that gets nowhere again and again, whatever it tries, is stuck in the map (in a pit, behind a pile): it first
 // tries a jump forward, later it is put back where its body appeared.
 const int kStallsToClimb = 1, kStallsToJump = 3, kStallsToPutBack = 9;
+// A body stuck again within this time and distance of where it was put back is frozen (Unstick): a short knock-down.
+const unsigned long kFrozenWithinMs = 120000;
+const float kFrozenNear = 5.0f;
+const int kFrozenFallMs = 600;
 const float kStraightToGoal = 25.0f;  // a goal without a known way is walked to in a straight line only from this near
 const float kFallBackWithin = 15.0f;  // a body fallen out of the map goes back to a walked place this near
 const float kFellBelow = 25.0f;  // this far under the lowest place where a body appeared is under the map
@@ -817,6 +821,8 @@ struct Member {
     bool adopted = false;         // taken over from an earlier load of this library: its body did not just appear
     unsigned long moveSince = 0;  // since when it has been closing in the present way
     Spot hopSpot;                 // where the last wedge rescue set it down, when, and how many in a row
+    Spot putSpot;                 // where it was last put back (stuck check) and when: a body stuck there again is frozen
+    unsigned long putAt = 0;
     unsigned long hopAt = 0;
     int hops = 0;
     bool careful = false;         // after getting stuck on a route: point by point, no straight stretches
@@ -949,7 +955,7 @@ struct Squad {
     int engages = 0;  // fights taken on at sight before hiding, cover or holding (Engages)
     int trapsLeft = 0;  // dead ends a bot found by its stops and left (Trapped)
     bool hitLog = false;  // lab word hitlog (set beside fireLog)
-    int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, climbsGivenUp = 0, climbsSkipped = 0, openRuns = 0, gunLinesGivenUp = 0, badStartsSkipped = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
+    int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, climbsGivenUp = 0, climbsSkipped = 0, frozenLogs = 0, frozenFalls = 0, openRuns = 0, gunLinesGivenUp = 0, badStartsSkipped = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
                                                               // throws whose stay a hit ended
     int coverFights = 0, coverReloads = 0;  // ... bots sent to cover in a fight while healthy (of them, to reload)
     int ducksSeen = 0;           // ... and how many of those waiting the game said had ducked
@@ -3005,13 +3011,39 @@ bool Unstick(void* thread, Member& member, uint32_t handle, bool onRoute, unsign
         return true;
     }
     if (member.stalls < kStallsToPutBack) return false;
+    // Stuck again where it was put back a little earlier: the body itself is frozen (r504c Rook 200 s, r507c Quinn 120 s
+    // with arms spread and no gun in hand after a fall, put back again and again, freed only by death). The game's
+    // knock-down resets it: a short fall, then it gets up the game's way (the lying check above asks for that).
+    const bool frozen = member.putAt && now - member.putAt <= kFrozenWithinMs && Between(here, member.putSpot) <= kFrozenNear;
+    if (frozen || member.putAt == 0 || LabOption("freezelog")) {
+        if (++g.frozenLogs <= 30)
+            Log("squad: %s is stuck at (%.1f, %.1f, %.1f)%s; body: %s%s%s%s%s, speed %.1f", member.name, here.x, here.y, here.z,
+                frozen ? ", where it was put back a moment ago (frozen)" : "", Call(thread, kIsPedInAir, handle).Bool() ? "in the air " : "",
+                Call(thread, kIsPedRagdoll, handle, 0).Bool() ? "ragdoll " : "", Call(thread, kIsPedGettingUp, handle).Bool() ? "getting up " : "",
+                Call(thread, kIsPedVaulting, handle).Bool() ? "vaulting " : "", Call(thread, kIsPedOnFoot, handle).Bool() ? "on foot" : "not on foot",
+                Call(thread, kGetPedSpeed, handle).Float());
+    }
+    if (frozen && !LabOption("oldfreeze")) {
+        Call(thread, kClearPedTasksImmediately, handle);
+        Call(thread, kSetPedToRagdoll, handle, kFrozenFallMs, kFrozenFallMs, 0, 0, 0, 0, 0);
+        ++g.frozenFalls;
+        Log("squad: %s is frozen where it was put back and is knocked down to free it (%d so far)", member.name, g.frozenFalls);
+        member.putAt = 0;
+        member.stalls = 0;
+        member.routeCount = 0;
+        member.doing = Doing::Nothing;
+        member.target = kSlots;
+        member.progressAt = 0;
+        member.movedAt = now;
+        return true;
+    }
     // Whatever the body is caught in is cut off (one stood "getting up" for minutes after a knock-down). Then it is
     // put where its body appeared, or, for a body taken over from an earlier build, where any body appeared.
     Call(thread, kClearPedTasksImmediately, handle);
     const Spot* to = member.spawnKnown ? &member.spawnSpot : g.placeCount ? &g.places[Dice(g.placeCount)] : nullptr;
     Log("squad: %s was stuck at (%.1f, %.1f, %.1f) and is %s", member.name, here.x, here.y, here.z,
         to ? "put back where a body appeared" : "freed from what it was doing");
-    if (to) SetBodyAt(thread, handle, *to, (int)member.slot);
+    if (to) SetBodyAt(thread, handle, *to, (int)member.slot), member.putSpot = *to, member.putAt = now;
     member.stalls = 0;
     member.routeCount = 0;
     member.doing = Doing::Nothing;

@@ -216,6 +216,8 @@ def check() -> list[str]:
         problems.append("dive.inc: a bot takes 1.3 to 1.6 s to get up from a shootdodge again")
     if 'snprintf(word, sizeof word, "map%d", i);' not in (ROOT / "tour.cpp").read_text():
         problems.append("tour.cpp: a lab run can no longer pin its map (lab word mapN); each run's first map is random again")
+    if "kSetPedToRagdoll, handle, kFrozenFallMs" not in squad or "member.putSpot = *to, member.putAt = now" not in squad:
+        problems.append("squad.cpp: a frozen body (arms spread, no gun) is put back where it appeared again and again for minutes (r504c, r507c)")
     if "its thought stops after %s" not in (ROOT / "spectate.inc").read_text():
         problems.append("spectate.inc: the fire log no longer says where the quiet bot's thought stopped")
     return problems
