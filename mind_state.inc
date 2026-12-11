@@ -33,6 +33,7 @@ struct Mind {
     uint32_t forcedFrame = 0;
     unsigned long legSpeedAt = 0;       // run and gun: the last look at the body's speed on this leg
     bool legStraight = false;           // ... whether the aiming task was told to go straight (not by the game's routes)
+    bool legAds = false;                // ... whether that leg walks down the sights (slow; a hit ends it: MindFight)
     bool legQuiet = false;              // ... whether the aiming task was given no fire of its own (AimQuiet)
     bool legFromCrouch = false;         // ... whether it began crouched (the body stands up first)
     bool legSteady = false;             // a standing leg aimed from a crouch at an opponent that has not noticed it
@@ -190,7 +191,7 @@ struct MindMatch {
     // The rework's situations: aimed shots from a crouch at an opponent that had not noticed the bot (2; cut short when
     // it did), ways out of the line of someone unseen who hit it (3), and turns to a more urgent opponent among several
     // in sight (5).
-    int unnoticedLegs = 0, steadyCut = 0, standsCutByHit = 0, evadesOwed = 0, urgentSwitches = 0, pushLegs = 0, adsLegs = 0;
+    int unnoticedLegs = 0, steadyCut = 0, standsCutByHit = 0, adsCutByHit = 0, evadesOwed = 0, urgentSwitches = 0, pushLegs = 0, adsLegs = 0;
     // The aim model (M4): its bullets, the sum of their errors over a steady one's, of the opponents' speeds across the
     // line of fire, and of the bots' own speeds; bullets aimed at the head, thrown off by a turn back, by a hit just
     // taken, fired at an opponent out of sight (suppressing); reactions to a new opponent (and their time), of them
