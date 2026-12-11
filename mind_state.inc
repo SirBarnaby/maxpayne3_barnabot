@@ -177,7 +177,6 @@ struct MindMatch {
     // whether real bullets are fired instead (the game's command fired nothing), reloads; hits each way of fighting
     // landed (the hit bot's attacker was on such a leg).
     uint32_t frame = 0;
-    int hideShots = 0;  // rounds fired while hiding or on its way to hide (MindHideFire)
     int shotsDriven = 0, forceTried = 0, forceSeen = 0, bulletsFired = 0, reloads = 0, nowhereCut = 0;
     bool runBullets = false;
     // Run and gun's speed (the aiming task's run, pace 3): the sum of the looks at it (quietLooks counts them).

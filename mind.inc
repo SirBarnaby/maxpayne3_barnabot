@@ -1161,8 +1161,7 @@ void LookLog() {
     marks[0] = 0;
     for (int k = 0; k < m.quietMarkKinds && used < (int)sizeof marks - 80; ++k)
         used += std::snprintf(marks + used, sizeof marks - used, "%s%s %lu", k ? ", " : "", m.quietMarks[k].mark, m.quietMarks[k].ms);
-    Log("squad: look: shooting with no leg and no hold, by where the thought stopped: %s; %d round(s) fired while hiding, %d in all", marks,
-        m.hideShots, m.shotsDriven);
+    Log("squad: look: shooting with no leg and no hold, by where the thought stopped: %s; %d round(s) in all", marks, m.shotsDriven);
     used = 0;
     marks[0] = 0;
     for (int k = 0; k < m.quietHoldKinds && used < (int)sizeof marks - 80; ++k)
@@ -1268,24 +1267,6 @@ void MindFight(void* thread, Member& member, uint32_t handle, const Spot& here, 
     if (goingOn && !nowhere && !stalled && !noticed && !hitStanding && !heldLong && now < mi.legUntil && !(mi.leg == kLegMove && BetweenFlat(here, mi.legTo) <= kMoveThere)) return;
     MindEndLeg(thread, member, handle, here, now);
     MindStartLeg(thread, member, handle, here, target, targetHandle, now);
-}
-
-// Hiding, or on its way to hide (Hides: aimed at them, crouched at its place or walking there), with the opponent in
-// plain sight within its gun's reach: it fires at them as it goes, as a player falling back does, instead of a quiet gun.
-// r509c: hiding was the commonest stop of a quiet gun with a target in sight and no hold (391 of 638 frames, the quiet
-// ruler). Lab word quiethide: as before.
-void MindHideFire(void* thread, Member& member, uint32_t handle, uint32_t targetHandle, float reach, unsigned long now) {
-    Mind& mi = member.mi;
-    if (LabOption("quiethide") || !member.lastClear || member.lastDistance > reach || now < member.holdUntil || mi.leg != kLegNone) return;
-    if (mi.trackWhom != targetHandle) {
-        mi.trackWhom = targetHandle, mi.trackSince = now;
-        return;  // (its aim settles first: MindSure)
-    }
-    if (now < mi.reloadUntil || now < mi.nextShotAt) return;
-    if (now - mi.trackSince < MindOf(member).settleMs / 2) return;
-    const int before = g.mi.shotsDriven;
-    MindShootAt(thread, member, handle, targetHandle, now);
-    if (g.mi.shotsDriven > before) ++g.mi.hideShots;
 }
 
 // Hit: by whom (the game keeps who damaged a body last), whether it saw them, and whether it has been hit hard

@@ -5181,7 +5181,6 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     if (Hides(thread, member, handle, here, target, targetHandle, now) ||
         (!g.runAndStun && !fights && GoesToHide(thread, member, handle, here, target, targetHandle, now))) {
         ToolkitStand(thread, member, handle);
-        MindHideFire(thread, member, handle, targetHandle, firesWithin, now);
         member.doing = Doing::Shooting;
         member.target = target;
         return;
