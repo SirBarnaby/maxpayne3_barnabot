@@ -2727,9 +2727,19 @@ const int kVaultLooksAhead = 3;  // route points looked at, from the one walked 
 // A climb or a vault goes the way the body faces. A body that faces elsewhere is first sent straight at the far side
 // for a moment, so that the game turns it at its own pace (never a heading set outright: gun.inc). True while it turns.
 const unsigned long kTurnToClimbMs = 350;
+// (The turn's walk order goes to a point kClimbTurnFar out the climb's way, on the bot's own floor: a point on the ledge
+// itself, 0.5 to 1.6 m off and up to 1.4 m up, is reached at once by the game's walk, which then never turns the body;
+// 5 to 12 climbs a match were given up "turned toward it for 2.5 s and does not face it", the bot nose to the ledge,
+// r483c-r492c, review 20 Vega 4:34-4:40. Lab word nearclimb: the ledge point itself.)
+const float kClimbTurnFar = 4.0f;
 bool TurnsToClimb(void* thread, Member& member, uint32_t handle, const Spot& here, const Spot& to, unsigned long now) {
     if (FacingOff(thread, handle, here, to) <= kFaceCone) return false;
-    Call(thread, kTaskGoStraightToCoord, handle, to.x, to.y, to.z, 2, 20000);
+    Spot toward = to;
+    if (!LabOption("nearclimb")) {
+        LookPoint(HeadingTo(here, to), here.x, here.y, &toward.x, &toward.y, kClimbTurnFar);
+        toward.z = here.z;
+    }
+    Call(thread, kTaskGoStraightToCoord, handle, toward.x, toward.y, toward.z, 2, 20000);
     member.lastOrder = now;
     member.holdUntil = now + kTurnToClimbMs, member.holdWhy = "kTurnToClimbMs";
     return true;
@@ -2739,7 +2749,7 @@ bool TurnsToClimb(void* thread, Member& member, uint32_t handle, const Spot& her
 // order every thought, so its thought never got past the climb: no stuck check, no target, no shot), and r401c, 42 s
 // still in a corner while it was shot dead. Lab word climbturn: as before.
 const unsigned long kTurnToClimbMostMs = 2500, kNoClimbMs = 30000, kClimbTurnGapMs = 1500;  // (turns further apart: a new try)
-bool ClimbGivenUp(Member& member, const Spot& to, unsigned long now) {
+bool ClimbGivenUp(Member& member, const Spot& here, const Spot& to, unsigned long now) {
     if (now < member.noClimbUntil && Between(to, member.noClimbAt) < 0.5f) return true;
     if (LabOption("climbturn")) return false;
     const bool goesOn = member.climbTurnSince && Between(to, member.climbTurnTo) <= 0.3f && now - member.climbTurnAt <= kClimbTurnGapMs;
@@ -2749,8 +2759,8 @@ bool ClimbGivenUp(Member& member, const Spot& to, unsigned long now) {
         return false;
     }
     if (now - member.climbTurnSince < kTurnToClimbMostMs) return false;
-    Log("squad: %s gives up the climb at (%.1f, %.1f, %.1f): it has turned toward it for %.1f s and does not face it", member.name, to.x, to.y, to.z,
-        (float)(now - member.climbTurnSince) / 1000.0f);
+    Log("squad: %s gives up the climb at (%.1f, %.1f, %.1f), %.1f m off and %.1f m up: it has turned toward it for %.1f s and does not face it",
+        member.name, to.x, to.y, to.z, BetweenFlat(here, to), to.z - here.z, (float)(now - member.climbTurnSince) / 1000.0f);
     member.noClimbAt = to, member.noClimbUntil = now + kNoClimbMs;
     member.climbTurnSince = 0;
     ++g.climbsGivenUp;
@@ -2765,7 +2775,7 @@ bool Vault(void* thread, Member& member, uint32_t handle, const Spot& here, unsi
     for (int i = walkingTo; i < member.routeCount && i < walkingTo + kVaultLooksAhead; ++i) {
         const Spot to = member.routeAt[i];
         const float up = to.z - here.z;
-        if (up < kVaultUpLeast || up > kVaultUp || BetweenFlat(here, to) > kVaultReach || ClimbGivenUp(member, to, now)) continue;
+        if (up < kVaultUpLeast || up > kVaultUp || BetweenFlat(here, to) > kVaultReach || ClimbGivenUp(member, here, to, now)) continue;
         if (TurnsToClimb(thread, member, handle, here, to, now)) return true;
         member.climbTurnSince = 0;
         // The players' own climb clip (MPED_PSTL_CORE or MPED_RIFLE_CORE: a low ledge, a waist-high one) while it is
@@ -2808,7 +2818,7 @@ bool NavVault(void* thread, Member& member, uint32_t handle, const Spot& here, u
     if (NavLinkKind(member.route[i - 1], member.route[i], &via) != kNavVaultLink) return false;
     if (BetweenFlat(here, via) > kNavVaultFrom || std::fabs(here.z - member.routeAt[i - 1].z) > 1.2f) return false;
     const Spot to = member.routeAt[i];
-    if (ClimbGivenUp(member, to, now)) return false;
+    if (ClimbGivenUp(member, here, to, now)) return false;
     if (TurnsToClimb(thread, member, handle, here, to, now)) return true;
     member.climbTurnSince = 0;
     Call(thread, kClearPedTasksImmediately, handle);

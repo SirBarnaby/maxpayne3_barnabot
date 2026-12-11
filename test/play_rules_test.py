@@ -147,7 +147,7 @@ def check() -> list[str]:
     if "SpecThoughtLog(thread, member, body, now)" not in (ROOT / "spectate.inc").read_text():
         problems.append("spectate.inc: the followed bot's stuck thought is not logged again")
     # r403c thought log: 3 minutes turning toward a ledge it never faced, its thought stopped at the climb each time.
-    if "ClimbGivenUp(member, to, now)" not in body_of(squad, "bool Vault(") or "ClimbGivenUp(member, to, now)" not in body_of(squad, "bool NavVault("):
+    if "ClimbGivenUp(member, here, to, now)" not in body_of(squad, "bool Vault(") or "ClimbGivenUp(member, here, to, now)" not in body_of(squad, "bool NavVault("):
         problems.append("squad.cpp: a bot turns toward a climb it never faces for minutes again (no stuck check, no shot)")
     # Blind review 8 (r404c): a sniper followed one opponent behind a fence for 2 minutes without a shot.
     if "member.leaveAloneUntil[member.target] = now + kGunBlocksLeaveMs" not in body_of(mind, "bool GunLineClear("):
@@ -199,6 +199,8 @@ def check() -> list[str]:
         problems.append("squad.cpp: a healthy bot takes 'cover' in a fight on open ground with no wall again (3-6 s still on grass)")
     if "LookSample(thread, member, body);" not in body_of((ROOT / "mind.inc").read_text(), "void MindFrame("):
         problems.append("mind.inc: the lab no longer measures how long still bots face a wall (the 'squad: look:' line)")
+    if "LookPoint(HeadingTo(here, to), here.x, here.y, &toward.x, &toward.y, kClimbTurnFar);" not in body_of(squad, "bool TurnsToClimb("):
+        problems.append("squad.cpp: the turn toward a climb walks to the ledge point itself again (reached at once, the body never turns)")
     if "char text[1024]" not in (ROOT / "lab.cpp").read_text():
         problems.append("lab.cpp: lab words past 199 characters of MP3Kex.quiet are cut off again without a word (r430c fastturn, r440c nofront)")
     dive = (ROOT / "dive.inc").read_text()
