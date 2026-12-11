@@ -159,6 +159,7 @@ struct MindMatch {
         unsigned long ms;
     } lookWallBy[12] = {};
     int lookWallKinds = 0;
+    int quietBy[11] = {}, quietHeld = 0;  // frames with the target in sight and no fight: by doing (0: shooting with no leg)
     bool tapOff = false;
     MindWay way = kWayRunGun;           // the way in use
     bool wayJudged[kWayCount] = {};

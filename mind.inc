@@ -1131,6 +1131,14 @@ void LookLog() {
         used += std::snprintf(by + used, sizeof by - used, "%s%s %.0f s", k ? ", " : "", m.lookWallBy[k].mark, m.lookWallBy[k].ms / 1000.0);
     Log("squad: look: bots stood still with no opponent in sight %.0f s, %.0f s of it (%.0f%%) facing a wall within %.1f m; by thought: %s",
         m.lookStillMs / 1000.0, m.lookWallMs / 1000.0, 100.0 * (double)m.lookWallMs / (double)m.lookStillMs, kLookWallNear, by);
+    static const char* const kQuietBy[] = {"shooting with no leg", "nothing", "exploring", "closing in", "walking up", "a learned route",
+                                           "walking straight at them", "shooting (leg)", "striking", "a goal", "running"};
+    char quiet[400];
+    used = 0;
+    quiet[0] = 0;
+    for (int k = 0; k < 11; ++k)
+        if (m.quietBy[k]) used += std::snprintf(quiet + used, sizeof quiet - used, "%s%s %d", used ? ", " : "", kQuietBy[k], m.quietBy[k]);
+    Log("squad: look: frames with the target in sight and no fight under way: %s; %d of them under a hold", quiet, m.quietHeld);
 }
 
 void MindFrame(void* thread, unsigned long now) {
@@ -1163,7 +1171,12 @@ void MindFrame(void* thread, unsigned long now) {
             if (watched && Living(thread, watched)) MindTurnWatch(thread, member, watched, now);
         }
         if (mi.leg == kLegNone || member.doing != Doing::Shooting) {
-            if (member.target != kSlots && member.lastClear && member.health > 0) Held(mi, kHeldNotFighting);
+            if (member.target != kSlots && member.lastClear && member.health > 0) {
+                Held(mi, kHeldNotFighting);
+                // (Lab ruler: why the gun is quiet with the target in sight: no leg while shooting, or which doing.)
+                ++g.mi.quietBy[mi.leg == kLegNone && member.doing == Doing::Shooting ? 0 : 1 + (int)member.doing];
+                if (member.holdUntil > now) ++g.mi.quietHeld;
+            }
             continue;
         }
         const uint32_t handle = BridgeSlotHandle(member.slot);
