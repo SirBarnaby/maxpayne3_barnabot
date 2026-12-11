@@ -5125,7 +5125,10 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     const bool wasShooting = sameTarget && (member.doing == Doing::Shooting || member.doing == Doing::Melee);
     // (Hit by the one it sees, it fires back past its gun's usual reach too: review 10, r410c, hits at 25 to 38 m went
     // unanswered, the gun quiet while closing in. Lab word oldanswer: as before.)
-    const float answersWithin = answers && !LabOption("oldanswer") ? firesWithin * kAnswerReachTimes : firesWithin;
+    // (Nor does it walk on along its route with an opponent in plain sight just past its gun's reach: it fires from up to
+    // kAnswerReachTimes that, as players do with any gun. r503c: 1171 frames with the target in sight on a learned route,
+    // gun quiet; review 15, Vega's Uzi at 49 m. Lab word nearfire: as before.)
+    const float answersWithin = (answers && !LabOption("oldanswer")) || !LabOption("nearfire") ? firesWithin * kAnswerReachTimes : firesWithin;
     bool shoot = member.lastClear && member.lastDistance <= answersWithin;
     if (!shoot && wasShooting && now - member.lastClearAt < kLostSightMs && member.lastDistance <= firesWithin + kShootSlack) shoot = true;
 

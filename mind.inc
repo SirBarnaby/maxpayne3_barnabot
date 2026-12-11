@@ -1138,7 +1138,8 @@ void LookLog() {
     quiet[0] = 0;
     for (int k = 0; k < 11; ++k)
         if (m.quietBy[k]) used += std::snprintf(quiet + used, sizeof quiet - used, "%s%s %d", used ? ", " : "", kQuietBy[k], m.quietBy[k]);
-    Log("squad: look: frames with the target in sight and no fight under way: %s; %d of them under a hold", quiet, m.quietHeld);
+    Log("squad: look: frames with the target in sight and no fight under way: %s; %d of them under a hold, %d past its gun's range", quiet,
+        m.quietHeld, m.quietFar);
 }
 
 void MindFrame(void* thread, unsigned long now) {
@@ -1176,6 +1177,7 @@ void MindFrame(void* thread, unsigned long now) {
                 // (Lab ruler: why the gun is quiet with the target in sight: no leg while shooting, or which doing.)
                 ++g.mi.quietBy[mi.leg == kLegNone && member.doing == Doing::Shooting ? 0 : 1 + (int)member.doing];
                 if (member.holdUntil > now) ++g.mi.quietHeld;
+                if (member.weapon && member.lastDistance > member.weapon->range * member.tk.rangeTimes) ++g.mi.quietFar;
             }
             continue;
         }

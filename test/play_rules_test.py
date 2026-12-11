@@ -203,6 +203,8 @@ def check() -> list[str]:
         problems.append("squad.cpp: the turn toward a climb walks to the ledge point itself again (reached at once, the body never turns)")
     if "std::thread g_looker" in (ROOT / "uitick.cpp").read_text():
         problems.append("uitick.cpp: a global std::thread again: a game that quits by itself aborts in its destructor (r493c-r495c)")
+    if '|| !LabOption("nearfire") ? firesWithin * kAnswerReachTimes' not in squad:
+        problems.append("squad.cpp: a bot walks on with an opponent in plain sight just past its gun's range again, gun quiet")
     if "char text[1024]" not in (ROOT / "lab.cpp").read_text():
         problems.append("lab.cpp: lab words past 199 characters of MP3Kex.quiet are cut off again without a word (r430c fastturn, r440c nofront)")
     dive = (ROOT / "dive.inc").read_text()
