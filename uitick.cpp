@@ -142,7 +142,10 @@ unsigned long g_lookedAt = 0;
 // most kLookMostMs; UiTickStop ends it before the library goes.)
 const unsigned long kLookEveryMs = 500, kLookMostMs = 300000;
 std::atomic<bool> g_looking{false}, g_stopLooking{false};
-std::thread g_looker;
+// (Held by pointer, never by a global object: a game that quits by itself, without UiTickStop, runs the library's
+// global destructors, and a joinable std::thread's destructor calls std::terminate. r493c-r495c: the game came to the
+// front in the menus and quit, and Windows logged an abort (0x40000015) in MP3KexLogic at __verbose_terminate_handler.)
+std::thread* g_looker = nullptr;
 
 bool Subclass() {
     if (g_window && (WNDPROC)GetWindowLongPtrW(g_window, GWLP_WNDPROC) == &Proc) return true;  // (never twice: Proc would call itself)
@@ -184,7 +187,7 @@ void UiTickStart(UiWorkFn work, bool keepFocus) {
     g_pending = true;
     if (keepFocus && !g_looking.exchange(true)) {
         g_stopLooking = false;
-        g_looker = std::thread([] {
+        g_looker = new std::thread([] {
             for (unsigned long waited = 0; waited < kLookMostMs && !g_stopLooking; waited += kLookEveryMs) {
                 Sleep(kLookEveryMs);
                 if (g_stopLooking) break;
@@ -210,7 +213,9 @@ void UiTickStop() {
     FrontGuardOff();
     if (g_looking) {
         g_stopLooking = true;
-        if (g_looker.joinable()) g_looker.join();
+        if (g_looker && g_looker->joinable()) g_looker->join();
+        delete g_looker;
+        g_looker = nullptr;
         g_looking = false;
     }
     if (!g_window) return;

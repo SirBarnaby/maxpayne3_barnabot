@@ -179,7 +179,7 @@ def check() -> list[str]:
         problems.append("mind.inc: a bot hit from behind turns at the game's slow pace again (body 80-140 degrees off 600 ms later)")
     if "kCloudMs = 9000" not in (ROOT / "toolkit.inc").read_text():
         problems.append("toolkit.inc: a bot's smoke hides an opponent long after the game's smoke has gone again (12 s aiming at a visible foe, no shot)")
-    if "g_looker = std::thread(" not in (ROOT / "uitick.cpp").read_text() or "g_looker.join()" not in (ROOT / "uitick.cpp").read_text():
+    if "g_looker = new std::thread(" not in (ROOT / "uitick.cpp").read_text() or "g_looker->join()" not in (ROOT / "uitick.cpp").read_text():
         problems.append("uitick.cpp: keepfocus waits for the first script work again, so a lab game that comes to the front in the menus never reaches a match")
     if "!ClimbAhead(thread, handle, here)" not in body_of(squad, "bool Unstick("):
         problems.append("squad.cpp: a bot stopped by a wall tries a blind climb first again (over half do nothing: 1.2 s more face to the wall)")
@@ -201,6 +201,8 @@ def check() -> list[str]:
         problems.append("mind.inc: the lab no longer measures how long still bots face a wall (the 'squad: look:' line)")
     if "LookPoint(HeadingTo(here, to), here.x, here.y, &toward.x, &toward.y, kClimbTurnFar);" not in body_of(squad, "bool TurnsToClimb("):
         problems.append("squad.cpp: the turn toward a climb walks to the ledge point itself again (reached at once, the body never turns)")
+    if "std::thread g_looker" in (ROOT / "uitick.cpp").read_text():
+        problems.append("uitick.cpp: a global std::thread again: a game that quits by itself aborts in its destructor (r493c-r495c)")
     if "char text[1024]" not in (ROOT / "lab.cpp").read_text():
         problems.append("lab.cpp: lab words past 199 characters of MP3Kex.quiet are cut off again without a word (r430c fastturn, r440c nofront)")
     dive = (ROOT / "dive.inc").read_text()
