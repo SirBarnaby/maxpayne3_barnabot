@@ -1113,6 +1113,16 @@ void MindFrame(void* thread, unsigned long now) {
             const uint32_t watched = BridgeSlotHandle(member.slot);
             if (watched && Living(thread, watched)) MindTurnWatch(thread, member, watched, now);
         }
+        if (member.climbFaceUntil && !mi.turnWatchAt) {
+            const uint32_t climber = BridgeSlotHandle(member.slot);
+            const Spot here = climber ? Where(thread, climber) : Spot{};
+            if (now >= member.climbFaceUntil || !climber || !Living(thread, climber) || FacingOff(thread, climber, here, member.climbFaceTo) <= kFaceCone) {
+                member.climbFaceUntil = 0;
+            } else {
+                TurnStep(thread, member, climber, here, member.climbFaceTo, now);
+                ++g.mi.climbFaceSteps;
+            }
+        }
         if (mi.leg == kLegNone || member.doing != Doing::Shooting) {
             if (member.target != kSlots && member.lastClear && member.health > 0) Held(mi, kHeldNotFighting);
             continue;

@@ -708,6 +708,8 @@ struct Member {
     Spot vaultTo;
     unsigned long climbTurnSince = 0, climbTurnAt = 0;  // turning to face a climb since then, and last (ClimbGivenUp)
     Spot climbTurnTo;
+    Spot climbFaceTo{};           // a climb it turns to face: the fast turn's steps (mind.inc MindFrame) until climbFaceUntil
+    unsigned long climbFaceUntil = 0;
     unsigned long noClimbUntil = 0;    // the climb at noClimbAt is not tried again before then
     Spot noClimbAt;
     // A vault over a waist-high wall of the nav data under way (NavVault): the body is carried from carryFrom to carryTo
@@ -2730,9 +2732,17 @@ const int kVaultLooksAhead = 3;  // route points looked at, from the one walked 
 // A climb or a vault goes the way the body faces. A body that faces elsewhere is first sent straight at the far side
 // for a moment, so that the game turns it at its own pace (never a heading set outright: gun.inc). True while it turns.
 const unsigned long kTurnToClimbMs = 350;
+const unsigned long kClimbFaceMoreMs = 250;  // the turn's steps go on this much past the hold
 bool TurnsToClimb(void* thread, Member& member, uint32_t handle, const Spot& here, const Spot& to, unsigned long now) {
     if (FacingOff(thread, handle, here, to) <= kFaceCone) return false;
     Call(thread, kTaskGoStraightToCoord, handle, to.x, to.y, to.z, 2, 20000);
+    // (The walk order alone often never turned the body: r479c and r483c, Rook turned toward a ledge 2.5-2.8 s and was
+    // given up on, 10 s stuck after a spawn. The fast turn's steps face it, as a player turns with the mouse. Lab word
+    // slowclimb: as before.)
+    if (!LabOption("slowclimb")) {
+        if (!member.climbFaceUntil) member.mi.turnStepAt = 0;
+        member.climbFaceTo = to, member.climbFaceUntil = now + kTurnToClimbMs + kClimbFaceMoreMs;
+    }
     member.lastOrder = now;
     member.holdUntil = now + kTurnToClimbMs, member.holdWhy = "kTurnToClimbMs";
     return true;

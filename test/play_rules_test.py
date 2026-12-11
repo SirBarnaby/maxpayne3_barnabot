@@ -201,6 +201,8 @@ def check() -> list[str]:
         problems.append("mind.inc: a hit bot walks down its sights at 1.0 m/s through hit after hit again (7 hits, review 18)")
     if "now - member.vaultedAt < kVaultLoopMs" not in body_of(squad, "bool NavVault("):
         problems.append("squad.cpp: a bot loops through the same wall's vault again and again (one channel four times, review 19)")
+    if "member.climbFaceUntil = now + kTurnToClimbMs" not in body_of(squad, "bool TurnsToClimb(") or "TurnStep(thread, member, climber" not in (ROOT / "mind.inc").read_text():
+        problems.append("squad.cpp: a bot turns toward a climb for 2.5 s without facing it again (the walk order alone does not turn it)")
     if "char text[1024]" not in (ROOT / "lab.cpp").read_text():
         problems.append("lab.cpp: lab words past 199 characters of MP3Kex.quiet are cut off again without a word (r430c fastturn, r440c nofront)")
     dive = (ROOT / "dive.inc").read_text()
