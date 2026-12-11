@@ -421,13 +421,8 @@ void MindStartLeg(void* thread, Member& member, uint32_t handle, const Spot& her
     // sight (situation 5: keep moving).
     const bool stepBurst = way == kWayStepBurst;
     const bool longGun = CarriesSniper(member) || KitOf(*member.weapon) == kRifle;
-    // (Not down the sights while hit lately: a slow 1.0 m/s walk in a straight line through hit after hit. Review 18
-    // (r471c): Marlowe took seven hits walking at 1.0-1.3 m/s with the M82; review 16 and 17 named the flat fight walk.
-    // It runs and guns instead, and a hit ends a leg down the sights (MindFight). Lab word adshit: as before.)
-    const bool adsUnderFire = HitLately(member, now) && !LabOption("adshit");
-    const bool ads = !adsUnderFire && ((!evading && longGun && !LabOption("noads") && member.lastDistance >= kAdsFrom &&
-                                        Dice(100) < (uint32_t)kAdsPct[member.skill - kSkills]) ||
-                                       (tap && !standTap) || (steady && !unnoticed));
+    const bool ads = (!evading && longGun && !LabOption("noads") && member.lastDistance >= kAdsFrom && Dice(100) < (uint32_t)kAdsPct[member.skill - kSkills]) ||
+                     (tap && !standTap) || (steady && !unnoticed);
     const bool sniperAims = ads && CarriesSniper(member) && member.foesSeen <= 1 && oldStand;
     if (ads) ++g.mi.adsLegs;
     const bool stand = LabOption("standfight") || (g.runAndStun && member.special) || unnoticed || sniperAims ||
@@ -491,7 +486,6 @@ void MindStartLeg(void* thread, Member& member, uint32_t handle, const Spot& her
                 // bodies running away from their opponent: "firing with their backs", the owner, 2026-12-04.)
                 mi.legStraight = way == kWayRunGun && AimStraight();
                 mi.legQuiet = way == kWayRunGun && AimQuiet();
-                mi.legAds = ads;
                 if (way == kWayShootMove) Call(thread, kTaskGoToCoordWhileShooting, handle, to.x, to.y, to.z, 3, 0.5f, 40.0f, targetHandle, 1);
                 else if (ads) Call(thread, kTaskGoToCoordWhileAimingAtPed, handle, to.x, to.y, to.z, targetHandle, kSlowPace, mi.legQuiet ? 0 : 1, 0.5f, 0, mi.legStraight ? 0 : 1, 0);
                 else Call(thread, kTaskGoToCoordWhileAimingAtPed, handle, to.x, to.y, to.z, targetHandle, kRunGunPace, mi.legQuiet ? 0 : 1, 0.5f, 0, mi.legStraight ? 0 : 1, 0);
@@ -1113,16 +1107,6 @@ void MindFrame(void* thread, unsigned long now) {
             const uint32_t watched = BridgeSlotHandle(member.slot);
             if (watched && Living(thread, watched)) MindTurnWatch(thread, member, watched, now);
         }
-        if (member.climbFaceUntil && !mi.turnWatchAt) {
-            const uint32_t climber = BridgeSlotHandle(member.slot);
-            const Spot here = climber ? Where(thread, climber) : Spot{};
-            if (now >= member.climbFaceUntil || !climber || !Living(thread, climber) || FacingOff(thread, climber, here, member.climbFaceTo) <= kFaceCone) {
-                member.climbFaceUntil = 0;
-            } else {
-                TurnStep(thread, member, climber, here, member.climbFaceTo, now);
-                ++g.mi.climbFaceSteps;
-            }
-        }
         if (mi.leg == kLegNone || member.doing != Doing::Shooting) {
             if (member.target != kSlots && member.lastClear && member.health > 0) Held(mi, kHeldNotFighting);
             continue;
@@ -1176,11 +1160,9 @@ void MindFight(void* thread, Member& member, uint32_t handle, const Spot& here, 
     if (noticed) ++g.mi.steadyCut;
     const bool hitStanding = goingOn && mi.leg == kLegStand && HitSince(member, mi.legAt, now);
     if (hitStanding) ++g.mi.standsCutByHit;
-    const bool hitAiming = goingOn && mi.leg == kLegMove && mi.legAds && HitSince(member, mi.legAt, now) && !LabOption("adshit");
-    if (hitAiming) ++g.mi.adsCutByHit;
     const bool heldLong = goingOn && mi.gunHeldSince && now - mi.gunHeldSince >= kHeldTurnMs && now - mi.legAt >= kHeldTurnMs && !LabOption("noheldturn");
     if (heldLong) ++g.mi.heldTurns, mi.gunHeldSince = 0;
-    if (goingOn && !nowhere && !stalled && !noticed && !hitStanding && !hitAiming && !heldLong && now < mi.legUntil && !(mi.leg == kLegMove && BetweenFlat(here, mi.legTo) <= kMoveThere)) return;
+    if (goingOn && !nowhere && !stalled && !noticed && !hitStanding && !heldLong && now < mi.legUntil && !(mi.leg == kLegMove && BetweenFlat(here, mi.legTo) <= kMoveThere)) return;
     MindEndLeg(thread, member, handle, here, now);
     MindStartLeg(thread, member, handle, here, target, targetHandle, now);
 }
@@ -1540,11 +1522,11 @@ void MindSummary() {
             m.reactions, m.reactionMs / (unsigned long)m.reactions, m.reactionPlannedMs / (unsigned long)m.reactions, m.reactionsLate, m.surprises,
             Classic("oldreact") ? " (1.2.0's reactions)" : "");
     }
-    if (m.unnoticedLegs || m.evadesOwed || m.urgentSwitches || m.pushLegs || m.adsLegs || m.standsCutByHit || m.adsCutByHit) {
+    if (m.unnoticedLegs || m.evadesOwed || m.urgentSwitches || m.pushLegs || m.adsLegs || m.standsCutByHit) {
         Log("squad: mind: situations: %d crouched aimed leg(s) at an opponent that had not noticed the bot (%d cut short when it did); %d way(s) out of "
             "an unseen shooter's line to cover; %d turn(s) to a more urgent opponent among several; %d leg(s) pushing in, firing, on an opponent it had "
-            "not hurt; %d leg(s) down the sights at range; %d standing leg(s) ended by a hit; %d leg(s) down the sights ended by a hit",
-            m.unnoticedLegs, m.steadyCut, m.evadesOwed, m.urgentSwitches, m.pushLegs, m.adsLegs, m.standsCutByHit, m.adsCutByHit);
+            "not hurt; %d leg(s) down the sights at range; %d standing leg(s) ended by a hit", m.unnoticedLegs, m.steadyCut, m.evadesOwed, m.urgentSwitches,
+            m.pushLegs, m.adsLegs, m.standsCutByHit);
     }
     Log("squad: mind: hit from unseen %d time(s), flicked %d (%d spraying on the move); changed how they fight %d time(s) (%d dives, %d breaks away), %d entry dive(s), %d switch(es) to a "
         "nearer threat; %d look(s) aside (%d along open lines of the nav data, %d of them round a bend ahead); ways sprinted %d, run %d; speed %.1f m/s sprinting (%d looks), %.1f running (%d); sight lines %d asked, %d from the cache",

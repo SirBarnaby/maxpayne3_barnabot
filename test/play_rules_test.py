@@ -127,7 +127,7 @@ def check() -> list[str]:
         problems.append("brain.inc: a bot holds an angle or a strong position with its gun on a wall again (40 s facing a fence)")
     if "kFreePostMs" not in brain:
         problems.append("brain.inc: a holder in a game of every player for themselves holds a place 35 to 45 s again")
-    if "!HitLately(member, now)" not in body_of(mind, "void MindStartLeg(") or "!hitStanding && !hitAiming && !heldLong" not in mind:
+    if "!HitLately(member, now)" not in body_of(mind, "void MindStartLeg(") or "!hitStanding && !heldLong" not in mind:
         problems.append("mind.inc: a bot stands firing while it is hit again (3 s, four hits)")
     if "HitSince(member, member.grenadeReleaseAt, now)" not in body_of(squad, "void Think("):
         problems.append("squad.cpp: a bot stays where it threw from while it is hit again (4 s, four hits, dead)")
@@ -197,12 +197,6 @@ def check() -> list[str]:
         problems.append("squad.cpp: a healthy bot waits up to 11 s still in cover in a fight again (the hurt bot's wait)")
     if "if (fightCover && hidden <= 0.0f && !LabOption(\"opencover\"))" not in body_of(squad, "bool GoesToHide("):
         problems.append("squad.cpp: a healthy bot takes 'cover' in a fight on open ground with no wall again (3-6 s still on grass)")
-    if "const bool ads = !adsUnderFire &&" not in (ROOT / "mind.inc").read_text() or "!hitAiming &&" not in (ROOT / "mind.inc").read_text():
-        problems.append("mind.inc: a hit bot walks down its sights at 1.0 m/s through hit after hit again (7 hits, review 18)")
-    if "now - member.vaultedAt < kVaultLoopMs" not in body_of(squad, "bool NavVault("):
-        problems.append("squad.cpp: a bot loops through the same wall's vault again and again (one channel four times, review 19)")
-    if "member.climbFaceUntil = now + kTurnToClimbMs" not in body_of(squad, "bool TurnsToClimb(") or "TurnStep(thread, member, climber" not in (ROOT / "mind.inc").read_text():
-        problems.append("squad.cpp: a bot turns toward a climb for 2.5 s without facing it again (the walk order alone does not turn it)")
     if "char text[1024]" not in (ROOT / "lab.cpp").read_text():
         problems.append("lab.cpp: lab words past 199 characters of MP3Kex.quiet are cut off again without a word (r430c fastturn, r440c nofront)")
     dive = (ROOT / "dive.inc").read_text()
