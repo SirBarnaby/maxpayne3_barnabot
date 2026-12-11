@@ -4342,7 +4342,10 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
     if (unseen) mi.evadeOwedUntil = 0, ++g.mi.evadesOwed, waits = std::min(waits, kEvadeWaitsMs);
     if (fightCover) {
         mi.coverOwedUntil = 0;
-        waits = std::max(waits, kCoverFightMs[skillStep]);
+        // (A healthy bot in cover in a fight stays there its fight-cover time, not the hurt bot's wait out of sight: up to
+        // 11 s standing still with nobody in view. r467c Rook 11.6 s after "to reload", r469c Quinn 10 and 12 s after
+        // "gets out of their sight first"; review 17 #2, idle with no threat. Lab word longcover: as before.)
+        waits = LabOption("longcover") ? std::max(waits, kCoverFightMs[skillStep]) : kCoverFightMs[skillStep];
         if (reloading) ++g.coverReloads;
         if (++g.coverFights <= kCoverFightsLogged || LabOption("coverlog")) {
             Log("squad: %s goes to cover in its fight with the player in slot %u, %.0f m off (%s; health %d)", member.name, (unsigned)target,
