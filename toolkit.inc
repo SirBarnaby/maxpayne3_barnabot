@@ -842,9 +842,14 @@ bool ToolkitParanoid(const Member& member, unsigned long now) { return now < mem
 bool ToolkitIntuition(const Member& member, unsigned long now) { return now < member.tk.intuitionUntil; }
 
 // Whether a bot does not see the bot in `slot` for its Sneaky: it does not, unless that one is close or shooting.
+// (Not past one who fires: a bot's bullets are the plugin's own, which the game's IS_PED_SHOOTING never sees, so a
+// bot on Sneaky shot a bot six times from 27 m and was never noticed: review 16, r457c, Vega 3:59-4:03. Its shots
+// count as the game's would, FiredWithin. Lab word sneakyshots: as before.)
+const unsigned long kSneakyShotShowsMs = 1500;
 bool ToolkitSneakedPast(void* thread, const Member& looker, uint32_t slot, uint32_t handle, float distance, unsigned long now) {
     const Member* them = MemberIn(slot);
     if (!them || now >= them->tk.sneakyUntil || (looker.tk.items & kItemIdCard) || distance <= kSneakyNear) return false;
+    if (!LabOption("sneakyshots") && FiredWithin(slot, kSneakyShotShowsMs, now)) return false;
     return !Call(thread, kIsPedShooting, handle).Bool();
 }
 

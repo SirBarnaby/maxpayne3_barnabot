@@ -809,6 +809,7 @@ struct Member {
     int stalls = 0;               // how often in a row it got nowhere, whatever it tried
     unsigned long holdUntil = 0;  // no new order before then (a jump is under way)
     const char* holdWhy = "";     // what set holdUntil last (the fire log names it)
+    const char* hitterSkipped = "";  // why ChooseTarget passed over the one who hit it last (hitlog)
     unsigned long openRunAt = 0;  // when it last got out of sight of one who saw it from beyond its gun's reach
     Spot spawnSpot;               // where the present body appeared
     bool spawnKnown = false;
@@ -2021,9 +2022,11 @@ uint32_t ChooseTarget(void* thread, Member& member, uint32_t handle, const Spot&
     // Others' Bursts (toolkit.inc): with Paranoia its own team's bots look like opponents; with Intuition it knows
     // where the nearest opponent is; a bot playing Sneaky is not noticed from afar; nobody sees through smoke.
     const bool paranoid = ToolkitParanoid(member, now);
+    member.hitterSkipped = hitBy == kSlots ? "nobody hit it" : "not in the bridge's list";
     for (uint32_t slot = 0; slot < kSlots; ++slot) {
         SlotInfo info;
         if (slot == member.slot || !BridgeSlot(slot, &info) || !info.active || !info.alive || info.joinState != 0) continue;
+        if (slot == hitBy) member.hitterSkipped = "a team mate";
         if (huntMe && slot != 0) continue;
         // (Lab word showcase: the human is nobody's target, so the bots fight each other the way they would and the
         // pictures, taken from the human's fighter put beside a bot, show that, not a bot turned on the camera: r370c.)
@@ -2036,13 +2039,17 @@ uint32_t ChooseTarget(void* thread, Member& member, uint32_t handle, const Spot&
         // (One it left alone because it could not get to them is not left alone while they shoot it: r400c's hitlog,
         // 32 thoughts of bots hit a moment ago by someone they then did not take, most of them left alone that way.
         // Lab word hitleave: as before.)
+        if (slot == hitBy) member.hitterSkipped = "left alone";
         if (now < member.leaveAloneUntil[slot] && slot != marked && (slot != hitBy || LabOption("hitleave"))) continue;
         const uint32_t other = BridgeSlotHandle(slot);
         const int otherHealth = Living(thread, other) ? Call(thread, kGetPedHealth, other).Int() : 0;
+        if (slot == hitBy) member.hitterSkipped = "down";
         if (otherHealth <= 0) continue;
         const Spot theirs = Where(thread, other);
         const float distance = Between(theirs, here);
+        if (slot == hitBy) member.hitterSkipped = "on Sneaky";
         if (ToolkitSneakedPast(thread, member, slot, other, distance, now)) continue;
+        if (slot == hitBy) member.hitterSkipped = "taken";
         // Honest senses: an opponent outside what the bot looks at (ahead, or aside where it just looked: mind.inc)
         // is not noticed from afar, unless the bot was just hit or is already after them. One that shoots near by is
         // heard. (Where it looks is judged first: no sight line is asked for one it would not notice anyway.)
@@ -4953,9 +4960,9 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     // (Lab word hitlog: what a bot hit a moment ago goes for. Review 5, r399c: bots on their way to a strong position
     // ran on through five hits with no target, and the log said nothing of them.)
     if (g.hitLog && member.dm.hitAt && now - member.dm.hitAt < kHitAlertsMs) {
-        Log("squad: hitlog: %s, hit %.1f s ago by slot %d, takes slot %d (%s, %.0f m) while %s", member.name, (float)(now - member.dm.hitAt) / 1000.0f,
+        Log("squad: hitlog: %s, hit %.1f s ago by slot %d, takes slot %d (%s, %.0f m) while %s%s%s", member.name, (float)(now - member.dm.hitAt) / 1000.0f,
             now < member.mi.whoHitUntil ? (int)member.mi.whoHit : -1, target == kSlots ? -1 : (int)target, member.lastClear ? "in sight" : "not in sight",
-            member.lastDistance, DoingText(member));
+            member.lastDistance, DoingText(member), target == kSlots ? "; its hitter: " : "", target == kSlots ? member.hitterSkipped : "");
     }
     if (MindOn()) MindEntry(member, target, now), MindSaw(thread, member, target, now);
     if (!g.learn) ToolkitBurst(thread, member, handle, here, target, now), ToolkitSideSwap(thread, member, handle, target, now);

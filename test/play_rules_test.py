@@ -187,6 +187,8 @@ def check() -> list[str]:
         problems.append("squad.cpp: a bot that runs straight into a wall while exploring stands 3 s face to it again before anything frees it")
     if "member.lastDistance > firesWithin && member.lastDistance >= kCoverFightFrom" not in think:
         problems.append("squad.cpp: a bot seen from beyond its gun's reach runs at its opponent across open ground again (review 15: 0 and 9)")
+    if "FiredWithin(slot, kSneakyShotShowsMs, now)" not in body_of((ROOT / "toolkit.inc").read_text(), "bool ToolkitSneakedPast("):
+        problems.append("toolkit.inc: a bot on Sneaky that fires the plugin's bullets is never noticed again (6 hits taken, no turn)")
     if "char text[1024]" not in (ROOT / "lab.cpp").read_text():
         problems.append("lab.cpp: lab words past 199 characters of MP3Kex.quiet are cut off again without a word (r430c fastturn, r440c nofront)")
     dive = (ROOT / "dive.inc").read_text()
