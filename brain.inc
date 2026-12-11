@@ -62,6 +62,11 @@ void SideSwitch(void* thread, Member& member, uint32_t handle, const Weapon* to,
 // 576 samples, four of its five deaths with no shot or one): the sidearm past the shotgun's reach, the shotgun again
 // once the opponent is near or gone. Lab word keepshotgun: it keeps the shotgun.
 const float kShotgunNearAgain = 10.0f;
+// (Review 21, r515c: Rook went shotgun, pistol, shotgun, pistol in 6 s, 137.6 to 143.4, a switch's 700 ms without fire
+// each time, under fire: the way back on a lost target and out again on the next sight had no rest. A player keeps
+// the gun in hand a while: no switch either way within kSwapRestMs of the last, but for the shotgun again up close.
+// Lab word oldswap: as before.)
+const unsigned long kSwapRestMs = 6000;
 bool CarriesShotgun(const Member& member) {
     return member.weapon && !strncmp(member.weapon->name, "SHOTGUN", 7);
 }
@@ -74,6 +79,7 @@ void ToolkitSideSwap(void* thread, Member& member, uint32_t handle, uint32_t tar
         const bool shotgunFar = member.lastDistance > member.weapon->range && CarriesShotgun(member) && kit.side->range > member.weapon->range &&
                                 !LabOption("keepshotgun");
         if (!sniperClose && !shotgunFar) return;
+        if (shotgunFar && kit.sideSince && now - kit.sideSince < kSwapRestMs && !LabOption("oldswap")) return;
         kit.longGun = member.weapon;
         SideSwitch(thread, member, handle, kit.side, now);
         ++g.tk.sideSwaps;
@@ -87,6 +93,7 @@ void ToolkitSideSwap(void* thread, Member& member, uint32_t handle, uint32_t tar
     const bool shotgun = !strncmp(kit.longGun->name, "SHOTGUN", 7);
     const bool back = target == kSlots || (shotgun ? member.lastDistance <= kShotgunNearAgain : member.lastDistance >= kSideBackFrom);
     if (!back || now - kit.sideSince < kSideBackAfterMs) return;
+    if (target == kSlots && now - kit.sideSince < kSwapRestMs && !LabOption("oldswap")) return;
     SideSwitch(thread, member, handle, kit.longGun, now);
     kit.longGun = nullptr;
     SpecEvent(member, shotgun ? "switched back to its shotgun" : "switched back to its rifle");
