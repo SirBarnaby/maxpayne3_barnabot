@@ -2732,8 +2732,11 @@ const unsigned long kTurnToClimbMs = 350;
 // 5 to 12 climbs a match were given up "turned toward it for 2.5 s and does not face it", the bot nose to the ledge,
 // r483c-r492c, review 20 Vega 4:34-4:40. Lab word nearclimb: the ledge point itself.)
 const float kClimbTurnFar = 4.0f;
+// (Within kClimbFaceNear of the ledge point, the way to it says nothing: r496c gave up climbs 0.2 to 0.8 m off. The
+// climb goes at once; the lift sets the body on the ledge.)
+const float kClimbFaceNear = 0.6f;
 bool TurnsToClimb(void* thread, Member& member, uint32_t handle, const Spot& here, const Spot& to, unsigned long now) {
-    if (FacingOff(thread, handle, here, to) <= kFaceCone) return false;
+    if (FacingOff(thread, handle, here, to) <= kFaceCone || (BetweenFlat(here, to) < kClimbFaceNear && !LabOption("nearclimb"))) return false;
     Spot toward = to;
     if (!LabOption("nearclimb")) {
         LookPoint(HeadingTo(here, to), here.x, here.y, &toward.x, &toward.y, kClimbTurnFar);
