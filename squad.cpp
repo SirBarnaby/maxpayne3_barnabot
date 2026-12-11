@@ -4702,7 +4702,7 @@ const unsigned long kTrapMs = 30000, kTrapShutMs = 60000, kTrapLeaveMs = 8000;
 // container with the opponent 5 to 7 m off; the reviewer read it as seeing through walls. A wall between it and an
 // opponent that near ends the way through it at the first stop: it backs off and goes round, the opponent kept.
 // Lab word pressfoe: as before.)
-const float kTrapFoeNear = 10.0f;
+const float kTrapFoeNear = 15.0f;  // (10 m missed Vega, r465c: first stop with the opponent 13 m off, 3.9 s more at the wall)
 bool FoeBehindWall(const Member& member) {
     return !LabOption("pressfoe") && member.target != kSlots && !member.lastClear && member.lastDistance <= kTrapFoeNear;
 }
