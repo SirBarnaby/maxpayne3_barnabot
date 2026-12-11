@@ -953,6 +953,7 @@ struct Squad {
                                                               // throws whose stay a hit ended
     int coverFights = 0, coverReloads = 0;  // ... bots sent to cover in a fight while healthy (of them, to reload)
     int ducksSeen = 0;           // ... and how many of those waiting the game said had ducked
+    int coverOpenSkipped = 0;    // healthy bots' cover in a fight passed over: no wall at the place out of sight
     int hideWhy[5] = {};  // why bots left a place out of sight (HideWhy)
     bool summed = false;         // the log has this match's summary (Summary)
     int routeOrders = 0, routeMoved = 0, routeStood = 0;  // point route orders in this match; those looked at again that moved the bot, or left it standing
@@ -4484,6 +4485,15 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
         if (LabOption("movelog")) Log("squad: %s (health %d) finds no place out of the sight of the player in slot %u", member.name, member.health, (unsigned)target);
         return false;
     }
+    // (A healthy bot sent to cover in a fight goes only where a wall hides it: else it fights on. Review 18 (r471c):
+    // bots stood 3 to 6 s on open grass "in cover", 31 of 34 such places had no wall within 6 m toward the opponent;
+    // a player crouches behind something or keeps moving. Lab word opencover: as before.)
+    if (fightCover && hidden <= 0.0f && !LabOption("opencover")) {
+        if (++g.coverOpenSkipped <= kCoverFightsLogged || LabOption("coverlog"))
+            Log("squad: %s finds no wall to take cover at in its fight with the player in slot %u (%s, open ground): it fights on", member.name,
+                (unsigned)target, how);
+        return false;
+    }
     ++*counted;
     // The place is taken right at the wall that hides it, as a player takes cover (cover.inc WallAhead, at the height
     // the place was judged at): the last spot short of the wall toward the opponent. (r375c-r377c: most hiding places
@@ -5942,6 +5952,7 @@ void Summary() {
             g.hideWhy[0], g.hideWhy[1], g.hideWhy[2], g.hideWhy[3], g.hideWhy[4], g.hidesNav);
     }
     if (g.coverFights) Log("squad: in that match healthy bots went to cover in a fight %d time(s), %d of them to reload", g.coverFights, g.coverReloads);
+    if (g.coverOpenSkipped) Log("squad: in that match %d cover(s) in a fight were passed over: no wall there, open ground", g.coverOpenSkipped);
     if (g.hidesAtWall) Log("squad: in that match %d hiding place(s) were chosen for a wall that hides them", g.hidesAtWall);
     if (g.hidesDeadWall) Log("squad: in that match %d hiding place(s) were passed over for a dead wall", g.hidesDeadWall);
     if (g.hidesCoverMap) Log("squad: in that match %d hiding place(s) were cover spots of the cover map", g.hidesCoverMap);

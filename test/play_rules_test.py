@@ -195,6 +195,8 @@ def check() -> list[str]:
         problems.append("squad.cpp: a bot presses into the wall between it and a near opponent out of sight again (5 to 9 s, read as a wallhack)")
     if ": kCoverFightMs[skillStep];" not in body_of(squad, "bool GoesToHide("):
         problems.append("squad.cpp: a healthy bot waits up to 11 s still in cover in a fight again (the hurt bot's wait)")
+    if "if (fightCover && hidden <= 0.0f && !LabOption(\"opencover\"))" not in body_of(squad, "bool GoesToHide("):
+        problems.append("squad.cpp: a healthy bot takes 'cover' in a fight on open ground with no wall again (3-6 s still on grass)")
     if "char text[1024]" not in (ROOT / "lab.cpp").read_text():
         problems.append("lab.cpp: lab words past 199 characters of MP3Kex.quiet are cut off again without a word (r430c fastturn, r440c nofront)")
     dive = (ROOT / "dive.inc").read_text()
