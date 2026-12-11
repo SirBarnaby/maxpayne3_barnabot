@@ -23,7 +23,6 @@
 //  - Match Me: the difficulty that follows the human's results (MP3Kex.matchme next to the plugin).
 // Lab words: nojudge judgelog holdstill noroles noplays playlog nostrong noprofile nocallouts matchme.
 
-const uint32_t kTaskAimGunAtCoord = 0xFBF44AD3;  // (body, x, y, z, ms, 0) (name hash; arguments as the game's other aim task)
 const uint32_t kClearPedTasks = 0xDE3316AB;      // (body) the gentle one: the body finishes its step
 
 int StepOf(const Member& member) { return (int)(member.skill - kSkills); }

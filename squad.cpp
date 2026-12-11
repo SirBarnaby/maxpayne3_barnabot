@@ -52,6 +52,7 @@ const uint32_t kTaskGoToCoordWhileShooting = 0x424FED42;  // (body, x, y, z, num
 const uint32_t kSetPedDucking = 0xB90353D7, kReloadPedWeapons = 0x9E1C4C76;  // (body, on), (body)
 const uint32_t kIsPedDucking = 0x9199C77D;  // (body)
 const uint32_t kTaskAimGunAtPed = 0x3B4CA777;                               // (body, opponent, ms, yes/no)
+const uint32_t kTaskAimGunAtCoord = 0xFBF44AD3;                             // (body, x, y, z, ms, 0) (name hash; arguments as the game's other aim task)
 // The game's own order for walking a row of points one after the other without stopping at each: a script empties
 // the route, adds up to eight points and hands the route to a fighter (pace 2 walk, 3 run; the last number 0 = once).
 const uint32_t kTaskFlushRoute = 0x34219154, kTaskExtendRoute = 0x43271F69, kTaskFollowPointRoute = 0xB837C816;  // (), (x, y, z), (body, pace, 0)
@@ -954,6 +955,7 @@ struct Squad {
     int coverFights = 0, coverReloads = 0;  // ... bots sent to cover in a fight while healthy (of them, to reload)
     int ducksSeen = 0;           // ... and how many of those waiting the game said had ducked
     int coverOpenSkipped = 0;    // healthy bots' cover in a fight passed over: no wall at the place out of sight
+    int hideOpenSkipped = 0;     // hurt bots' hiding passed over: nothing solid near the place out of sight (lab word openhide: none)
     int hideWhy[5] = {};  // why bots left a place out of sight (HideWhy)
     bool summed = false;         // the log has this match's summary (Summary)
     int routeOrders = 0, routeMoved = 0, routeStood = 0;  // point route orders in this match; those looked at again that moved the bot, or left it standing
@@ -4239,6 +4241,7 @@ const float kHideApart = 1.5f;             // a place along a walked way lies at
 const float kHideRunsAt = 3.0f;            // the metres a second it is trusted to make on that way
 const unsigned long kHideSoughtMs = 1200;  // a place is looked for this often at most
 const unsigned long kHideKnownMs = 30000;  // the place it hid in last is tried first for this long
+const float kHideWallNear = 2.5f;           // a hurt bot's hiding place needs something solid this near toward the opponent
 const int kHideWallLooks = 4;              // places out of sight looked at for a wall per search (GoesToHide)
 const int kHideReach = 24, kHideSights = 14;  // per search: walk map points looked at, looks from the opponent's eyes
 const unsigned long kDuckTakesMs = 700;    // after this long a body told to duck is down
@@ -4377,19 +4380,23 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
         int wayCount = 0;
         Spot wayAt[kRouteHolds + 1];
         float hidden = 0.0f;
+        bool walled = false;
     } firstFound;
     int wallLooks = 0;
     float hidden = 0.0f;  // the chosen place's last spot short of its wall (0: no wall, or not looked)
+    bool walled = false;  // something solid stands within kHideWallNear of the chosen place toward the opponent
     const bool poses = CoverClipsWanted(member);
     auto take = [&](const Spot& place, const char* what, int* count) {
         // (A wall counts only where a player fires from it, at the spot right at it: low cover, or high cover with an
         // edge (covermap.h CoverProbe). r382c: 24 bots reached a dead wall, no pose in the match.)
         float behind = 0.0f;
-        bool wall = false;
+        bool wall = false, near = false;
         if (poses && wallLooks < kHideWallLooks) {
             ++wallLooks;
             const float heading = HeadingTo(place, there);
-            if (WallAhead(place, heading, &behind) < kWallNone) {
+            const float wallAt = WallAhead(place, heading, &behind);
+            near = wallAt <= kHideWallNear;
+            if (wallAt < kWallNone) {
                 Spot atWall{0.0f, 0.0f, place.z};
                 LookPoint(heading, place.x, place.y, &atWall.x, &atWall.y, behind);
                 wall = CoverMapFiresFrom(CoverProbe(atWall, heading));
@@ -4398,13 +4405,15 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
         }
         if (!firstFound.how) {
             firstFound.to = place, firstFound.how = what, firstFound.counted = count, firstFound.wayCount = wayCount, firstFound.hidden = wall ? behind : 0.0f;
+            firstFound.walled = near;
             std::copy(wayAt, wayAt + wayCount, firstFound.wayAt);
         }
         if (wall || !poses) {
-            to = place, how = what, counted = count, hidden = wall ? behind : 0.0f;
+            to = place, how = what, counted = count, hidden = wall ? behind : 0.0f, walled = near;
             if (wall) ++g.hidesAtWall;
         } else if (wallLooks >= kHideWallLooks) {  // (looked at enough: the first place found)
             to = firstFound.to, how = firstFound.how, counted = firstFound.counted, hidden = firstFound.hidden, wayCount = firstFound.wayCount;
+            walled = firstFound.walled;
             std::copy(firstFound.wayAt, firstFound.wayAt + wayCount, wayAt);
         }
         return how != nullptr;
@@ -4478,6 +4487,7 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
     }
     if (!how && firstFound.how) {
         to = firstFound.to, how = firstFound.how, counted = firstFound.counted, hidden = firstFound.hidden, wayCount = firstFound.wayCount;
+        walled = firstFound.walled;
         std::copy(firstFound.wayAt, firstFound.wayAt + wayCount, wayAt);
     }
     if (!how) {
@@ -4491,6 +4501,17 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
     if (fightCover && hidden <= 0.0f && !LabOption("opencover")) {
         if (++g.coverOpenSkipped <= kCoverFightsLogged || LabOption("coverlog"))
             Log("squad: %s finds no wall to take cover at in its fight with the player in slot %u (%s, open ground): it fights on", member.name,
+                (unsigned)target, how);
+        return false;
+    }
+    // (A hurt bot hides only where something solid stands near it toward the opponent; on open ground it fights on.
+    // Reviews 16, 18 and 19 named healing or waiting still in the open: a place out of one opponent's sight behind a
+    // far object is open to the rest of the match. r471c: 31 of 34 hiding places had no wall within 6 m. Hits from an
+    // unseen shooter still step out of their line. Lab words openhide, or oldlook for this and OpenLook: as before.)
+    if (!fightCover && !unseen && hidden <= 0.0f && !walled && poses && !LabOption("openhide") && !LabOption("oldlook")) {
+        ++g.hideOpenSkipped;
+        if (g.hideOpenSkipped <= kCoverFightsLogged || LabOption("coverlog"))
+            Log("squad: %s (health %d) finds only open ground to hide on from the player in slot %u (%s): it fights on", member.name, member.health,
                 (unsigned)target, how);
         return false;
     }
@@ -4558,6 +4579,11 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
     return true;
 }
 
+// A still bot's look (mind.inc OpenLook): a wall within kLookWallNear at eye height the way it faces counts as in its
+// face; an open line is looked for out to kOpenLookFar.
+const float kLookWallNear = 1.5f, kLookEyeUp = 1.5f, kOpenLookFar = 12.0f;
+bool WallInFace(const Spot& here, float heading);
+bool OpenLookHeading(const Spot& here, const Spot* threat, float* heading, float* open);
 // Why a bot leaves its place out of sight (in this order when more than one is true).
 enum class HideWhy { Healed, Seen, Near, Other, TimeUp };
 const char* const kHideWhyText[] = {"its health is back", "it is seen there", "the opponent is near", "another opponent sees it", "time is up"};
@@ -4619,7 +4645,20 @@ bool Hides(void* thread, Member& member, uint32_t handle, const Spot& here, uint
         member.duckedAt = now;
         ++g.hides;
         Call(thread, kSetPedDucking, handle, 1);
-        Call(thread, kTaskAimGunAtPed, handle, targetHandle, (int)(member.hideUntil - now), 0);
+        // (With no cover pose to take and a wall in its face toward the opponent, it aims along the most open line, the
+        // one nearest the opponent first: where they would come round. Reviews 16-19: crouched aiming at a blank wall,
+        // healing nose to a wall and shot from behind. Lab words walllook or oldlook: at the opponent through the wall.)
+        float openHeading = 0.0f, openLine = 0.0f;
+        const Spot there = Where(thread, targetHandle);
+        if (!member.tk.coverWanted && !LabOption("walllook") && !LabOption("oldlook") && WallInFace(here, HeadingTo(here, there)) &&
+            OpenLookHeading(here, &there, &openHeading, &openLine)) {
+            Spot at{0.0f, 0.0f, here.z + 0.6f};
+            LookPoint(openHeading, here.x, here.y, &at.x, &at.y, kOpenLookFar);
+            Call(thread, kTaskAimGunAtCoord, handle, at.x, at.y, at.z, (int)(member.hideUntil - now), 0);
+            ++g.mi.hideLooks;
+        } else {
+            Call(thread, kTaskAimGunAtPed, handle, targetHandle, (int)(member.hideUntil - now), 0);
+        }
         Call(thread, kReloadPedWeapons, handle);
         member.duckAskAt = now + kDuckTakesMs;
         if (LabOption("movelog")) {
@@ -5953,6 +5992,7 @@ void Summary() {
     }
     if (g.coverFights) Log("squad: in that match healthy bots went to cover in a fight %d time(s), %d of them to reload", g.coverFights, g.coverReloads);
     if (g.coverOpenSkipped) Log("squad: in that match %d cover(s) in a fight were passed over: no wall there, open ground", g.coverOpenSkipped);
+    if (g.hideOpenSkipped) Log("squad: in that match %d hiding place(s) of hurt bots were passed over: open ground, nothing solid within %.1f m", g.hideOpenSkipped, kHideWallNear);
     if (g.hidesAtWall) Log("squad: in that match %d hiding place(s) were chosen for a wall that hides them", g.hidesAtWall);
     if (g.hidesDeadWall) Log("squad: in that match %d hiding place(s) were passed over for a dead wall", g.hidesDeadWall);
     if (g.hidesCoverMap) Log("squad: in that match %d hiding place(s) were cover spots of the cover map", g.hidesCoverMap);

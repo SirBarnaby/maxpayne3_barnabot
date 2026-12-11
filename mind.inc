@@ -1087,6 +1087,118 @@ void MindTurnWatch(void* thread, Member& member, uint32_t handle, unsigned long 
     if (off > kGunCone && !LabOption("slowturn")) TurnStep(thread, member, handle, here, there, now);
 }
 
+bool WallInFace(const Spot& here, float heading) {
+    const float from[3] = {here.x, here.y, here.z - kNavBody + kLookEyeUp};
+    float to[3] = {0.0f, 0.0f, from[2]};
+    LookPoint(heading, from[0], from[1], &to[0], &to[1], kLookWallNear);
+    LineHit hit;
+    return LineProbe(from, to, kProbeLevel, &hit) == 1;
+}
+
+// Measure only (lab ruler for reviews 14-19, "faces a wall with no threat"): a living bot standing still, with no
+// opponent in sight and not in a cover pose, is looked at every kLookSampleMs: does a wall stand within kLookWallNear
+// at eye height the way its body faces? The time is counted by where its last thought stopped (or "hiding").
+const unsigned long kLookSampleMs = 250, kLookLogEveryMs = 120000;
+void LookSample(void* thread, Member& member, uint32_t handle) {
+    if (member.health <= 0 || member.special || member.tk.coverPose || member.tk.diveStep != kDiveNone || member.carryUntil) return;
+    if (member.target != kSlots && member.lastClear) return;  // (an opponent in sight: its fight faces it)
+    if (Call(thread, kGetPedSpeed, handle).Float() >= kStillBodySpeed) return;
+    MindMatch& m = g.mi;
+    m.lookStillMs += kLookSampleMs;
+    const CommandResult facing = Call(thread, kGetPedHeading, handle);
+    if (!facing.ok || !std::isfinite(facing.Float())) return;
+    if (!WallInFace(Where(thread, handle), facing.Float())) return;
+    m.lookWallMs += kLookSampleMs;
+    const char* mark = member.hideUntil ? "hiding" : member.thoughtMark;
+    int k = 0;
+    while (k < m.lookWallKinds && std::strcmp(m.lookWallBy[k].mark, mark) != 0) ++k;
+    if (k == m.lookWallKinds) {
+        if (k == (int)(sizeof m.lookWallBy / sizeof m.lookWallBy[0])) --k, mark = "other";  // (the last row takes the rest)
+        else ++m.lookWallKinds;
+        m.lookWallBy[k].mark = mark;
+    }
+    m.lookWallBy[k].ms += kLookSampleMs;
+}
+void LookLog() {
+    const MindMatch& m = g.mi;
+    if (!m.lookStillMs) return;
+    char by[600];
+    int used = 0;
+    by[0] = 0;
+    for (int k = 0; k < m.lookWallKinds && used < (int)sizeof by - 80; ++k)
+        used += std::snprintf(by + used, sizeof by - used, "%s%s %.0f s", k ? ", " : "", m.lookWallBy[k].mark, m.lookWallBy[k].ms / 1000.0);
+    Log("squad: look: bots stood still with no opponent in sight %.0f s, %.0f s of it (%.0f%%) facing a wall within %.1f m; by thought: %s; "
+        "%d turn(s) from a wall to an open line (%d step(s)), %d hiding aim(s) along an open line",
+        m.lookStillMs / 1000.0, m.lookWallMs / 1000.0, 100.0 * (double)m.lookWallMs / (double)m.lookStillMs, kLookWallNear, by, m.openLooks,
+        m.openLookSteps, m.hideLooks);
+}
+
+// Which way a bot standing still at `here` looks when the way it faces has a wall within kLookWallNear (reviews 14-19:
+// "nose to a wall / corner with no threat", "crouched aiming at a blank wall"): a player looks where somebody could come
+// from. kOpenLookRays headings round it are probed at eye height out to kOpenLookFar; the longest open line wins, the
+// one nearer `threat` (where an opponent was last seen, or the one it hides from) counted kOpenLookThreat metres more at
+// most. False when no line is open kOpenLookMin metres (a pocket: nothing better to face).
+const int kOpenLookRays = 12;
+const float kOpenLookMin = 3.0f, kOpenLookThreat = 5.0f;
+bool OpenLookHeading(const Spot& here, const Spot* threat, float* heading, float* open) {
+    const float from[3] = {here.x, here.y, here.z - kNavBody + kLookEyeUp};
+    const float toward = threat ? HeadingTo(here, *threat) : 0.0f;
+    float best = -1.0f;
+    for (int i = 0; i < kOpenLookRays; ++i) {
+        const float ray = toward + 360.0f * (float)i / (float)kOpenLookRays;
+        float to[3] = {0.0f, 0.0f, from[2]};
+        LookPoint(ray, from[0], from[1], &to[0], &to[1], kOpenLookFar);
+        LineHit hit;
+        const int met = LineProbe(from, to, kProbeLevel, &hit);
+        if (met < 0) return false;  // (the probe cannot run)
+        const float clear = met == 1 ? std::sqrt((hit.x - from[0]) * (hit.x - from[0]) + (hit.y - from[1]) * (hit.y - from[1])) : kOpenLookFar;
+        const float score = clear + (threat ? kOpenLookThreat * 0.5f * (1.0f + std::cos((float)i / (float)kOpenLookRays * 6.2831853f)) : 0.0f);
+        if (clear >= kOpenLookMin && score > best) best = score, *heading = ray, *open = clear;
+    }
+    return best >= 0.0f;
+}
+
+// A bot standing still with no opponent in sight whose face is at a wall turns (fast turn steps, TurnStep) to look
+// along the most open line, the one toward where it last saw an opponent first. Not in a cover pose (that faces its
+// wall), not mid-fight, -dive, -carry or -turn toward a shooter; once a stop. Lab words walllook or oldlook (with the hiding rules): as before.
+const unsigned long kOpenLookStillMs = 600, kOpenLookTurnMs = 1200, kOpenLookAgainMs = 4000, kOpenLookKnownMs = 15000;
+const int kOpenLooksLogged = 12;
+void OpenLook(void* thread, Member& member, uint32_t handle, bool sample, unsigned long now) {
+    Mind& mi = member.mi;
+    const bool calm = member.health > 0 && !member.special && !member.tk.coverPose && member.tk.diveStep == kDiveNone && !member.carryUntil &&
+                      !(member.target != kSlots && member.lastClear) && now >= mi.fireUntil && !mi.turnWatchAt && member.doing != Doing::Melee;
+    if (mi.openLookUntil) {
+        const Spot here = Where(thread, handle);
+        if (!calm || now >= mi.openLookUntil || Call(thread, kGetPedSpeed, handle).Float() >= kStillBodySpeed ||
+            FacingOff(thread, handle, here, mi.openLookTo) <= kGunCone) {
+            mi.openLookUntil = 0, mi.openLookNotBefore = now + kOpenLookAgainMs;
+            return;
+        }
+        TurnStep(thread, member, handle, here, mi.openLookTo, now);
+        ++g.mi.openLookSteps;
+        return;
+    }
+    if (!sample || !calm || now < mi.openLookNotBefore || member.hideUntil || LabOption("walllook") || LabOption("oldlook")) return;
+    if (!member.stillSince || now - member.stillSince < kOpenLookStillMs || Call(thread, kGetPedSpeed, handle).Float() >= kStillBodySpeed) return;
+    const CommandResult facing = Call(thread, kGetPedHeading, handle);
+    if (!facing.ok || !std::isfinite(facing.Float())) return;
+    const Spot here = Where(thread, handle);
+    if (!WallInFace(here, facing.Float())) return;
+    mi.openLookNotBefore = now + kOpenLookAgainMs;
+    const bool known = mi.knownAt && now - mi.knownAt < kOpenLookKnownMs;
+    float heading = 0.0f, open = 0.0f;
+    if (!OpenLookHeading(here, known ? &mi.knownSpot : nullptr, &heading, &open)) return;
+    LookPoint(heading, here.x, here.y, &mi.openLookTo.x, &mi.openLookTo.y, kOpenLookFar);
+    mi.openLookTo.z = here.z;
+    mi.openLookUntil = now + kOpenLookTurnMs;
+    mi.turnStepAt = 0;
+    if (++g.mi.openLooks <= kOpenLooksLogged || LabOption("hitlog")) {
+        Log("squad: %s stands still facing a wall with nobody in sight (%s): turns %.0f degrees to look along an open line %.0f m long%s", member.name,
+            member.thoughtMark, std::fabs(std::fmod(heading - facing.Float() + 540.0f, 360.0f) - 180.0f), open,
+            known ? ", toward where it last saw an opponent" : "");
+    }
+}
+
 void MindFrame(void* thread, unsigned long now) {
     if (!MindOn()) return;
     static unsigned long last = 0;
@@ -1099,10 +1211,22 @@ void MindFrame(void* thread, unsigned long now) {
     static unsigned long stillAt = 0;
     const bool stillLook = now - stillAt >= kStillLookMs;
     if (stillLook) stillAt = now;
+    static unsigned long lookAt = 0, lookLogAt = 0;
+    const bool lookSample = now - lookAt >= kLookSampleMs;
+    if (lookSample) lookAt = now;
+    if (!lookLogAt || now < lookLogAt) lookLogAt = now;
+    if (now - lookLogAt >= kLookLogEveryMs) lookLogAt = now, LookLog();
     for (int i = 0; i < g.count; ++i) {
         Member& member = g.members[i];
         Mind& mi = member.mi;
         if (member.hurt || member.step == Step::Joining) continue;
+        if (lookSample || mi.openLookUntil) {
+            const uint32_t body = BridgeSlotHandle(member.slot);
+            if (body && Living(thread, body)) {
+                if (lookSample) LookSample(thread, member, body);
+                OpenLook(thread, member, body, lookSample, now);
+            }
+        }
         if (mi.turnWatchAt) {
             const uint32_t watched = BridgeSlotHandle(member.slot);
             if (watched && Living(thread, watched)) MindTurnWatch(thread, member, watched, now);
@@ -1458,6 +1582,7 @@ void MindSaw(void* thread, Member& member, uint32_t target, unsigned long now) {
 
 void MindSummary() {
     const MindMatch& m = g.mi;
+    LookLog();
     BulletClockSummary();
     if (g.dm.hits) {
         Log("squad: damage: %d hit(s) on bots, %d of them to the head (%d with the head's extra), %d health lost in all; %d body(ies) given their 300 back "
