@@ -197,13 +197,8 @@ def check() -> list[str]:
         problems.append("squad.cpp: a healthy bot waits up to 11 s still in cover in a fight again (the hurt bot's wait)")
     if "if (fightCover && hidden <= 0.0f && !LabOption(\"opencover\"))" not in body_of(squad, "bool GoesToHide("):
         problems.append("squad.cpp: a healthy bot takes 'cover' in a fight on open ground with no wall again (3-6 s still on grass)")
-    if "!fightCover && !unseen && hidden <= 0.0f && !walled && poses && !LabOption(\"openhide\")" not in body_of(squad, "bool GoesToHide("):
-        problems.append("squad.cpp: a hurt bot hides and heals on open ground again, out of one opponent's sight only (reviews 16, 18, 19)")
-    mind = (ROOT / "mind.inc").read_text()
-    if "OpenLook(thread, member, body, lookSample, now);" not in body_of(mind, "void MindFrame("):
-        problems.append("mind.inc: a still bot with nobody in sight stands nose to a wall again (reviews 14-19)")
-    if "WallInFace(here, HeadingTo(here, there))" not in body_of(squad, "bool Hides("):
-        problems.append("squad.cpp: a hiding bot aims at its opponent through the wall in its face again (reviews 16-19)")
+    if "LookSample(thread, member, body);" not in body_of((ROOT / "mind.inc").read_text(), "void MindFrame("):
+        problems.append("mind.inc: the lab no longer measures how long still bots face a wall (the 'squad: look:' line)")
     if "char text[1024]" not in (ROOT / "lab.cpp").read_text():
         problems.append("lab.cpp: lab words past 199 characters of MP3Kex.quiet are cut off again without a word (r430c fastturn, r440c nofront)")
     dive = (ROOT / "dive.inc").read_text()

@@ -92,8 +92,6 @@ struct Mind {
     unsigned long contactUntil = 0;     // an opponent was seen or heard lately: no sprinting, eyes open
     unsigned long sprintRollAt = 0;
     bool sprints = false;
-    Spot openLookTo;                    // a still bot's turn from a wall to an open line (OpenLook): where to, until when,
-    unsigned long openLookUntil = 0, openLookNotBefore = 0;  // ... and no new one before this
     Spot knownSpot;                     // where it last saw an opponent, and when (0: never)
     unsigned long knownAt = 0;
     // What it knows of each opponent (by slot, squad.cpp Know): where, when (0: nothing), how (kKnow*); how far it has
@@ -161,8 +159,6 @@ struct MindMatch {
         unsigned long ms;
     } lookWallBy[12] = {};
     int lookWallKinds = 0;
-    int openLooks = 0, openLookSteps = 0, hideLooks = 0;
-    int openLookEnds[4] = {};  // ... how they ended: facing the line, a fight or hit, set off, time up  // turns from a wall to an open line (OpenLook), steps, hiding aims
     bool tapOff = false;
     MindWay way = kWayRunGun;           // the way in use
     bool wayJudged[kWayCount] = {};
