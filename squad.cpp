@@ -809,6 +809,7 @@ struct Member {
     int stalls = 0;               // how often in a row it got nowhere, whatever it tried
     unsigned long holdUntil = 0;  // no new order before then (a jump is under way)
     const char* holdWhy = "";     // what set holdUntil last (the fire log names it)
+    unsigned long openRunAt = 0;  // when it last got out of sight of one who saw it from beyond its gun's reach
     Spot spawnSpot;               // where the present body appeared
     bool spawnKnown = false;
     unsigned long lyingSince = 0;  // knocked over and not up again yet
@@ -947,7 +948,7 @@ struct Squad {
     int engages = 0;  // fights taken on at sight before hiding, cover or holding (Engages)
     int trapsLeft = 0;  // dead ends a bot found by its stops and left (Trapped)
     bool hitLog = false;  // lab word hitlog (set beside fireLog)
-    int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, climbsGivenUp = 0, climbsSkipped = 0, gunLinesGivenUp = 0, badStartsSkipped = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
+    int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, climbsGivenUp = 0, climbsSkipped = 0, openRuns = 0, gunLinesGivenUp = 0, badStartsSkipped = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
                                                               // throws whose stay a hit ended
     int coverFights = 0, coverReloads = 0;  // ... bots sent to cover in a fight while healthy (of them, to reload)
     int ducksSeen = 0;           // ... and how many of those waiting the game said had ducked
@@ -4235,6 +4236,8 @@ const int kHitCoverPct[] = {0, 10, 20, 30, 40, 45};
 const int kHolderCoverPct = 80;      // a corridor holder
 const int kCoverFightsLogged = 8;    // the first of a match each get a line (lab word coverlog: all)
 const unsigned long kHitCoverWithinMs = 1500;
+const unsigned long kOpenRunGapMs = 15000;  // seen from beyond its reach: out of sight at most this often (Think)
+const int kOpenRunsLogged = 40;
 const unsigned long kCoverFightMs[] = {2500, 3000, 3500, 4000, 4500, 5000};  // it waits there at least this long
 static_assert(std::size(kReloadCoverPct) == kSkillCount && std::size(kHitCoverPct) == kSkillCount && std::size(kCoverFightMs) == kSkillCount,
               "cover in a fight per skill");
@@ -5022,6 +5025,20 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         member.target = target;
         member.moveUntil = 0;
         return;
+    }
+    // Seen from beyond its gun's reach (its opponent has a clear line to it): out of their sight first, as a player
+    // with a short gun does, instead of a run at them across open ground. Review 15 (r450c): Vega sprinted at opponents
+    // in view from 33 to 53 m with an Uzi, was hit 3 or 4 times before a shot, and went 0 and 9. Once per kOpenRunGapMs.
+    // Lab word openrun: as before.
+    if (!fights && !g.runAndStun && member.lastClear && member.lastDistance > firesWithin && member.lastDistance >= kCoverFightFrom &&
+        now - member.openRunAt >= kOpenRunGapMs && !member.hideUntil && !LabOption("openrun") && Call(thread, kHasPedClearLosToPed, targetHandle, handle).Bool()) {
+        member.openRunAt = now;
+        member.mi.coverOwedUntil = now + kHitCoverWithinMs;
+        member.mi.coverForReload = false;
+        if (++g.openRuns <= kOpenRunsLogged) {
+            Log("squad: %s is in sight of the player in slot %u, %.0f m off, beyond its gun's reach (%.0f m): it gets out of their sight first", member.name,
+                (unsigned)target, member.lastDistance, firesWithin);
+        }
     }
     if (Hides(thread, member, handle, here, target, targetHandle, now) ||
         (!g.runAndStun && !fights && GoesToHide(thread, member, handle, here, target, targetHandle, now))) {

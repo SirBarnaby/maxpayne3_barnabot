@@ -185,6 +185,8 @@ def check() -> list[str]:
         problems.append("squad.cpp: a bot stopped by a wall tries a blind climb first again (over half do nothing: 1.2 s more face to the wall)")
     if "straightRun ? member.goal" not in body_of(squad, "bool Pressing("):
         problems.append("squad.cpp: a bot that runs straight into a wall while exploring stands 3 s face to it again before anything frees it")
+    if "member.lastDistance > firesWithin && member.lastDistance >= kCoverFightFrom" not in think:
+        problems.append("squad.cpp: a bot seen from beyond its gun's reach runs at its opponent across open ground again (review 15: 0 and 9)")
     if "char text[1024]" not in (ROOT / "lab.cpp").read_text():
         problems.append("lab.cpp: lab words past 199 characters of MP3Kex.quiet are cut off again without a word (r430c fastturn, r440c nofront)")
     dive = (ROOT / "dive.inc").read_text()
