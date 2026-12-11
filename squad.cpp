@@ -715,6 +715,8 @@ struct Member {
     Spot carryFrom, carryTo;
     unsigned long carryAt = 0, carryUntil = 0;
     int carryPoint = -1;  // the route point on the far side (the route goes on from it once over)
+    Spot vaultedVia{};     // where it last vaulted a wall on its nav route (NavVault), and when
+    unsigned long vaultedAt = 0;
     Spot stillSpot;                   // where it has not moved a step from since `stillSince`
     unsigned long stillSince = 0;
     unsigned long couldShootSince = 0;  // since when an opponent has been there to shoot at, 0 = none is
@@ -953,6 +955,7 @@ struct Squad {
                                                               // throws whose stay a hit ended
     int coverFights = 0, coverReloads = 0;  // ... bots sent to cover in a fight while healthy (of them, to reload)
     int ducksSeen = 0;           // ... and how many of those waiting the game said had ducked
+    int vaultLoops = 0;          // nav vaults not taken again: the same wall within kVaultLoopMs, a loop
     int coverOpenSkipped = 0;    // healthy bots' cover in a fight passed over: no wall at the place out of sight
     int hideWhy[5] = {};  // why bots left a place out of sight (HideWhy)
     bool summed = false;         // the log has this match's summary (Summary)
@@ -2801,6 +2804,9 @@ bool Vault(void* thread, Member& member, uint32_t handle, const Spot& here, unsi
 const float kNavVaultFrom = 1.4f;   // it vaults once its body is this near the place the link crosses
 const float kNavVaultLift = 0.6f;   // ... lifted this much at the top of the carry
 const unsigned long kNavVaultCarryFromMs = 120, kNavVaultCarryMs = 520, kNavVaultTakesMs = 900;
+const unsigned long kVaultLoopMs = 30000, kVaultLoopShutMs = 60000;
+const float kVaultLoopNear = 1.5f, kVaultLoopShut = 1.5f;
+const int kVaultLoopsLogged = 20;
 bool NavVault(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
     if (!member.routeNav || member.routeNext < 1 || member.routeNext >= member.routeCount || member.carryUntil) return false;
     const int i = member.routeNext;
@@ -2809,8 +2815,24 @@ bool NavVault(void* thread, Member& member, uint32_t handle, const Spot& here, u
     if (BetweenFlat(here, via) > kNavVaultFrom || std::fabs(here.z - member.routeAt[i - 1].z) > 1.2f) return false;
     const Spot to = member.routeAt[i];
     if (ClimbGivenUp(member, to, now)) return false;
+    // (The same wall vaulted again within kVaultLoopMs: its routes go round in a loop through it. Review 19 (r479c):
+    // Rook ran one dry-dock channel four times, vaulting the same boat ramp at 221, 228 and 236 s with nobody in view.
+    // The links round it are left out of routes a while and the route is planned again. Lab word revault: as before.)
+    if (member.vaultedAt && now - member.vaultedAt < kVaultLoopMs && BetweenFlat(via, member.vaultedVia) < kVaultLoopNear && !LabOption("revault")) {
+        const int shut = NavShutNear(via, kVaultLoopShut, now, kVaultLoopShutMs);
+        if (++g.vaultLoops <= kVaultLoopsLogged)
+            Log("squad: %s would vault the wall at (%.1f, %.1f, %.1f) again %.0f s after the last time: a loop; %d nav link(s) there are left out for %lu s",
+                member.name, via.x, via.y, via.z, (float)(now - member.vaultedAt) / 1000.0f, shut, kVaultLoopShutMs / 1000);
+        member.vaultedAt = 0;
+        member.routeCount = 0;
+        member.lastOrder = 0;
+        member.routeLeg = -1;
+        member.orderedCount = 0;
+        return false;
+    }
     if (TurnsToClimb(thread, member, handle, here, to, now)) return true;
     member.climbTurnSince = 0;
+    member.vaultedVia = via, member.vaultedAt = now;
     Call(thread, kClearPedTasksImmediately, handle);
     const bool sidearm = Sidearm(member);
     const AnimDict dict = sidearm ? kAnimDefaultCore : kAnimRifleCore;
