@@ -761,12 +761,16 @@ void ToolkitBurst(void* thread, Member& member, uint32_t handle, const Spot& her
     if (kit.lastBurstAt && now - kit.lastBurstAt < kBurstEveryMs) return;
     const float well = Well(member.health);
     const bool fight = target != kSlots && member.lastClear;
+    // (A Burst that helps it shoot, only in a gunfight under way: its fight leg running, the opponent within its gun's
+    // reach. Blind review 21, r515c: Trigger Happy with nobody in view and then no shot (Calla 5:51.6, 7:03.8; Vega
+    // 2:48). Lab word oldburst: any opponent in its line of sight.)
+    const bool shooting = fight && (LabOption("oldburst") || (member.mi.leg != kLegNone && member.lastDistance <= member.weapon->range));
     bool wants = false, urgent = false;
     switch (kit.burst) {
         case Burst::BulletTime:
             // (For the bot's own good in the fight it is in, whoever that is against: owner 2026-12-09, "the bursts ...
             // should be for the benefit of AI, solely". It was kept for the human before.)
-            wants = fight && member.lastDistance <= member.weapon->shootWithin * 1.5f;
+            wants = shooting && member.lastDistance <= member.weapon->shootWithin * 1.5f;
             urgent = wants && (well < 0.4f || member.foesSeen >= 2);
             break;
         case Burst::Paranoia: wants = fight && member.foesSeen >= 2; break;
@@ -780,11 +784,11 @@ void ToolkitBurst(void* thread, Member& member, uint32_t handle, const Spot& her
             urgent = well < 0.3f;
             break;
         case Burst::TriggerHappy:
-            wants = fight;
-            urgent = fight && member.foesSeen >= 2;
+            wants = shooting;
+            urgent = shooting && member.foesSeen >= 2;
             break;
         case Burst::Intuition: wants = target == kSlots && now - kit.noTargetSince > 5000; break;
-        case Burst::WeaponDealer: wants = fight; break;
+        case Burst::WeaponDealer: wants = shooting; break;
         case Burst::DoubleDealer: wants = target != kSlots && member.lastDistance <= kDoubleDealerNear; break;
         case Burst::FreshBlood: urgent = wants = fight && well < 0.4f; break;
         case Burst::Unstoppable:
