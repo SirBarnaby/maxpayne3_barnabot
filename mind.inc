@@ -1128,9 +1128,9 @@ void LookLog() {
     for (int k = 0; k < m.lookWallKinds && used < (int)sizeof by - 80; ++k)
         used += std::snprintf(by + used, sizeof by - used, "%s%s %.0f s", k ? ", " : "", m.lookWallBy[k].mark, m.lookWallBy[k].ms / 1000.0);
     Log("squad: look: bots stood still with no opponent in sight %.0f s, %.0f s of it (%.0f%%) facing a wall within %.1f m; by thought: %s; "
-        "%d turn(s) from a wall to an open line (%d step(s)), %d hiding aim(s) along an open line",
+        "%d turn(s) from a wall to an open line (%d step(s); ended facing it %d, by a fight %d, set off %d, time up %d), %d hiding aim(s) along an open line",
         m.lookStillMs / 1000.0, m.lookWallMs / 1000.0, 100.0 * (double)m.lookWallMs / (double)m.lookStillMs, kLookWallNear, by, m.openLooks,
-        m.openLookSteps, m.hideLooks);
+        m.openLookSteps, m.openLookEnds[0], m.openLookEnds[1], m.openLookEnds[2], m.openLookEnds[3], m.hideLooks);
 }
 
 // Which way a bot standing still at `here` looks when the way it faces has a wall within kLookWallNear (reviews 14-19:
@@ -1169,9 +1169,16 @@ void OpenLook(void* thread, Member& member, uint32_t handle, bool sample, unsign
                       !(member.target != kSlots && member.lastClear) && now >= mi.fireUntil && !mi.turnWatchAt && member.doing != Doing::Melee;
     if (mi.openLookUntil) {
         const Spot here = Where(thread, handle);
-        if (!calm || now >= mi.openLookUntil || Call(thread, kGetPedSpeed, handle).Float() >= kStillBodySpeed ||
-            FacingOff(thread, handle, here, mi.openLookTo) <= kGunCone) {
+        const float off = FacingOff(thread, handle, here, mi.openLookTo);
+        const bool moved = Call(thread, kGetPedSpeed, handle).Float() >= kStillBodySpeed, faces = off <= kGunCone;
+        if (!calm || now >= mi.openLookUntil || moved || faces) {
             mi.openLookUntil = 0, mi.openLookNotBefore = now + kOpenLookAgainMs;
+            const int why = faces ? 0 : !calm ? 1 : moved ? 2 : 3;
+            ++g.mi.openLookEnds[why];
+            if (LabOption("hitlog") && g.mi.openLookEnds[why] <= kOpenLooksLogged) {
+                static const char* const kWhy[] = {"faces it", "a fight or a hit came first", "it set off", "time is up"};
+                Log("squad: %s's look along an open line ends: %s, %.0f degrees off it", member.name, kWhy[why], off);
+            }
             return;
         }
         TurnStep(thread, member, handle, here, mi.openLookTo, now);

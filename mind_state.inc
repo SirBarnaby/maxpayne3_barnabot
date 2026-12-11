@@ -161,7 +161,8 @@ struct MindMatch {
         unsigned long ms;
     } lookWallBy[12] = {};
     int lookWallKinds = 0;
-    int openLooks = 0, openLookSteps = 0, hideLooks = 0;  // turns from a wall to an open line (OpenLook), steps, hiding aims
+    int openLooks = 0, openLookSteps = 0, hideLooks = 0;
+    int openLookEnds[4] = {};  // ... how they ended: facing the line, a fight or hit, set off, time up  // turns from a wall to an open line (OpenLook), steps, hiding aims
     bool tapOff = false;
     MindWay way = kWayRunGun;           // the way in use
     bool wayJudged[kWayCount] = {};
