@@ -14,6 +14,10 @@ void LabReload();
 
 // True when the lab's file has this word in it.
 bool LabOption(const char* word);
+// (Logic library: the word as the plugin hands it out, without the split words; and the split words of the run, read
+// once from the lab's file at load. labsplit.cpp.)
+bool HostLabOption(const char* word);
+void ReadSplitWords();
 
 // Split matches (logic library only): both arms of a lab A/B test in one match. A lab word "<word>-a" counts as
 // "<word>" for the bots of odd slots (bit 0 of the slot set) and "<word>-b" for the others; "-c" / "-d" split the

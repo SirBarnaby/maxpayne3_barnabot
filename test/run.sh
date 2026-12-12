@@ -28,5 +28,12 @@ done
 for check in lab_gate_test gun_rules_test quit_rules_test play_rules_test; do
   if out="$(python3 $check.py 2>&1)"; then echo "${out##*$'\n'}"; else echo "$out" | tail -8; failed=1; fi
 done
+# The stand-in game (sim/): the bots' logic runs a 2-minute match in under a second; it must end and see kills.
+if echo 'int main(){}' | g++ -m32 -x c++ - -o "$OUT/m32" 2>/dev/null; then
+  if bash ../sim/build.sh "$OUT/kexsim" >/dev/null 2>&1 && out="$("$OUT/kexsim" --seconds 120 --folder "$OUT/simrun" bots7 2>&1)" \
+     && grep -q "sim: match over" "$OUT/simrun/MP3Kex.full.log" && grep -q "sim: .* is killed by" "$OUT/simrun/MP3Kex.full.log"; then
+    echo "kexsim: a 2-minute stand-in match ran, $(grep -c 'is killed by' "$OUT/simrun/MP3Kex.full.log") kill(s)"
+  else echo "kexsim: FAILED"; echo "$out" | tail -5; failed=1; fi
+else echo "kexsim: skipped (no 32-bit g++: apt install g++-multilib)"; fi
 rm -rf "$OUT"
 exit $failed

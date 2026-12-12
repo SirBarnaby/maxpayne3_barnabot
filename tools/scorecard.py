@@ -43,7 +43,8 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import trace_score  # noqa: E402  (the trace parser)
 
 STAMP = re.compile(r"^\[\s*(\d+\.\d+)\] (.*)$")
-JOIN = re.compile(r"^squad: (\w[\w' -]*?) \(slot (\d+)\) joining")
+# (A bot is in from its first of these: brought in, or the status line of a bot still joining.)
+JOIN = re.compile(r"^squad: (\w[\w' -]*?)(?: is bot \d+ of \d+, in player slot (\d+)| \(slot (\d+)\) joining)")
 HIT = re.compile(r"^squad: hitlog: (\w[\w' -]*?) is hit \(health (-?\d+)\): by slot (-?\d+); its target (-?\d+) \(([^)]*)\), (.*)$")
 ANSWER = re.compile(r"^squad: hitlog: (\w[\w' -]*?), hit (\d+\.\d) s ago by slot (-?\d+), takes slot (-?\d+) \(([^,]*), (\d+) m\) while ([^;]*)")
 STOOD = re.compile(r"^squad: (\w[\w' -]*?) has stood at \((-?[\d.]+), (-?[\d.]+), (-?[\d.]+)\) for (\d+\.\d) s although sent somewhere")
@@ -150,7 +151,8 @@ def read_log(lines, name: str = "", words: str = "") -> Run:
         j = JOIN.match(text)
         if j:
             bot = run.bots.setdefault(j.group(1), Bot(name=j.group(1)))
-            bot.slot, bot.joined_at = int(j.group(2)), t
+            if bot.slot < 0:
+                bot.slot, bot.joined_at = int(j.group(2) or j.group(3)), t
             if not run.start:
                 run.start = t
             continue

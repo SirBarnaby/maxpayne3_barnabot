@@ -1,0 +1,91 @@
+// Max Payne 3 KEX stand-in game: one match of the logic library's bots in the stand-in world (sim.h).
+//
+// Usage: kexsim [--seconds N] [--level N] [--folder DIR] [--seed N] [words...]
+// The words are lab words, as the lab's file gives them ("bots7 trace longhold-a"): the logic library reads them
+// from MP3Kex.quiet in the folder, split words included (labsplit.cpp). The plugin log goes to <folder>/MP3Kex.full.log
+// and the trace (lab word trace) beside it, so tools/scorecard.py reads a stand-in run the way it reads a lab run.
+#include <algorithm>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <string>
+#include <vector>
+
+#include "lab.h"
+#include "log.h"
+#include "nav.h"
+#include "sim.h"
+#include "squad.h"
+
+namespace kex {
+bool HostLabOption(const char* word) { return sim::g_words.count(word) > 0; }
+}  // namespace kex
+
+int main(int argc, char** argv) {
+    int seconds = 600, level = 40, seed = 1;
+    std::vector<std::string> words;
+    for (int i = 1; i < argc; ++i) {
+        if (!strcmp(argv[i], "--seconds") && i + 1 < argc) seconds = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--level") && i + 1 < argc) level = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--seed") && i + 1 < argc) seed = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "--folder") && i + 1 < argc) sim::g_folder = std::string(argv[++i]) + "/";
+        else words.emplace_back(argv[i]);
+    }
+    srand((unsigned)seed);
+    std::string make = "mkdir -p '" + sim::g_folder + "nav' '" + sim::g_folder + "walk'";
+    if (system(make.c_str()) != 0) return 2;
+    // The level's nav data, from the repository's nav folder (the lab ships the same files).
+    const std::string nav = std::string(KEXSIM_ROOT) + "/nav/level" + std::to_string(level) + ".nav";
+    make = "cp '" + nav + "' '" + sim::g_folder + "nav/'";
+    if (system(make.c_str()) != 0) fprintf(stderr, "kexsim: no nav data %s\n", nav.c_str());
+    {
+        FILE* quiet = fopen((sim::g_folder + "MP3Kex.quiet").c_str(), "wb");
+        std::string line = "hands-off run";
+        for (const auto& w : words) line += " " + w, sim::g_words.insert(w);
+        if (quiet) fputs(line.c_str(), quiet), fclose(quiet);
+    }
+    sim::g_log = fopen((sim::g_folder + "MP3Kex.full.log").c_str(), "wb");
+    {
+        FILE* request = fopen((sim::g_folder + "request.txt").c_str(), "wb");
+        if (request) {
+            fputs("launch 12", request);
+            for (const auto& w : words) fprintf(request, " %s", w.c_str());
+            fputs("\n", request), fclose(request);
+        }
+    }
+    kex::Log("logic: build of stand-in game");
+    kex::ReadSplitWords();
+    sim::g_world.level = level;
+    sim::Body& human = sim::g_world.bodies[sim::g_world.human];
+    human.handle = sim::g_world.human, human.name = "human", human.exists = true;
+    // A frame every 33 ms (30 a second, as the lab's paced game), the bots' work every other frame.
+    const unsigned long frameMs = 33;
+    bool spawnsRead = false;
+    for (unsigned long t = 1000; t < 1000 + (unsigned long)seconds * 1000; t += frameMs) {
+        sim::g_now = t;
+        if (!spawnsRead && kex::NavReady()) {
+            for (int p = 0; p < kex::NavPoints(); p += 7) {
+                const kex::Spot at = kex::NavSpot(p);
+                sim::g_world.spawns.insert(sim::g_world.spawns.end(), {at.x, at.y, at.z});
+            }
+            sim::Respawn(human);
+            spawnsRead = true;
+        }
+        sim::WorldFrame(frameMs / 1000.0f);
+        kex::SquadFrame(nullptr, t);
+        if ((t / frameMs) % 2 == 0) kex::SquadWork(nullptr, t);
+    }
+    kex::Log("sim: match over after %d s", seconds);
+    kex::SquadSummary();
+    std::vector<std::pair<unsigned long, uint32_t>> most;
+    for (const auto& [hash, n] : sim::g_world.unknown) most.emplace_back(n, hash);
+    std::sort(most.rbegin(), most.rend());
+    fprintf(stderr, "kexsim: %lu call(s) of commands the stand-in does not answer; most called:", sim::g_world.unknownCalls);
+    for (size_t i = 0; i < most.size() && i < 25; ++i) fprintf(stderr, " %08X:%lu", most[i].second, most[i].first);
+    fprintf(stderr, "\n");
+    for (const auto& [handle, b] : sim::g_world.bodies) {
+        if (b.slot && b.exists) fprintf(stderr, "kexsim: %s kills %d deaths %d\n", b.name.c_str(), b.kills, b.deaths);
+    }
+    if (sim::g_log) fclose(sim::g_log);
+    return 0;
+}
