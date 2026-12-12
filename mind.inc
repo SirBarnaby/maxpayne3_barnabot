@@ -135,6 +135,7 @@ bool AnswersFirst(const Member& member, uint32_t target, unsigned long now) {
 }
 // A quiet gun's reason, counted only while the film's fire log is on (spectate.inc SpecFireLog).
 void Held(Mind& mi, HeldKind kind) {
+    ++mi.heldSample[kind];
     if (g.fireLog) ++mi.held[kind];
 }
 // The exchange's first answer is counted (and logged, a few a match, or all with lab word coverlog).
@@ -726,7 +727,10 @@ bool RunBullet(void* thread, Member& member, uint32_t handle, uint32_t targetHan
         aims[i] = Spot{point.x - y * across, point.y + x * across, point.z + up};
     }
     // (The gun on the opponent may still be off the place aimed at, near and wide: then nothing is fired or counted.)
-    if (!GunShot(thread, member, gunAim, aims, pellets, damage, blindfire ? CoverGunUp(member) : 0.0f, now)) return false;
+    if (!GunShot(thread, member, gunAim, aims, pellets, damage, blindfire ? CoverGunUp(member) : 0.0f, now)) {
+        Held(mi, kHeldWide);
+        return false;
+    }
     mi.aimTimes = times;
     ++g.mi.aimShots;
     g.mi.aimTimesSum += times;
@@ -755,7 +759,10 @@ void MindRunFire(void* thread, Member& member, uint32_t handle, unsigned long no
         Held(mi, kHeldReload);
         return;
     }
-    if (now < mi.nextShotAt) return;  // (the gun's own rate)
+    if (now < mi.nextShotAt) {  // (the gun's own rate)
+        Held(mi, kHeldRate);
+        return;
+    }
     if (!mi.legWhom) {
         Held(mi, kHeldLeg);
         return;

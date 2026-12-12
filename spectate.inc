@@ -80,7 +80,7 @@ void SpecFilmStart(unsigned long now) {
     }
     swprintf(file, 300, L"%lsthought.txt", folder);
     g_spec.thought = _wfopen(file, L"wb");
-    if (g_spec.thought) fputs("time s | player | doing | thought stops after | last order, s ago | target, m, in line | fight leg (a ADS, r run and gun, s strafe, e evade, w shoot-move, b burst), s left\n", g_spec.thought);
+    if (g_spec.thought) fputs("time s | player | doing | thought stops after | last order, s ago | target, m, in line | fight leg (a ADS, r run and gun, s strafe, e evade, w shoot-move, b burst), s left | quiet gun looks since the last line (v no sight, r reload, g body not facing, k leg or pause, f not fighting, l line blocked, w gun off the aim, t the gun's rate)\n", g_spec.thought);
     char request[64];
     snprintf(request, sizeof request, "%s %lu", g_spec.film, kSpecFrameMs);
     LabRequest(L"MP3Kex.film", request);
@@ -205,10 +205,17 @@ void SpectateTick(void* thread, uint32_t player, unsigned long now) {
         const char* order = LastOrderName(member.slot, now, &orderAge);
         const Mind& mi = member.mi;
         const bool legOn = mi.leg != kLegNone && now < mi.legUntil;
-        fprintf(g_spec.thought, "%.2f | %s | %s | %s | %s %.1f | %s %s %s | %c %d %.1f\n", t / 1000.0, member.name, DoingText(member), member.thoughtMark, order,
+        // (Why its gun was quiet since the last line, by kind and the looks counted: Held, mind.inc.)
+        static const char kQuietLetters[kHeldKinds + 1] = "vrgkflwt";
+        char quiet[64] = "-";
+        for (int k = 0, at = 0; k < kHeldKinds && at < (int)sizeof quiet - 12; ++k) {
+            if (mi.heldSample[k] > 0) at += snprintf(quiet + at, sizeof quiet - at, "%s%c%d", at ? " " : "", kQuietLetters[k], mi.heldSample[k]);
+        }
+        fprintf(g_spec.thought, "%.2f | %s | %s | %s | %s %.1f | %s %s %s | %c %d %.1f | %s\n", t / 1000.0, member.name, DoingText(member), member.thoughtMark, order,
                 orderAge / 1000.0f, member.target != kSlots ? "yes" : "none", nearest, member.target != kSlots && member.lastClear ? "clear" : "blocked",
-                legOn && mi.leg == kLegMove ? mi.legKind : '-', legOn ? (int)mi.leg : 0, legOn ? (mi.legUntil - now) / 1000.0f : 0.0f);
+                legOn && mi.leg == kLegMove ? mi.legKind : '-', legOn ? (int)mi.leg : 0, legOn ? (mi.legUntil - now) / 1000.0f : 0.0f, quiet);
     }
+    for (int i = 0; i < g.count; ++i) std::fill(g.members[i].mi.heldSample, g.members[i].mi.heldSample + kHeldKinds, 0);
     if (++g_spec.lines % 20 == 0) {
         fflush(g_spec.log);
         if (g_spec.thought) fflush(g_spec.thought);
