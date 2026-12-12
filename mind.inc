@@ -748,22 +748,6 @@ bool RunBullet(void* thread, Member& member, uint32_t handle, uint32_t targetHan
 // One shot of a running bot's gun, when its time has come: the game's own fire command while that is seen to fire
 // (its sound, its flash, its bullet), else a real bullet; the magazine counts down and is reloaded on the run.
 void MindShootAt(void* thread, Member& member, uint32_t handle, uint32_t whom, unsigned long now);
-void TurnStep(void* thread, Member& member, uint32_t handle, const Spot& here, const Spot& there, unsigned long now);
-// A shot held back because the body faces off its opponent turns the body onto them, as a player's mouse does, at the
-// fast turn's pace (TurnStep), after a moment to notice. The game's aiming task on a strafe, sight or evade leg often
-// leaves the body 34 to 58 degrees off its opponent for seconds, outside the gun's cone (r575c/r576c: first hits after a
-// quiet spell were answered within 5 s half the time; the quiet ones faced 34-58 off, those that fired 3-5; r564c's
-// quiet reason "body not facing"). The hit turn (MindTurnStart) starts only past 60 degrees and only after a hit.
-// Lab word slowaim: as before.
-const unsigned long kAimTurnAfterMs = 150;
-void AimTurn(void* thread, Member& member, uint32_t handle, unsigned long now) {
-    const Mind& mi = member.mi;
-    if (!mi.gunHeldSince || now - mi.gunHeldSince < kAimTurnAfterMs || !mi.legWhom || LabOption("slowaim") || LabOption("slowturn")) return;
-    const Spot here = Where(thread, handle), there = Where(thread, mi.legWhom);
-    if (FacingOff(thread, handle, here, there) <= kGunCone) return;
-    TurnStep(thread, member, handle, here, there, now);
-    ++g.mi.aimTurnSteps;
-}
 void MindRunFire(void* thread, Member& member, uint32_t handle, unsigned long now) {
     Mind& mi = member.mi;
     // (A spray at someone it does not see is suppressing fire where the shots came from: situation 3, RunBullet.)
@@ -775,7 +759,6 @@ void MindRunFire(void* thread, Member& member, uint32_t handle, unsigned long no
         Held(mi, kHeldReload);
         return;
     }
-    AimTurn(thread, member, handle, now);
     if (now < mi.nextShotAt) {  // (the gun's own rate)
         Held(mi, kHeldRate);
         return;
@@ -1633,8 +1616,8 @@ void MindSummary() {
     }
     if (m.turnHits) {
         Log("squad: mind: %d hit(s) from more than %.0f degrees off its facing: %.0f degrees off on average at the hit, %.0f degrees %lu ms later; "
-            "%d turn task(s), %d fast turn step(s), %d of them onto the opponent its gun waited on", m.turnHits, kTurnWatchFrom, m.turnFromSum / (float)m.turnHits,
-            m.turnLaterSum / (float)m.turnHits, kTurnLookMs, m.turnTasks, m.turnSteps, m.aimTurnSteps);
+            "%d turn task(s), %d fast turn step(s)", m.turnHits, kTurnWatchFrom, m.turnFromSum / (float)m.turnHits, m.turnLaterSum / (float)m.turnHits, kTurnLookMs,
+            m.turnTasks, m.turnSteps);
     }
     if (g.tk.rolls || m.rollsNotFacing || m.divesNotFacing || m.throwsNotFacing) {
         Log("squad: mind: %d roll(s) out of the line of fire, %d of them right after a kill, the rest just after a hit; given up because the body did "

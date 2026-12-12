@@ -149,7 +149,6 @@ struct MindMatch {
     // shot so the next leg turns the body, and seconds a fighting bot stood still while it fired, looked at each frame.)
     int tapsMoving = 0, strafeLegs = 0, boxedIn = 0, heldTurns = 0;
     int turnSteps = 0;                   // fast turn steps (TurnStep; lab word slowturn: none)
-    int aimTurnSteps = 0;                // ... of them while its gun waited on a body turned off its opponent (MindRunFire)
     int turnTasks = 0;                   // the game's turn toward a shooter asked for (lab word turntask)
     int turnHits = 0;                    // hits from more than kTurnWatchFrom off its facing, looked at 600 ms later ...
     float turnFromSum = 0, turnLaterSum = 0;  // ... how far off it faced at the hit, and then
