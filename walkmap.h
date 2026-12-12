@@ -49,8 +49,9 @@ int WalkMapRoute(int walker, const Spot& from, int toWalker, const Spot& to, int
 
 Spot WalkMapSpot(int point);
 // The nearest point with links that lies at least `atLeast` and at most `within` from `at` on the flat and no more
-// than `height` higher or lower; -1 when there is none.
-int WalkMapPointNear(const Spot& at, float atLeast, float within, float height);
+// than `height` higher or lower, and not within `avoidWithin` of any of the `avoidCount` spots of `avoid`; -1 when
+// there is none.
+int WalkMapPointNear(const Spot& at, float atLeast, float within, float height, const Spot* avoid = nullptr, int avoidCount = 0, float avoidWithin = 0);
 
 // The points this fighter can walk to from where it stands along links that somebody has walked, no more than
 // `within` metres of way off, the nearest by way first (at most `max`). For a place to step to in a fight.

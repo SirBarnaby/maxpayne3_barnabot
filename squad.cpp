@@ -469,6 +469,8 @@ const float kFallBackWithin = 15.0f;  // a body fallen out of the map goes back 
 const float kFallAway = 4.0f, kHoleShut = 2.5f;  // ... but this far from a hole in the floor at least; ways within kHoleShut of it are shut
 const unsigned long kHoleShutMs = 120000;
 const int kHolesLogged = 20;
+const unsigned long kFallAgainMs = 20000;  // a second fall through the floor this soon ends the body (Floored)
+const int kHolesKept = 8;                   // holes no body is set back near, kHoleShutMs each
 const float kFellBelow = 25.0f;  // this far under the lowest place where a body appeared is under the map
 const float kDropStep = 1.5f;    // a body this much lower than at its last think is dropping
 const float kProbeFrom = 1.0f;   // the ground is looked for from this far above a place
@@ -842,6 +844,7 @@ struct Member {
     int frozenTries = 0;          // tries to free a body that takes no orders on its fight legs (Frozen)
     Spot frozenSpot;
     unsigned long frozenAt = 0;
+    unsigned long fellAt = 0;     // when it last fell through a hole in the map's floor (Floored)
     Spot hangSpot;                // ... where and when the last try was (tries at the same place go on to the next kind)
     unsigned long hangAt = 0;
     Spot putSpot;                 // where it was last put back (stuck check) and when: a body stuck there again is frozen
@@ -981,6 +984,8 @@ struct Squad {
     bool hitLog = false;  // lab word hitlog (set beside fireLog)
     int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, throwStaysFought = 0, climbsGivenUp = 0, climbsSkipped = 0, frozenLogs = 0, frozenFalls = 0, hangTries = 0, stillTries = 0, stuckBodiesEnded = 0, holesShut = 0, outgunned = 0, openRuns = 0, gunLinesGivenUp = 0, badStartsSkipped = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
                                                               // throws whose stay a hit ended
+    Spot holes[kHolesKept];  // the last holes in the map's floor bodies fell through, and until when they are kept
+    unsigned long holesUntil[kHolesKept] = {};
     int coverFights = 0, coverReloads = 0;  // ... bots sent to cover in a fight while healthy (of them, to reload)
     int ducksSeen = 0;           // ... and how many of those waiting the game said had ducked
     int coverOpenSkipped = 0;    // healthy bots' cover in a fight passed over: no wall at the place out of sight
@@ -3623,6 +3628,7 @@ int FloorBelow(const Spot& at) {
     return LineProbe(from, to, kProbeLevel, &hit);
 }
 
+bool EndStuckBody(void* thread, Member& member, uint32_t handle, int tries, const char* how);
 bool Floored(void* thread, Member& member, uint32_t handle, unsigned long now) {
     const Spot at = Where(thread, handle);
     const float before = member.height;  // (where it stood at its last thought)
@@ -3655,9 +3661,23 @@ bool Floored(void* thread, Member& member, uint32_t handle, unsigned long now) {
         const Spot edge{at.x, at.y, before};
         const int shut = WalkMapShutNear(edge, kHoleShut, kHoleShutMs) + NavShutNear(edge, kHoleShut, now, kHoleShutMs);
         if (++g.holesShut <= kHolesLogged) Log("squad: %s fell through a hole in the map's floor at (%.1f, %.1f, %.1f): %d way(s) over it shut for %lu s", member.name, at.x, at.y, before, shut, kHoleShutMs / 1000);
+        g.holes[g.holesShut % kHolesKept] = edge;
+        g.holesUntil[g.holesShut % kHolesKept] = now + kHoleShutMs;
+        // (Set back near a hole, a body fell again within 2 s and then hung where it was set until it was ended, 25 to
+        // 30 s out of play: r581c Ossian and Rook at (28-38, -38..-46), r583c Sable 3 falls and Vega 3 falls in 3 s, the
+        // walked places there lie below the floor's edge. A second fall soon after the first ends the body, as a
+        // player's fall out of the world would, and it comes back where bodies appear; walked places near any hole
+        // kept are passed over.)
+        const bool again = member.fellAt && now - member.fellAt < kFallAgainMs;
+        member.fellAt = again ? 0 : now;
+        if (again) return EndStuckBody(thread, member, handle, 2, "falls through the map's floor again");
     }
+    Spot avoid[kHolesKept];
+    int avoidCount = 0;
+    for (int i = 0; hole && i < kHolesKept; ++i)
+        if (now < g.holesUntil[i]) avoid[avoidCount++] = g.holes[i];
     const Spot* to = nullptr;
-    const int walked = dropped && !oldFall ? WalkMapPointNear(Spot{at.x, at.y, before}, hole ? kFallAway : 0.0f, kFallBackWithin, kHopHeight) : -1;
+    const int walked = dropped && !oldFall ? WalkMapPointNear(Spot{at.x, at.y, before}, hole ? kFallAway : 0.0f, kFallBackWithin, kHopHeight, avoid, avoidCount, kFallAway) : -1;
     const Spot walkedTo = WalkMapSpot(walked);
     if (walked >= 0) {
         to = &walkedTo;

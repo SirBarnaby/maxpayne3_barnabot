@@ -701,14 +701,17 @@ int WalkMapSeenLinks() {
     return seen / 2;
 }
 
-int WalkMapPointNear(const Spot& at, float atLeast, float within, float height) {
+int WalkMapPointNear(const Spot& at, float atLeast, float within, float height, const Spot* avoid, int avoidCount, float avoidWithin) {
     int best = kNone;
     float bestAt = within;
     for (int i = 0; g_points && i < g_count; ++i) {
         const Spot& p = g_points[i].at;
         if (std::fabs(p.z - at.z) > height || g_points[i].count == 0) continue;
         const float d = BetweenFlat(p, at);
-        if (d >= atLeast && d <= bestAt) best = i, bestAt = d;
+        if (d < atLeast || d > bestAt) continue;
+        bool near = false;
+        for (int k = 0; k < avoidCount && !near; ++k) near = BetweenFlat(p, avoid[k]) < avoidWithin;
+        if (!near) best = i, bestAt = d;
     }
     return best;
 }
