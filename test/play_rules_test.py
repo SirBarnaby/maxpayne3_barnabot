@@ -202,6 +202,8 @@ def check() -> list[str]:
         problems.append("squad.cpp: a body no try frees cycles its tries forever again, a statue under fire (r576c Marlowe hang tries 17 to 28)")
     if "AimTurn(thread, member, handle, now);" not in body_of((ROOT / "mind.inc").read_text(), "void MindRunFire("):
         problems.append("mind.inc: a fighting body left off its opponent by the aiming task waits with its gun quiet again (r575c/r576c: 34-58 degrees off)")
+    if "WalkMapShutNear(edge, kHoleShut, kHoleShutMs)" not in body_of(squad, "bool Floored(") or "hole ? kFallAway : 0.0f" not in body_of(squad, "bool Floored("):
+        problems.append("squad.cpp: a body that fell through a hole is set back at its edge and routed over it again (r578c Rook 4 falls in 15 s)")
     if "|| hopFailed) && !EverybodyHeld(now)" not in body_of(squad, "bool Unstick("):
         problems.append("squad.cpp: a bot set on a walk map point that stops again at once runs the whole climb and step-aside ladder again (14 s, review 23)")
     if "now - member.stillSince >= PressedMs()" not in body_of(squad, "bool PressedStill("):

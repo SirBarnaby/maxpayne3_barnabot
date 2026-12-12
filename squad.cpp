@@ -466,6 +466,9 @@ const float kFrozenNear = 5.0f;
 const int kFrozenFallMs = 600;
 const float kStraightToGoal = 25.0f;  // a goal without a known way is walked to in a straight line only from this near
 const float kFallBackWithin = 15.0f;  // a body fallen out of the map goes back to a walked place this near
+const float kFallAway = 4.0f, kHoleShut = 2.5f;  // ... but this far from a hole in the floor at least; ways within kHoleShut of it are shut
+const unsigned long kHoleShutMs = 120000;
+const int kHolesLogged = 20;
 const float kFellBelow = 25.0f;  // this far under the lowest place where a body appeared is under the map
 const float kDropStep = 1.5f;    // a body this much lower than at its last think is dropping
 const float kProbeFrom = 1.0f;   // the ground is looked for from this far above a place
@@ -976,7 +979,7 @@ struct Squad {
     int engages = 0;  // fights taken on at sight before hiding, cover or holding (Engages)
     int trapsLeft = 0;  // dead ends a bot found by its stops and left (Trapped)
     bool hitLog = false;  // lab word hitlog (set beside fireLog)
-    int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, throwStaysFought = 0, climbsGivenUp = 0, climbsSkipped = 0, frozenLogs = 0, frozenFalls = 0, hangTries = 0, stillTries = 0, stuckBodiesEnded = 0, outgunned = 0, openRuns = 0, gunLinesGivenUp = 0, badStartsSkipped = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
+    int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, throwStaysFought = 0, climbsGivenUp = 0, climbsSkipped = 0, frozenLogs = 0, frozenFalls = 0, hangTries = 0, stillTries = 0, stuckBodiesEnded = 0, holesShut = 0, outgunned = 0, openRuns = 0, gunLinesGivenUp = 0, badStartsSkipped = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
                                                               // throws whose stay a hit ended
     int coverFights = 0, coverReloads = 0;  // ... bots sent to cover in a fight while healthy (of them, to reload)
     int ducksSeen = 0;           // ... and how many of those waiting the game said had ducked
@@ -3643,8 +3646,18 @@ bool Floored(void* thread, Member& member, uint32_t handle, unsigned long now) {
     // A point of the walk map near where it stood before it dropped (a place bodies have walked from, not a spawn place
     // that may be a pocket nobody walks out of); else the nearest place with floor. A body that waits frozen is only
     // moved when there is one.
+    // (A hole in the map's floor: the walked place right at its edge took the body straight back in, and so did every
+    // route over it. r578c Rook fell 4 times in 15 s at (33,-41) and then hung, set on, at a spawn place until his body
+    // was ended; Vega 5 times at (37,-46). The body is set on a walked place kFallAway from the hole at least, and the
+    // walk map's and nav mesh's links over it are shut a while. Lab word oldhole: as before.)
+    const bool hole = dropped && !oldFall && !LabOption("oldhole") && std::strcmp(why, "falls where the map has no floor") == 0;
+    if (hole) {
+        const Spot edge{at.x, at.y, before};
+        const int shut = WalkMapShutNear(edge, kHoleShut, kHoleShutMs) + NavShutNear(edge, kHoleShut, now, kHoleShutMs);
+        if (++g.holesShut <= kHolesLogged) Log("squad: %s fell through a hole in the map's floor at (%.1f, %.1f, %.1f): %d way(s) over it shut for %lu s", member.name, at.x, at.y, before, shut, kHoleShutMs / 1000);
+    }
     const Spot* to = nullptr;
-    const int walked = dropped && !oldFall ? WalkMapPointNear(Spot{at.x, at.y, before}, 0.0f, kFallBackWithin, kHopHeight) : -1;
+    const int walked = dropped && !oldFall ? WalkMapPointNear(Spot{at.x, at.y, before}, hole ? kFallAway : 0.0f, kFallBackWithin, kHopHeight) : -1;
     const Spot walkedTo = WalkMapSpot(walked);
     if (walked >= 0) {
         to = &walkedTo;
