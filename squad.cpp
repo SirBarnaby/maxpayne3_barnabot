@@ -66,7 +66,7 @@ const uint32_t kGetPlayerId = 0x1CC648EA, kGetPlayerPed = 0x6E31E993, kDoesPedEx
                kSevPlayerIsValidSlot = 0x0D6E3E53, kSetPedRelationshipGroup = 0x859990D1, kSetRelationshipBetweenRelGroups = 0xDB37D46E, kSetPedCombatMovement = 0x12E62F9E,
                kSetPedCombatRange = 0x8818A959, kSetPedSeeingRange = 0x4BD72FE8, kHasPedClearLosToPed = 0xED49888E,
                kTaskAttackMoveWhileAimingAtPed = 0x1AD378CB, kIsPedInjured = 0x2530A087,
-               kSetLoadCollisionForPedFlag = 0x887E7D88, kIsPedWaitingForWorldCollision = 0x28BCF200, kRequestCollisionAtCoord = 0xCD9805E7, kGetInteriorAtCoords = 0xA17FBF37, kMarkInteriorCollisionRequired = 0x3CC6D319, kGetPedSpeed = 0xBB824586, kTaskFollowNavMeshToCoord = 0xFE4A10D9,
+               kSetLoadCollisionForPedFlag = 0x887E7D88, kIsPedWaitingForWorldCollision = 0x28BCF200, kRequestCollisionAtCoord = 0xCD9805E7, kGetPedSpeed = 0xBB824586, kTaskFollowNavMeshToCoord = 0xFE4A10D9,
                kRegisterTarget = 0x50A95442, kSetPedCombatRangeMin = 0xFF2BE6DE, kSetPedCombatRangeMax = 0x7DC35B63,
                kSetPedPathCanDropFromHeight = 0x394B7AC9, kSetPedPathCanUseClimbovers = 0xB7B7D442,
                kSetPedCombatAttributes = 0x81D64248, kTaskMeleeLite = 0x91BAB133, kTaskShootAtPed = 0xE878CC20,
@@ -846,7 +846,6 @@ struct Member {
     Spot frozenSpot;
     unsigned long frozenAt = 0;
     unsigned long fellAt = 0;     // when it last fell through a hole in the map's floor (Floored)
-    int interior = 0;             // the interior it stood in at its last thought, its collision asked for (Floored)
     Spot hangSpot;                // ... where and when the last try was (tries at the same place go on to the next kind)
     unsigned long hangAt = 0;
     Spot putSpot;                 // where it was last put back (stuck check) and when: a body stuck there again is frozen
@@ -986,7 +985,6 @@ struct Squad {
     bool hitLog = false;  // lab word hitlog (set beside fireLog)
     int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, throwStaysFought = 0, climbsGivenUp = 0, climbsSkipped = 0, frozenLogs = 0, frozenFalls = 0, hangTries = 0, stillTries = 0, stuckBodiesEnded = 0, holesShut = 0, outgunned = 0, openRuns = 0, gunLinesGivenUp = 0, badStartsSkipped = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
                                                               // throws whose stay a hit ended
-    int interiorsMarked = 0;  // interiors whose collision the game was asked to keep for a bot inside (Floored)
     Spot holes[kHolesKept];  // the last holes in the map's floor bodies fell through, and until when they are kept
     unsigned long holesUntil[kHolesKept] = {};
     int coverFights = 0, coverReloads = 0;  // ... bots sent to cover in a fight while healthy (of them, to reload)
@@ -3638,16 +3636,6 @@ bool Floored(void* thread, Member& member, uint32_t handle, unsigned long now) {
     // The game is asked for the map's floor around every bot each time it thinks, the way the mode script asks for
     // it around a player it sets somewhere (lab file MP3Kex.nocoll: not asked, to compare).
     if (g.askFloor) Call(thread, kRequestCollisionAtCoord, at.x, at.y, at.z);
-    // (Bodies set back on walked floor at (23-67, -38..-51) on map 40 fell through it again at once, r581c-r584cx,
-    // and the ones set on spawn places there hung in the air: that floor was not loaded for them, though each body
-    // has the collision flag and asks for the floor where it stands. The game loads an interior's collision only for
-    // the human inside it unless it is marked as required; a bot inside one marks it. Lab word oldroom: not marked.)
-    const int interior = g.askFloor ? Call(thread, kGetInteriorAtCoords, at.x, at.y, at.z).Int() : 0;
-    if (interior && interior != member.interior && !LabOption("oldroom")) {
-        Call(thread, kMarkInteriorCollisionRequired, interior);
-        if (++g.interiorsMarked <= kHolesLogged) Log("squad: %s stands in interior %d at (%.1f, %.1f, %.1f): its collision is asked to stay", member.name, interior, at.x, at.y, at.z);
-    }
-    member.interior = interior;
     const bool dropped = member.heightAt && now - member.heightAt < kDropSeenMs && at.z < member.height - kDropStep;
     member.height = at.z;
     member.heightAt = now;
@@ -3673,7 +3661,7 @@ bool Floored(void* thread, Member& member, uint32_t handle, unsigned long now) {
     if (hole) {
         const Spot edge{at.x, at.y, before};
         const int shut = WalkMapShutNear(edge, kHoleShut, kHoleShutMs) + NavShutNear(edge, kHoleShut, now, kHoleShutMs);
-        if (++g.holesShut <= kHolesLogged) Log("squad: %s fell through a hole in the map's floor at (%.1f, %.1f, %.1f), interior %d: %d way(s) over it shut for %lu s", member.name, at.x, at.y, before, Call(thread, kGetInteriorAtCoords, at.x, at.y, before).Int(), shut, kHoleShutMs / 1000);
+        if (++g.holesShut <= kHolesLogged) Log("squad: %s fell through a hole in the map's floor at (%.1f, %.1f, %.1f): %d way(s) over it shut for %lu s", member.name, at.x, at.y, before, shut, kHoleShutMs / 1000);
         g.holes[g.holesShut % kHolesKept] = edge;
         g.holesUntil[g.holesShut % kHolesKept] = now + kHoleShutMs;
         // (Set back near a hole, a body fell again within 2 s and then hung where it was set until it was ended, 25 to
