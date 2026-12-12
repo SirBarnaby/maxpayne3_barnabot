@@ -970,6 +970,7 @@ struct Squad {
     int hideWhy[5] = {};  // why bots left a place out of sight (HideWhy)
     int hideMeets = 0;    // ... of them, to meet an opponent closing in on it (Hides)
     int hideStalls = 0;   // ways to a place out of sight that stalled (Hides)
+    int throwsMovedOn = 0;  // throws after which the bot moved on at once, the blast too far to reach it (ThrowGrenade)
     bool summed = false;         // the log has this match's summary (Summary)
     int routeOrders = 0, routeMoved = 0, routeStood = 0;  // point route orders in this match; those looked at again that moved the bot, or left it standing
     bool routeTaskOff = false;                            // ... the game's point route does not move bodies here: straight orders
@@ -1778,6 +1779,7 @@ const float kThrowOver = 0.3f;                                         // the gr
 const float kThrowSpeed = 15.0f;                                       // metres a second through the air (the story's throwers use the same)
 const float kThrowFuse = 3.4f, kThrowFuseLeast = 1.5f;                 // seconds from the throw until it goes off, and the least left once it has landed
 const unsigned long kThrowHiddenMs = 2000, kThrowSeenWithinMs = 12000, kThrowTeamEveryMs = 15000, kThrowAfterBodyMs = 6000, kThrowStaysMs = 300;
+const float kThrowWalkPace = 5.0f, kThrowBlastClear = 7.0f;  // a body could make this many m/s toward its own grenade; the blast is clear past this
 const unsigned long kThrowTurnMs = 600, kThrowTurnAgainMs = 4000;  // a body turned to throw is held this long; turned again for a throw after this
 const uint32_t kValidThrow = 0x47E390;  // the game's "can this body throw to that place", checked by its bytes before use
 const char kValidThrowBytes[] = "55 8B EC 83 E4 F0 8B 45 08 83 EC 3C 56 50 E8";
@@ -1849,7 +1851,13 @@ bool ThrowGrenade(void* thread, Member& member, uint32_t handle, const Spot& her
     // (The players' throw animation first, the grenade made where it lands as the arm comes down: toolkit.inc.)
     const float fuse = std::max(kThrowFuse - flight, kThrowFuseLeast);
     // (Until it has gone off the bot stays where it is and keeps the opponent's head down: walking on would take it into its own blast.)
-    const unsigned long stays = (unsigned long)((flight + fuse) * 1000.0f) + kThrowStaysMs;
+    // (Review 22 and r527c: Rook threw at a player 26 m off, out of sight, and stood 5.3 s on the spot, gun quiet, for
+    // a grenade that could never reach it. It stays only when the way it would go could take it into the blast before
+    // it goes off: from farther than that it moves on once the throw is done. Lab word throwstay: it always stays.)
+    const float blastFrom = Between(here, place) - (flight + fuse) * kThrowWalkPace;
+    const bool clear = blastFrom > kThrowBlastClear && !LabOption("throwstay");
+    const unsigned long stays = clear ? kThrowStaysMs : (unsigned long)((flight + fuse) * 1000.0f) + kThrowStaysMs;
+    if (clear) ++g.throwsMovedOn;
     const unsigned long byAnim = ToolkitThrowAnim(thread, member, handle, targetHandle, now);
     member.grenadeLandsAt = now + byAnim + (unsigned long)(flight * 1000.0f);
     member.grenadePlace = place;
@@ -1857,7 +1865,7 @@ bool ThrowGrenade(void* thread, Member& member, uint32_t handle, const Spot& her
     member.grenadeReleaseAt = now + byAnim;  // (seen in flight from then: flight.inc)
     Log("squad: %s throws its %s at the player in slot %u (%.0f m away, %s; it lands %.1f m beside them)%s", member.name, GrenadeName(member.tk.grenade),
         (unsigned)target, member.lastDistance, camper && !hidden && !group ? "camping" : hidden ? (group ? "out of sight, in a group" : "out of sight") : "in a group",
-        miss, byAnim ? "; with the players' throw" : "");
+        miss, byAnim ? (clear ? "; with the players' throw; it moves on after it" : "; with the players' throw") : (clear ? "; it moves on after it" : ""));
     --member.grenades;
     threwAt = now;
     LabShowcase(member, kShowGrenade, now);
