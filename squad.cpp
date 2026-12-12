@@ -5053,8 +5053,9 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         if (++g.throwStaysCut <= kThrowStaysLogged) Log("squad: %s is hit where it threw from and moves on", member.name);
     }
     // (Once the arm is down it fights from where it stands until the grenade goes off, when the one it threw at was in
-    // sight: r564c Rook threw at a player 23 m off in plain sight and stood 4.8 s, gun quiet, with them in view; standing
-    // legs only while it stays, MindStartLeg. Lab word quietstay: it waits with its gun quiet, as before.)
+    // sight: r564c Rook threw at a player 23 m off in plain sight and stood 4.8 s, gun quiet, with them in view. Its
+    // fight legs move as any other's: standing legs there died 14% more, r577c-r579c split arms. Lab word quietstay:
+    // it waits with its gun quiet, as before.)
     if (now < member.throwStayUntil && member.holdUntil == member.throwStayUntil && now >= member.grenadeReleaseAt && member.target != kSlots &&
         member.lastClear && !LabOption("quietstay")) {
         member.holdUntil = 0;

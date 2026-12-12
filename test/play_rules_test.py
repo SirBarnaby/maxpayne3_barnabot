@@ -194,8 +194,8 @@ def check() -> list[str]:
     if "now >= b.postEnds && !(holder && TeamGame(team)) && member.foesSeen == 0 && !targetInSight" not in (ROOT / "brain.inc").read_text():
         problems.append("brain.inc: a bot stands 12 to 18 s at a strong position with nobody in sight again (r559c Rook 15.9 s, read as frozen)")
     if "member.holdUntil == member.throwStayUntil && now >= member.grenadeReleaseAt && member.target != kSlots" not in squad or \
-            "sniperAims || now < member.throwStayUntil ||" not in (ROOT / "mind.inc").read_text():
-        problems.append("squad.cpp: a bot stands with its gun quiet after a throw at a player in plain sight again (r564c Rook 4.8 s at 23 m)")
+            "now < member.throwStayUntil" in (ROOT / "mind.inc").read_text():
+        problems.append("squad.cpp: a bot stands with its gun quiet after a throw at a player in plain sight again (r564c Rook 4.8 s at 23 m), or only on standing legs (died 14% more, r577c-r579c)")
     if "if (Frozen(thread, member, handle, here, now)) return;" not in squad or "kGiveWeaponToPedHand, handle, member.weapon->hash" not in body_of(squad, "bool Frozen("):
         problems.append("squad.cpp: a fighting body that takes no orders (arms spread, no gun) stands frozen under fire again (r571c Rook 21.8 s)")
     if "member.airTries >= kHangTriesMost && EndStuckBody(" not in body_of(squad, "bool Hangs(") or "member.frozenTries >= kFrozenTriesMost && EndStuckBody(" not in body_of(squad, "bool Frozen("):
