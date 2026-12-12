@@ -1461,7 +1461,19 @@ bool BrainIdle(void* thread, Member& member, uint32_t handle, const Spot& here, 
     }
     // There: its gun on where fights happen; what it sees from here counts for the place.
     const bool arrived = !b.postAt;
-    if (arrived) b.postAt = now;
+    if (arrived) b.postAt = now, b.postEnds = now + kHoldStillFromMs + Dice(kHoldStillMoreMs);
+    // Standing still at it with nobody seen, it moves on after 4 to 6.5 s, as from a held angle: r559c Rook stood 15.9 s
+    // at a strong position in a game of every player for themselves, nobody in view (film 0:21.6-0:37.5). A team's
+    // anchor or overwatch keeps its post. Lab word longstill: the whole hold as before.
+    if (!arrived && b.postEnds && now >= b.postEnds && !(holder && TeamGame(team)) && member.foesSeen == 0 && !member.lastClear &&
+        !LabOption("longstill")) {
+        if (++g.br.postsCut <= kHoldsCutLogged)
+            Log("squad: %s leaves %s with nobody in sight, %.1f s after it got there", member.name, holder ? "the strong position it holds" : "its vantage point",
+                (float)(now - b.postAt) / 1000.0f);
+        b.postEnds = 0;
+        b.postUntil = now;
+        return false;
+    }
     Spot hot{};
     if (HottestNear(here, 60.0f, &hot) || FightPlace(here, now, &hot)) {
         if (arrived && BlindHold(member, here, hot, "a strong position")) {
