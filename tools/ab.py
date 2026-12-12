@@ -34,6 +34,23 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from scorecard import RULERS, arm_parts  # noqa: E402  (every ruler and its good direction, defined once)
 
 Z90 = 1.645
+# Student's t for a 90% two-sided range by degrees of freedom: with 2 runs the range is 3.8 times the normal one, so a
+# verdict on a few runs or a few bots must not use Z90 (two runs' spread alone once looked like a decision).
+T90 = {1: 6.314, 2: 2.920, 3: 2.353, 4: 2.132, 5: 2.015, 6: 1.943, 7: 1.895, 8: 1.860, 9: 1.833, 10: 1.812, 12: 1.782,
+       15: 1.753, 20: 1.725, 30: 1.697, 60: 1.671}
+
+
+def t90(df: float) -> float:
+    """Student's t quantile for a 90% two-sided range (between table rows: straight in 1/df)."""
+    if not math.isfinite(df) or df > 60:
+        return Z90
+    df = max(1.0, df)
+    keys = sorted(T90)
+    for lo, hi in zip(keys, keys[1:]):
+        if lo <= df <= hi:
+            w = (1 / df - 1 / lo) / (1 / hi - 1 / lo)
+            return T90[lo] + w * (T90[hi] - T90[lo])
+    return T90[keys[-1]]
 
 
 def number(text):
@@ -76,10 +93,11 @@ def split_estimate(runs, word, ruler):
         return None
     base = statistics.mean(on_all)
     if len(diffs) >= 2:
-        return statistics.mean(diffs), Z90 * statistics.stdev(diffs) / math.sqrt(len(diffs)), base, len(diffs)
+        return statistics.mean(diffs), t90(len(diffs) - 1) * statistics.stdev(diffs) / math.sqrt(len(diffs)), base, len(diffs)
     if len(on_all) >= 2 and len(off_all) >= 2:
-        se = math.sqrt(statistics.variance(on_all) / len(on_all) + statistics.variance(off_all) / len(off_all))
-        return diffs[0], Z90 * se, base, 1
+        va, vb = statistics.variance(on_all) / len(on_all), statistics.variance(off_all) / len(off_all)
+        df = (va + vb) ** 2 / (va ** 2 / (len(on_all) - 1) + vb ** 2 / (len(off_all) - 1)) if va + vb > 0 else math.inf  # (Welch)
+        return diffs[0], t90(df) * math.sqrt(va + vb), base, 1
     return diffs[0], math.inf, base, 1
 
 
@@ -89,8 +107,10 @@ def pair_estimate(runs, old, new, ruler):
     b = [statistics.mean(v) for v in (values(runs.get(n, []), ruler) for n in new) if v]
     if not a or not b:
         return None
-    spread = sum(statistics.variance(x) / len(x) if len(x) > 1 else math.inf for x in (a, b))
-    return statistics.mean(b) - statistics.mean(a), Z90 * math.sqrt(spread), statistics.mean(a), min(len(a), len(b))
+    parts = [statistics.variance(x) / len(x) if len(x) > 1 else math.inf for x in (a, b)]
+    spread = sum(parts)
+    df = spread ** 2 / sum(v ** 2 / (len(x) - 1) for v, x in zip(parts, (a, b))) if math.isfinite(spread) and spread > 0 else math.inf
+    return statistics.mean(b) - statistics.mean(a), t90(df) * math.sqrt(spread), statistics.mean(a), min(len(a), len(b))
 
 
 def report(rows, word="", old=(), new=(), about=None, least=0.10, out=sys.stdout):
@@ -165,6 +185,7 @@ def selftest() -> int:
     out3 = io.StringIO()
     report(one, word="oldway", about=["stoods"], out=out3)
     checks.append(("+-?" not in out3.getvalue().split("\n")[1], "one run: range from the bots"))
+    checks.append((t90(1) == 6.314 and t90(math.inf) == Z90 and 2.353 > t90(3.5) > 2.132, "Student's t for few runs or bots"))
     failed = [w for ok, w in checks if not ok]
     if failed:
         print("ab selftest FAILED: " + ", ".join(failed))

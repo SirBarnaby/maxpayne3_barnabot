@@ -20,6 +20,10 @@ builds and the two halves of a split match can be compared bot by bot:
     quiet       share of samples with its target's line clear and no shot in the second around them
     stillhit    hits taken while it had stood still for the 0.5 s before, a minute
     reply       median seconds from a first hit (none in the 5 s before) to its next shot, 5 s at most
+    coldreply   of its cold first hits (no hit in the 5 s and no shot of its own in the 2 s before), the share it fired
+                back at within 5 s (lab r575c/r576c 50-55%; the stand-in, with bodies that turn as asked, 90%)
+    coldoff     at those hits, how far its body faced off its target, median degrees over the 2 s after (lab: the
+                quiet ones 34-58, the ones that fire back 3-5; its gun fires only within 30)
     crouch, cover, dives, rolls   a minute
 
 Arms of a split match (lab words "<word>-a" to "<word>-f", lab.h LabSplitOn): every row says which arm of each split
@@ -222,11 +226,43 @@ def read_trace(path: str, run: Run) -> None:
         bot = by_slot.get(slot)
         if bot is None:
             continue
-        bot.trace = trace_numbers(samples)
+        bot.trace = trace_numbers(samples, tr.samples)
 
 
-def trace_numbers(samples) -> dict:
-    """One bot's numbers from its trace samples (trace_score's Sample, speed already worked out), in one pass."""
+COLD_QUIET_S = 2.0      # no shot of its own this long before a first hit: the hit found it not fighting
+COLD_FACE_S = 2.0       # its facing is read over this long after the hit
+
+
+def facing_off(s, foe) -> float:
+    """How far the body of sample `s` faces off the place of sample `foe`, in degrees (0 to 180)."""
+    want = math.degrees(math.atan2(-(foe.x - s.x), foe.y - s.y)) % 360.0
+    return abs((s.heading - want + 180.0) % 360.0 - 180.0)
+
+
+def cold_hits(samples, others, hits) -> tuple:
+    """coldreply and coldoff (see the module text) from a bot's samples and the indexes of its cold first hits."""
+    if not hits:
+        return "", ""
+    shots_t = [s.t for s in samples if s.shots > 0]
+    replied, offs = 0, []
+    for i in hits:
+        t = samples[i].t
+        replied += any(t < x <= t + trace_score.REACTION_LIMIT_S for x in shots_t)
+        seen = []
+        for s in samples[i:]:
+            if s.t > t + COLD_FACE_S:
+                break
+            foe = trace_score.at_time(others.get(s.target, []), s.t) if s.target >= 0 and s.health > 0 else None
+            if foe is not None and foe is not s:
+                seen.append(facing_off(s, foe))
+        if seen:
+            offs.append(sorted(seen)[len(seen) // 2])
+    return round(replied / len(hits), 3), (round(sorted(offs)[len(offs) // 2], 1) if offs else "")
+
+
+def trace_numbers(samples, others=None) -> dict:
+    """One bot's numbers from its trace samples (trace_score's Sample, speed already worked out), in one pass; `others`
+    (slot -> samples, the whole trace) for where its target was."""
     alive_s = slowaim_s = 0.0
     still4 = stillhit = in_sight = quiet = 0
     replies = []
@@ -237,6 +273,8 @@ def trace_numbers(samples) -> dict:
     # (Fire is read from the shots count, not the SHOOTING flag: the plugin's own bullets set no flag.)
     shots_t = [s.t for s in samples if s.shots > 0]
     si = 0
+    cold = []    # indexes of its cold first hits
+    last_shot = -1e9
 
     def end_still(t):
         nonlocal still4, still_since
@@ -244,7 +282,7 @@ def trace_numbers(samples) -> dict:
             still4 += 1
         still_since = None
 
-    for s in samples:
+    for idx, s in enumerate(samples):
         down = s.flags & (trace_score.DOWN | trace_score.RAGDOLL | trace_score.GETTING_UP) or s.health <= 0
         if down:
             end_still(prev.t if prev else s.t)
@@ -262,6 +300,8 @@ def trace_numbers(samples) -> dict:
                     stillhit += 1
                 if s.t - last_hit_t > 5.0 and waiting_reply is None:
                     waiting_reply = s.t
+                if s.t - last_hit_t > 5.0 and s.t - last_shot > COLD_QUIET_S:
+                    cold.append(idx)
                 last_hit_t = s.t
         if waiting_reply is not None and (s.shots > 0 or s.t - waiting_reply > trace_score.REACTION_LIMIT_S):
             replies.append(min(trace_score.REACTION_LIMIT_S, s.t - waiting_reply))
@@ -272,14 +312,19 @@ def trace_numbers(samples) -> dict:
                 si += 1
             if not (si < len(shots_t) and shots_t[si] <= s.t + trace_score.FIRE_WINDOW_S):
                 quiet += 1
+        if s.shots > 0:
+            last_shot = s.t
         prev = s
     per_min = 60.0 / alive_s if alive_s > 0 else 0.0
+    coldreply, coldoff = cold_hits(samples, others or {}, cold)
     out = {
         "still4": round(still4 * per_min, 3),
         "slowaim": round(slowaim_s * per_min, 2),
         "quiet": round(quiet / in_sight, 3) if in_sight else "",
         "stillhit": round(stillhit * per_min, 3),
         "reply": trace_score.median_or_none(replies) if replies else "",
+        "coldreply": coldreply,
+        "coldoff": coldoff,
     }
     for name, flag in (("crouch", trace_score.DUCKING), ("cover", trace_score.COVER), ("dives", trace_score.DIVING), ("rolls", trace_score.ROLLING)):
         out[name] = round(trace_score.rises(samples, flag) * per_min, 3)
@@ -290,11 +335,11 @@ def trace_numbers(samples) -> dict:
 # "score" is a reviewer's 1 to 10 for one player (tools/review_kit.py's ledger), pooled by ab.py like the rest.
 RULERS = {
     "hits": -1, "hitsquiet": -1, "stops4": -1, "stoods": -1, "wedged": -1, "deaths": -1, "answer": +1,
-    "still4": -1, "slowaim": -1, "quiet": -1, "stillhit": -1, "reply": -1, "crouch": 0, "cover": +1, "dives": 0, "rolls": 0,
+    "still4": -1, "slowaim": -1, "quiet": -1, "stillhit": -1, "reply": -1, "coldreply": +1, "coldoff": -1, "crouch": 0, "cover": +1, "dives": 0, "rolls": 0,
     "score": +1,
 }
 LOG_FIELDS = ["hits", "hitsquiet", "stops4", "stoods", "wedged", "deaths", "answer"]
-TRACE_FIELDS = ["still4", "slowaim", "quiet", "stillhit", "reply", "crouch", "cover", "dives", "rolls"]
+TRACE_FIELDS = ["still4", "slowaim", "quiet", "stillhit", "reply", "coldreply", "coldoff", "crouch", "cover", "dives", "rolls"]
 COLUMNS = ["run", "build", "level", "dud", "faults", "bot", "slot", "arm", "alive_min"] + LOG_FIELDS + TRACE_FIELDS
 
 
@@ -402,6 +447,20 @@ def selftest() -> int:
     out = io.StringIO()
     write_rows([run], out)
     checks.append((out.getvalue().count("\n") == 3, "csv rows"))
+    # Cold first hits: slot 1 is hit at 2 s facing south with its target (slot 2) due north, and never fires back;
+    # slot 2 is hit at 2 s facing slot 1 and fires 0.5 s later.
+    def walk(slot, heading, target, shot_at):
+        out = []
+        for k in range(60):
+            t = k * 0.1
+            out.append(trace_score.Sample(t=t, x=0.0, y=0.0 if slot == 1 else 20.0, z=0.0, heading=heading, health=300 if t < 2.0 else 250,
+                                          flags=0, target=target, doing=6, sees=-1, shots=1 if abs(t - shot_at) < 0.05 else 0, lof=1,
+                                          joined=k > 0))
+        return out
+    both = {1: walk(1, 180.0, 2, -1.0), 2: walk(2, 180.0, 1, 2.5)}
+    one, two = trace_numbers(both[1], both), trace_numbers(both[2], both)
+    checks.append((one["coldreply"] == 0.0 and one["coldoff"] == 180.0, "a cold hit facing away, no reply"))
+    checks.append((two["coldreply"] == 1.0 and two["coldoff"] == 0.0, "a cold hit facing them, a reply"))
     failed = [what for ok, what in checks if not ok]
     if failed:
         print("scorecard selftest FAILED: " + ", ".join(failed))
