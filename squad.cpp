@@ -970,6 +970,7 @@ struct Squad {
     int hideWhy[5] = {};  // why bots left a place out of sight (HideWhy)
     int hideMeets = 0;    // ... of them, to meet an opponent closing in on it (Hides)
     int hideStalls = 0;   // ways to a place out of sight that stalled (Hides)
+    int strikesTurned = 0;  // strikes not made at one beside or behind it (Think)
     int throwsMovedOn = 0;  // throws after which the bot moved on at once, the blast too far to reach it (ThrowGrenade)
     bool summed = false;         // the log has this match's summary (Summary)
     int routeOrders = 0, routeMoved = 0, routeStood = 0;  // point route orders in this match; those looked at again that moved the bot, or left it standing
@@ -1779,6 +1780,8 @@ const float kThrowOver = 0.3f;                                         // the gr
 const float kThrowSpeed = 15.0f;                                       // metres a second through the air (the story's throwers use the same)
 const float kThrowFuse = 3.4f, kThrowFuseLeast = 1.5f;                 // seconds from the throw until it goes off, and the least left once it has landed
 const unsigned long kThrowHiddenMs = 2000, kThrowSeenWithinMs = 12000, kThrowTeamEveryMs = 15000, kThrowAfterBodyMs = 6000, kThrowStaysMs = 300;
+const float kStrikeFaces = 45.0f;  // a strike only at one this near the way the body faces (Think)
+const int kStrikesTurnedLogged = 12;
 const float kThrowWalkPace = 5.0f, kThrowBlastClear = 7.0f;  // a body could make this many m/s toward its own grenade; the blast is clear past this
 const unsigned long kThrowTurnMs = 600, kThrowTurnAgainMs = 4000;  // a body turned to throw is held this long; turned again for a throw after this
 const uint32_t kValidThrow = 0x47E390;  // the game's "can this body throw to that place", checked by its bytes before use
@@ -5350,6 +5353,17 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         // runner over to the stunners.)
         const float strikeWithin = g.runAndStun && member.special ? member.weapon->shootWithin : member.traits->strikes;
         doing = member.lastDistance <= strikeWithin && now - member.lastMelee >= kMeleeEveryMs ? Doing::Melee : Doing::Shooting;
+        // (Review 22, r523c: Rook swung twice at a player 1-2 m off who had stepped round him, his body 150-160 degrees
+        // off them, and was shot down with his rifle pointed away. A player strikes only at one in front of them;
+        // one beside or behind is turned on and shot (the fight's fast turn). Lab word blindstrike: as before.)
+        if (doing == Doing::Melee && member.doing != Doing::Melee && !LabOption("blindstrike") &&
+            FacingOff(thread, handle, here, Where(thread, targetHandle)) > kStrikeFaces) {
+            doing = Doing::Shooting;
+            if (++g.strikesTurned <= kStrikesTurnedLogged) {
+                Log("squad: %s does not strike at the player in slot %u beside or behind it (%.1f m): it turns and shoots", member.name, (unsigned)target,
+                    member.lastDistance);
+            }
+        }
         // (The strike is let finish, and no longer: review 9, r406c, three bots stood face to face 1.5 s after a strike
         // and were shot. Past kMeleeSwingMs it holds only while the game still has the body in its melee. Lab word
         // longstrike: the whole kMeleeTakesMs, as before.)
