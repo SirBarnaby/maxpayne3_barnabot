@@ -29,6 +29,7 @@ struct Spectate {
     char film[40] = "";
     char events[240] = "";       // what happened since the last line
     FILE* log = nullptr;
+    FILE* thought = nullptr;  // thought.txt beside match.txt: what the followed bot was doing (never given to the reviewer)
     int lines = 0, switches = 0;
 } g_spec;
 
@@ -77,6 +78,9 @@ void SpecFilmStart(unsigned long now) {
         fprintf(g_spec.log, "# time 0 = clock %lu\n", now);
         fputs("time s | player | health | armour | weapon | speed m/s | stance | firing | opponents in view | nearest opponent m | events\n", g_spec.log);
     }
+    swprintf(file, 300, L"%lsthought.txt", folder);
+    g_spec.thought = _wfopen(file, L"wb");
+    if (g_spec.thought) fputs("time s | player | doing | thought stops after | last order, s ago | target, m, in line\n", g_spec.thought);
     char request[64];
     snprintf(request, sizeof request, "%s %lu", g_spec.film, kSpecFrameMs);
     LabRequest(L"MP3Kex.film", request);
@@ -196,7 +200,16 @@ void SpectateTick(void* thread, uint32_t player, unsigned long now) {
     fprintf(g_spec.log, "%.2f | %s | %d | %d | %s | %.1f | %s | %s | %d | %s | %s\n", t / 1000.0, member.name, health,
             alive ? Call(thread, kGetPedArmour, body).Int() : 0, member.weapon ? member.weapon->name : "-", alive ? Call(thread, kGetPedSpeed, body).Float() : 0.0f,
             stance, firing ? "yes" : reloading ? "reloading" : "no", inView, nearest, g_spec.events);
-    if (++g_spec.lines % 20 == 0) fflush(g_spec.log);
+    if (g_spec.thought) {
+        unsigned long orderAge = 0;
+        const char* order = LastOrderName(member.slot, now, &orderAge);
+        fprintf(g_spec.thought, "%.2f | %s | %s | %s | %s %.1f | %s %s %s\n", t / 1000.0, member.name, DoingText(member), member.thoughtMark, order,
+                orderAge / 1000.0f, member.target != kSlots ? "yes" : "none", nearest, member.target != kSlots && member.lastClear ? "clear" : "blocked");
+    }
+    if (++g_spec.lines % 20 == 0) {
+        fflush(g_spec.log);
+        if (g_spec.thought) fflush(g_spec.thought);
+    }
     g_spec.events[0] = 0;
 }
 
@@ -246,6 +259,7 @@ void SpectateEnd(void* thread) {
     if (g_spec.film[0]) {
         LabRequest(L"MP3Kex.film", nullptr);
         if (g_spec.log) fclose(g_spec.log);
+        if (g_spec.thought) fclose(g_spec.thought);
         Log("squad: spectate: film %s over: %d match line(s), %d change(s) of player", g_spec.film, g_spec.lines, g_spec.switches);
     }
     g_spec = Spectate{};

@@ -136,6 +136,15 @@ void LogOrders(uint32_t slot, unsigned long now) {
     Log("squad: ... its last orders:%s", text);
 }
 
+// The body's last order and how long ago it was given ("-" when none), for the film's thought.txt.
+const char* LastOrderName(uint32_t slot, unsigned long now, unsigned long* age) {
+    *age = 0;
+    if (slot >= (uint32_t)kNotedSlots || !g_orderCount[slot]) return "-";
+    const OrderNote& note = g_orders[slot][(g_orderCount[slot] - 1) % kOrderNotes];
+    *age = now - note.at;
+    return OrderName(note.hash);
+}
+
 // Was the body's last order a straight walk to this very spot, given less than `withinMs` ago? Giving the same order
 // again makes the body start its walk anew, and a body that is asked again every half second (a route planned again
 // because the opponent it leads to keeps moving) never gets going.
