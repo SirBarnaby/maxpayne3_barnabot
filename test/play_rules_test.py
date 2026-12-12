@@ -191,7 +191,7 @@ def check() -> list[str]:
         problems.append("toolkit.inc: a bot on Sneaky that fires the plugin's bullets is never noticed again (6 hits taken, no turn)")
     if 'b.holdEnds && now >= b.holdEnds && b.peekPhase == 0 && !member.lastClear' not in (ROOT / "brain.inc").read_text():
         problems.append("brain.inc: a bot holds an angle crouched 9 to 12 s with nobody in sight again (the longest filmed stops, r540c-r543c)")
-    if "now >= b.postEnds && !(holder && TeamGame(team)) && member.foesSeen == 0 && !member.lastClear" not in (ROOT / "brain.inc").read_text():
+    if "now >= b.postEnds && !(holder && TeamGame(team)) && member.foesSeen == 0 && !targetInSight" not in (ROOT / "brain.inc").read_text():
         problems.append("brain.inc: a bot stands 12 to 18 s at a strong position with nobody in sight again (r559c Rook 15.9 s, read as frozen)")
     if "|| hopFailed) && !EverybodyHeld(now)" not in body_of(squad, "bool Unstick("):
         problems.append("squad.cpp: a bot set on a walk map point that stops again at once runs the whole climb and step-aside ladder again (14 s, review 23)")

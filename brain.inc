@@ -1464,8 +1464,10 @@ bool BrainIdle(void* thread, Member& member, uint32_t handle, const Spot& here, 
     if (arrived) b.postAt = now, b.postEnds = now + kHoldStillFromMs + Dice(kHoldStillMoreMs);
     // Standing still at it with nobody seen, it moves on after 4 to 6.5 s, as from a held angle: r559c Rook stood 15.9 s
     // at a strong position in a game of every player for themselves, nobody in view (film 0:21.6-0:37.5). A team's
-    // anchor or overwatch keeps its post. Lab word longstill: the whole hold as before.
-    if (!arrived && b.postEnds && now >= b.postEnds && !(holder && TeamGame(team)) && member.foesSeen == 0 && !member.lastClear &&
+    // anchor or overwatch keeps its post. (lastClear outlives the target: on the way here the target is none, and r562c
+    // cut 0 posts of 142 on a stale "clear".) Lab word longstill: the whole hold as before.
+    const bool targetInSight = member.target != kSlots && member.lastClear;
+    if (!arrived && b.postEnds && now >= b.postEnds && !(holder && TeamGame(team)) && member.foesSeen == 0 && !targetInSight &&
         !LabOption("longstill")) {
         if (++g.br.postsCut <= kHoldsCutLogged)
             Log("squad: %s leaves %s with nobody in sight, %.1f s after it got there", member.name, holder ? "the strong position it holds" : "its vantage point",
