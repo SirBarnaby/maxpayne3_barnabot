@@ -1,0 +1,426 @@
+#!/usr/bin/env python3
+"""Max Payne 3 KEX: one scorecard row per bot per lab run (the faster test loop, part 2).
+
+Reads a lab run's plugin log (results\\<run>\\MP3Kex.full.log, or plugins\\MP3Kex.log) and, when there is one, the
+match trace the same run wrote (lab word "trace": plugins\\traces\\trace-*.txt, format in trace.inc) and prints, for
+every bot, the giveaways the blind reviewers keep naming as numbers per minute of the bot's own play, so that runs,
+builds and the two halves of a split match can be compared bot by bot:
+
+  from the log (every run has it):
+    hits        hits taken a minute alive                       ("<bot> is hit (health ...)")
+    hitsquiet   of those, hits while its brain was not shooting (the hit line's last word)
+    stops4      stops of 4 s or more although sent somewhere    ("<bot> has stood at (...) for N s ...")
+    stoods      seconds stood although sent somewhere, a minute
+    wedged      wedges, put-backs, give-ups and dead ends       (the stuck ladder's lines)
+    deaths      deaths a minute alive
+    answer      share of "hit N s ago" lines (N <= 1.5) where the bot was shooting back
+  from the trace (runs with the lab word "trace"):
+    still4      stops of 4 s or more under 0.3 m/s while alive and not down, a minute
+    slowaim     seconds a minute at 0.5 to 1.6 m/s with the line to its target not clear (the "metronome walk")
+    quiet       share of samples with its target's line clear and no shot in the second around them
+    stillhit    hits taken while it had stood still for the 0.5 s before, a minute
+    reply       median seconds from a first hit (none in the 5 s before) to its next shot, 5 s at most
+    crouch, cover, dives, rolls   a minute
+
+Arms of a split match (lab words "<word>-a" to "<word>-f", lab.h LabSplitOn): every row says which arm of each split
+test the bot played ("longhold=on": the word acted on it), so tools/ab.py can compare the arms inside one run.
+
+Usage:  scorecard.py <run folder or log>... [--trace <trace file>] [--run <name>] [--ledger <file>]
+        scorecard.py --selftest
+"""
+from __future__ import annotations
+
+import argparse
+import csv
+import io
+import math
+import os
+import re
+import sys
+from dataclasses import dataclass, field
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import trace_score  # noqa: E402  (the trace parser)
+
+STAMP = re.compile(r"^\[\s*(\d+\.\d+)\] (.*)$")
+JOIN = re.compile(r"^squad: (\w[\w' -]*?) \(slot (\d+)\) joining")
+HIT = re.compile(r"^squad: hitlog: (\w[\w' -]*?) is hit \(health (-?\d+)\): by slot (-?\d+); its target (-?\d+) \(([^)]*)\), (.*)$")
+ANSWER = re.compile(r"^squad: hitlog: (\w[\w' -]*?), hit (\d+\.\d) s ago by slot (-?\d+), takes slot (-?\d+) \(([^,]*), (\d+) m\) while ([^;]*)")
+STOOD = re.compile(r"^squad: (\w[\w' -]*?) has stood at \((-?[\d.]+), (-?[\d.]+), (-?[\d.]+)\) for (\d+\.\d) s although sent somewhere")
+DOWN = re.compile(r"^squad: (\w[\w' -]*?) is down after (\d+) s \(life (\d+)\)")
+BACK = re.compile(r"^squad: (\w[\w' -]*?) is back after")
+STUCK = re.compile(r"^squad: (\w[\w' -]*?) (?:is wedged at|gives up the|was stopped \d+ times within .*a dead end|is put back)")
+BUILD = re.compile(r"^logic: build of (.*)$")
+ARMS = re.compile(r"^lab: split arms of (\w[\w' -]*?) \(slot (\d+)\): (\S+)")
+FILM = re.compile(r"spectate: film (L(\d+)_\d+)")
+ARM_WORD = re.compile(r"(?<![\w-])([a-z0-9]+)-([a-f])(?![\w-])")
+DUD_SIGNS = ("the session cannot be read",)
+STOP_LONG_S = 4.0
+STOP_JOIN_M = 1.0           # "has stood" lines this close together, in place and in time, are one stop
+STOP_JOIN_S = 3.0
+ANSWER_WITHIN_S = 1.5
+MATCH_SHORTEST_S = 420.0    # a run whose match lasted less is a dud (front event, session lost)
+
+
+@dataclass
+class Bot:
+    name: str
+    slot: int = -1
+    arm: str = ""               # "<word>=on|off;..." per split word of the run, "" outside a split match
+    alive_min: float = 0.0
+    deaths: int = 0
+    hits: int = 0
+    hits_quiet: int = 0
+    answers: int = 0
+    answers_firing: int = 0
+    stops: list = field(default_factory=list)   # [ [x, y, t_last, longest_s] ]
+    stuck: int = 0
+    joined_at: float = 0.0
+    down_since: float = -1.0
+    dead_s: float = 0.0
+    trace: dict = field(default_factory=dict)
+
+
+@dataclass
+class Run:
+    name: str = ""
+    build: str = ""
+    words: str = ""
+    level: str = ""
+    film: str = ""
+    start: float = 0.0
+    end: float = 0.0
+    faults: int = 0
+    dud: str = ""
+    bots: dict = field(default_factory=dict)   # name -> Bot
+    logged_arms: dict = field(default_factory=dict)  # slot -> "<word>=on|off;..." as the logic library logged it
+
+
+def split_on(letter: int, slot: int) -> bool:
+    """The logic library's LabSplitOn (lab.h): whether split word letter 0..5 ('a'..'f') acts on the bot in `slot`.
+    a/b split by bit 0 of the slot, c/d by bit 1, e/f by bit 2; 7 bots: a = 1 3 5 7, c = 2 3 6 7, e = 4 5 6 7."""
+    return slot > 0 and 0 <= letter < 6 and (((slot >> (letter // 2)) & 1) != 0) == (letter % 2 == 0)
+
+
+def split_words(words: str):
+    """The split words of a launch line, letters joined per word: {word: [letter, ...]}, e.g. "longhold-a" ->
+    {"longhold": [0]}."""
+    out = {}
+    for w, letter in ARM_WORD.findall(words):
+        out.setdefault(w, []).append("abcdef".index(letter))
+    return out
+
+
+def arms_of(slot: int, splits) -> str:
+    """Which arm of each split test the bot in `slot` played: "longhold=on;nearfire=off" ("on": the lab word acted
+    on it, so it played the old way that word brings back). The logic library's LabLogArms line says the same."""
+    return ";".join(f"{w}={'on' if any(split_on(l, slot) for l in letters) else 'off'}" for w, letters in splits.items())
+
+
+def read_log(lines, name: str = "", words: str = "") -> Run:
+    run = Run(name=name, words=words)
+    last_t = 0.0
+    for raw in lines:
+        m = STAMP.match(raw.rstrip("\r\n"))
+        if not m:
+            continue
+        t, text = float(m.group(1)), m.group(2)
+        last_t = t
+        if "FAULT" in text:
+            run.faults += 1
+        if any(s in text for s in DUD_SIGNS) and not run.dud:
+            run.dud = f"session lost at {t:.0f} s"
+        if not text.startswith("squad: "):
+            b = BUILD.match(text)
+            if b and not run.build:
+                run.build = b.group(1).strip()
+            arms = ARMS.match(text)
+            if arms:
+                run.logged_arms[int(arms.group(2))] = arms.group(3)
+            continue
+        if not run.film:
+            f = FILM.search(text)
+            if f:
+                run.film, run.level = f.group(1), f.group(2)
+        j = JOIN.match(text)
+        if j:
+            bot = run.bots.setdefault(j.group(1), Bot(name=j.group(1)))
+            bot.slot, bot.joined_at = int(j.group(2)), t
+            if not run.start:
+                run.start = t
+            continue
+        h = HIT.match(text)
+        if h and h.group(1) in run.bots:
+            bot = run.bots[h.group(1)]
+            bot.hits += 1
+            if not h.group(6).startswith("shooting"):
+                bot.hits_quiet += 1
+            continue
+        a = ANSWER.match(text)
+        if a and a.group(1) in run.bots and float(a.group(2)) <= ANSWER_WITHIN_S:
+            bot = run.bots[a.group(1)]
+            bot.answers += 1
+            if a.group(7).startswith("shooting"):
+                bot.answers_firing += 1
+            continue
+        s = STOOD.match(text)
+        if s and s.group(1) in run.bots:
+            bot = run.bots[s.group(1)]
+            x, y, secs = float(s.group(2)), float(s.group(3)), float(s.group(5))
+            last = bot.stops[-1] if bot.stops else None
+            if last and math.hypot(x - last[0], y - last[1]) <= STOP_JOIN_M and t - last[2] <= STOP_JOIN_S + secs:
+                last[2], last[3] = t, max(last[3], secs)
+            else:
+                bot.stops.append([x, y, t, secs])
+            continue
+        d = DOWN.match(text)
+        if d and d.group(1) in run.bots:
+            bot = run.bots[d.group(1)]
+            bot.deaths += 1
+            bot.down_since = t
+            continue
+        b = BACK.match(text)
+        if b and b.group(1) in run.bots:
+            bot = run.bots[b.group(1)]
+            if bot.down_since >= 0:
+                bot.dead_s += t - bot.down_since
+                bot.down_since = -1.0
+            continue
+        k = STUCK.match(text)
+        if k and k.group(1) in run.bots:
+            run.bots[k.group(1)].stuck += 1
+    run.end = last_t
+    splits = split_words(words)
+    for bot in run.bots.values():
+        if bot.down_since >= 0:
+            bot.dead_s += run.end - bot.down_since
+        bot.alive_min = max(0.01, (run.end - bot.joined_at - bot.dead_s) / 60.0)
+        # (The arms the logic library logged win: they are what it applied. The rule is for logs from before that line.)
+        bot.arm = run.logged_arms.get(bot.slot) or arms_of(bot.slot, splits)
+    if not run.dud and run.start and run.end - run.start < MATCH_SHORTEST_S:
+        run.dud = f"match only {run.end - run.start:.0f} s"
+    if not run.start:
+        run.dud = run.dud or "no match"
+    return run
+
+
+def read_trace(path: str, run: Run) -> None:
+    """Adds the trace's motion and fire numbers to the run's bots (matched by slot)."""
+    with open(path, encoding="utf-8", errors="replace") as f:
+        tr = trace_score.parse(f)
+    by_slot = {b.slot: b for b in run.bots.values()}
+    for slot, samples in tr.samples.items():
+        if slot == 0 or not samples:
+            continue
+        bot = by_slot.get(slot)
+        if bot is None:
+            continue
+        bot.trace = trace_numbers(samples)
+
+
+def trace_numbers(samples) -> dict:
+    """One bot's numbers from its trace samples (trace_score's Sample, speed already worked out), in one pass."""
+    alive_s = slowaim_s = 0.0
+    still4 = stillhit = in_sight = quiet = 0
+    replies = []
+    last_hit_t = -1e9
+    waiting_reply = None
+    prev = None
+    still_since = None
+    # (Fire is read from the shots count, not the SHOOTING flag: the plugin's own bullets set no flag.)
+    shots_t = [s.t for s in samples if s.shots > 0]
+    si = 0
+
+    def end_still(t):
+        nonlocal still4, still_since
+        if still_since is not None and t - still_since >= STOP_LONG_S:
+            still4 += 1
+        still_since = None
+
+    for s in samples:
+        down = s.flags & (trace_score.DOWN | trace_score.RAGDOLL | trace_score.GETTING_UP) or s.health <= 0
+        if down:
+            end_still(prev.t if prev else s.t)
+        elif prev is not None and s.joined:
+            dt = s.t - prev.t
+            alive_s += dt
+            if s.speed < trace_score.STILL_SPEED:
+                still_since = prev.t if still_since is None else still_since
+            else:
+                end_still(prev.t)
+            if 0.5 <= s.speed <= 1.6 and s.lof != 1:
+                slowaim_s += dt
+            if 0 < s.health < prev.health:  # a hit (a respawn goes up, not down)
+                if still_since is not None and s.t - still_since >= 0.5:
+                    stillhit += 1
+                if s.t - last_hit_t > 5.0 and waiting_reply is None:
+                    waiting_reply = s.t
+                last_hit_t = s.t
+        if waiting_reply is not None and (s.shots > 0 or s.t - waiting_reply > trace_score.REACTION_LIMIT_S):
+            replies.append(min(trace_score.REACTION_LIMIT_S, s.t - waiting_reply))
+            waiting_reply = None
+        if s.target >= 0 and s.lof == 1 and not down:
+            in_sight += 1
+            while si < len(shots_t) and shots_t[si] < s.t - trace_score.FIRE_WINDOW_S:
+                si += 1
+            if not (si < len(shots_t) and shots_t[si] <= s.t + trace_score.FIRE_WINDOW_S):
+                quiet += 1
+        prev = s
+    per_min = 60.0 / alive_s if alive_s > 0 else 0.0
+    out = {
+        "still4": round(still4 * per_min, 3),
+        "slowaim": round(slowaim_s * per_min, 2),
+        "quiet": round(quiet / in_sight, 3) if in_sight else "",
+        "stillhit": round(stillhit * per_min, 3),
+        "reply": trace_score.median_or_none(replies) if replies else "",
+    }
+    for name, flag in (("crouch", trace_score.DUCKING), ("cover", trace_score.COVER), ("dives", trace_score.DIVING), ("rolls", trace_score.ROLLING)):
+        out[name] = round(trace_score.rises(samples, flag) * per_min, 3)
+    return out
+
+
+# Every ruler once, with its good direction: -1 lower is better, +1 higher is better, 0 not judged (tools/ab.py).
+RULERS = {
+    "hits": -1, "hitsquiet": -1, "stops4": -1, "stoods": -1, "wedged": -1, "deaths": -1, "answer": +1,
+    "still4": -1, "slowaim": -1, "quiet": -1, "stillhit": -1, "reply": -1, "crouch": 0, "cover": +1, "dives": 0, "rolls": 0,
+}
+LOG_FIELDS = ["hits", "hitsquiet", "stops4", "stoods", "wedged", "deaths", "answer"]
+TRACE_FIELDS = ["still4", "slowaim", "quiet", "stillhit", "reply", "crouch", "cover", "dives", "rolls"]
+COLUMNS = ["run", "build", "level", "dud", "faults", "bot", "slot", "arm", "alive_min"] + LOG_FIELDS + TRACE_FIELDS
+
+
+def rows(run: Run):
+    for bot in sorted(run.bots.values(), key=lambda b: b.slot):
+        m = bot.alive_min
+        row = {
+            "run": run.name, "build": run.build, "level": run.level, "dud": run.dud, "faults": run.faults, "bot": bot.name,
+            "slot": bot.slot, "arm": bot.arm, "alive_min": round(m, 2),
+            "hits": round(bot.hits / m, 3),
+            "hitsquiet": round(bot.hits_quiet / m, 3),
+            "stops4": round(sum(1 for s in bot.stops if s[3] >= STOP_LONG_S) / m, 3),
+            "stoods": round(sum(s[3] for s in bot.stops) / m, 2),
+            "wedged": round(bot.stuck / m, 3),
+            "deaths": round(bot.deaths / m, 3),
+            "answer": round(bot.answers_firing / bot.answers, 3) if bot.answers else "",
+        }
+        for k in TRACE_FIELDS:
+            row[k] = bot.trace.get(k, "")
+        yield row
+
+
+def launch_words(folder: str) -> str:
+    request = os.path.join(folder, "request.txt")
+    if os.path.isfile(request):
+        with open(request, encoding="utf-8", errors="replace") as f:
+            for line in f:
+                if line.startswith("launch "):
+                    return line.strip()
+    return ""
+
+
+def log_path(path: str) -> str:
+    return os.path.join(path, "MP3Kex.full.log") if os.path.isdir(path) else path
+
+
+def score(path: str, trace: str = "", name: str = "") -> Run:
+    folder = path if os.path.isdir(path) else os.path.dirname(path)
+    log = log_path(path)
+    name = name or os.path.basename(os.path.normpath(folder))
+    with open(log, encoding="utf-8", errors="replace") as f:
+        run = read_log(f, name=name, words=launch_words(folder))
+    if not trace and os.path.isdir(folder):
+        found = sorted(p for p in os.listdir(folder) if p.startswith("trace-") and p.endswith(".txt"))
+        trace = os.path.join(folder, found[-1]) if found else ""
+    if trace:
+        read_trace(trace, run)
+    return run
+
+
+def write_rows(runs, out, header=True):
+    w = csv.DictWriter(out, fieldnames=COLUMNS)
+    if header:
+        w.writeheader()
+    for run in runs:
+        for row in rows(run):
+            w.writerow(row)
+
+
+SELFTEST_LOG = """[     0.672] logic: build of Dec 12 2026 12:11:19
+[   173.641] squad: Rook (slot 1) joining, health 200, at (16.3, 14.7, -0.0), speed 0.0, 2 m from the human, target slot -1, 0 m, blocked
+[   173.641] squad: Vega (slot 2) joining, health 200, at (15.2, 17.2, -0.0), speed 0.0, 3 m from the human, target slot -1, 0 m, blocked
+[   184.484] squad: spectate: film L40_55853, a picture every 250 ms and a match line every 250 ms
+[   187.891] squad: Rook has stood at (4.6, -11.5, -0.7) for 1.0 s although sent somewhere
+[   190.641] squad: Rook has stood at (4.6, -11.6, -0.7) for 4.8 s although sent somewhere
+[   195.734] squad: hitlog: Vega is hit (health 219): by slot 4; its target 4 (in sight), shooting
+[   196.000] squad: hitlog: Vega, hit 0.0 s ago by slot 4, takes slot 4 (in sight, 14 m) while shooting
+[   197.000] squad: hitlog: Rook is hit (health 150): by slot 4; its target 2 (not in sight), following a learned route
+[   198.000] squad: hitlog: Rook, hit 1.0 s ago by slot 4, takes slot 4 (in sight, 11 m) while following a learned route
+[   204.672] squad: Rook is down after 31 s (life 1)
+[   214.672] squad: Rook is back after 10 s (life 2)
+[   300.000] squad: Rook is wedged at (-7.4, 32.9, 0.4) and is set on the walk map point 1.6 m away
+[   773.641] squad: Vega shoots at the player in slot 4 (26 m away, line of fire clear; seen)
+"""
+
+
+def selftest() -> int:
+    run = read_log(io.StringIO(SELFTEST_LOG), name="r568c", words="launch 12 bots7 longhold-a hitlog")
+    rook, vega = run.bots["Rook"], run.bots["Vega"]
+    checks = [
+        (run.build == "Dec 12 2026 12:11:19", "build"),
+        (run.level == "40" and run.film == "L40_55853", "film and level"),
+        (len(rook.stops) == 1 and rook.stops[0][3] == 4.8, "one stop of 4.8 s"),
+        (rook.deaths == 1 and abs(rook.dead_s - 10.0) < 0.01, "a death of 10 s"),
+        (rook.hits == 1 and rook.hits_quiet == 1 and vega.hits == 1 and vega.hits_quiet == 0, "hits"),
+        (vega.answers == 1 and vega.answers_firing == 1 and rook.answers == 1 and rook.answers_firing == 0, "answers"),
+        (rook.stuck == 1, "stuck"),
+        (abs(rook.alive_min - (10.0 - 10.0 / 60)) < 0.01, "minutes alive"),
+        (rook.arm == "longhold=on" and vega.arm == "longhold=off", "arms: -a acts on odd slots"),
+        ([s for s in range(1, 8) if split_on(0, s)] == [1, 3, 5, 7], "a = 1 3 5 7"),
+        ([s for s in range(1, 8) if split_on(1, s)] == [2, 4, 6], "b = 2 4 6"),
+        ([s for s in range(1, 8) if split_on(2, s)] == [2, 3, 6, 7], "c = 2 3 6 7"),
+        ([s for s in range(1, 8) if split_on(4, s)] == [4, 5, 6, 7], "e = 4 5 6 7"),
+        (arms_of(3, split_words("bots7 longhold-a nearfire-d x-1")) == "longhold=on;nearfire=off", "two split words"),
+        (arms_of(2, split_words("w-a w-c")) == "w=on", "one word, two letters"),
+        (read_log(io.StringIO(SELFTEST_LOG + "[   174.000] lab: split arms of Rook (slot 1): longhold=off\n"), name="r1",
+                  words="longhold-a").bots["Rook"].arm == "longhold=off", "the logged arms win"),
+        (not run.dud, "a full run is no dud"),
+        (read_log(io.StringIO(SELFTEST_LOG.split("[   300")[0]), name="x").dud.startswith("match only"), "short run is a dud"),
+    ]
+    out = io.StringIO()
+    write_rows([run], out)
+    checks.append((out.getvalue().count("\n") == 3, "csv rows"))
+    failed = [what for ok, what in checks if not ok]
+    if failed:
+        print("scorecard selftest FAILED: " + ", ".join(failed))
+        return 1
+    print(f"scorecard selftest: {len(checks)} checks passed")
+    return 0
+
+
+def main(argv) -> int:
+    if "--selftest" in argv:
+        return selftest()
+    parser = argparse.ArgumentParser(description="One scorecard row per bot per lab run.")
+    parser.add_argument("paths", nargs="+", help="run folders (results\\<run>) or plugin logs")
+    parser.add_argument("--trace", default="", help="the run's trace file (one run only)")
+    parser.add_argument("--run", default="", help="the run's name (one run only)")
+    parser.add_argument("--ledger", default="", help="add the rows to this CSV file instead of printing them")
+    args = parser.parse_args(argv[1:])
+    one = len(args.paths) == 1
+    runs = []
+    for p in args.paths:
+        if not os.path.isfile(log_path(p)):
+            print(f"scorecard: no log in {p}", file=sys.stderr)
+            continue
+        runs.append(score(p, args.trace if one else "", args.run if one else ""))
+    if args.ledger:
+        fresh = not os.path.exists(args.ledger)
+        with open(args.ledger, "a", newline="", encoding="utf-8") as f:
+            write_rows(runs, f, header=fresh)
+    else:
+        write_rows(runs, sys.stdout)
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main(sys.argv))

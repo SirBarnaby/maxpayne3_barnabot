@@ -1428,6 +1428,7 @@ void ToolkitMatchTick(void* thread, uint32_t player, unsigned long now) {
         if (Call(thread, kGetIsPlayerShootDodging, id).Bool()) g.tk.humanDodgeUntil = now + kHumanDodgeMs;
         for (int i = 0; i < g.count && !g.tk.slowMotionUntil; ++i) {
             Member& member = g.members[i];
+            LabBot labBot(member.slot);
             if (member.tk.active != Burst::BulletTime || member.tk.btOnHuman || member.step != Step::Fighting || member.hurt) continue;
             const uint32_t body = BridgeSlotHandle(member.slot);
             if (body && Living(thread, body)) BulletTimeOnHuman(thread, member, body, member.at, now);
@@ -1437,6 +1438,7 @@ void ToolkitMatchTick(void* thread, uint32_t player, unsigned long now) {
             const Spot human = Where(thread, player);
             for (int i = 0; i < g.count; ++i) {
                 Member& member = g.members[i];
+                LabBot labBot(member.slot);
                 if (member.step != Step::Fighting || member.hurt || !Against(member, 0) || Between(member.at, human) > kBulletTimeReach) continue;
                 const uint32_t body = BridgeSlotHandle(member.slot);
                 if (Call(thread, kHasPedClearLosToPed, player, body).Bool()) Slow(thread, member, body, now + kHumanSlowsMs);

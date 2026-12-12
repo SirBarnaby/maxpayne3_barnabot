@@ -273,6 +273,7 @@ void ToolkitDiveTick(void* thread, unsigned long now) {
     g.tk.lastDiveTick = now;
     for (int i = 0; i < g.count; ++i) {
         Member& member = g.members[i];
+        LabBot labBot(member.slot);
         Kit& kit = member.tk;
         if (kit.diveStep == kDiveNone) continue;
         const uint32_t handle = BridgeSlotHandle(member.slot);

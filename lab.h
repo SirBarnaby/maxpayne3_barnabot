@@ -15,6 +15,32 @@ void LabReload();
 // True when the lab's file has this word in it.
 bool LabOption(const char* word);
 
+// Split matches (logic library only): both arms of a lab A/B test in one match. A lab word "<word>-a" counts as
+// "<word>" for the bots of odd slots (bit 0 of the slot set) and "<word>-b" for the others; "-c" / "-d" split the
+// same way by bit 1 of the slot and "-e" / "-f" by bit 2, so up to three tests share a match, each bot in a different
+// mix of arms (7 bots: a = slots 1 3 5 7, c = 2 3 6 7, e = 4 5 6 7). LabOption answers for the bot whose work is
+// under way (a LabBot scope); outside one a split word counts as not given, and the log says so once per word. A
+// word read for another bot inside one bot's scope follows the bot under way: such a rule cannot be split this way.
+// The plugin's own word check takes letters, digits and '-', so "longhold-a" is one word to it.
+// tools/scorecard.py reads the same rule (LabSplitOn) to put each bot's numbers in its arm.
+constexpr bool LabSplitOn(int letter, int slot) {  // letter 0..5 = 'a'..'f'
+    return slot > 0 && letter >= 0 && letter < 6 && (((slot >> (letter / 2)) & 1) != 0) == (letter % 2 == 0);
+}
+int LabBotSwap(int slot);  // (LabBot's work: the bot under way from now, the one before back; logic library only)
+class LabBot {
+public:
+    explicit LabBot(unsigned slot) : before_(LabBotSwap((int)slot)) {}
+    ~LabBot() { LabBotSwap(before_); }
+    LabBot(const LabBot&) = delete;
+    LabBot& operator=(const LabBot&) = delete;
+
+private:
+    int before_;
+};
+// One log line with the arms a bot plays in a split match ("lab: split arms of Rook (slot 1): longhold=on"), which
+// tools/scorecard.py reads. Nothing outside a split match.
+void LabLogArms(const char* name, unsigned slot);
+
 // The full path of a file next to the plugin. `out` holds 260 characters.
 void LabPath(const wchar_t* name, wchar_t* out);
 

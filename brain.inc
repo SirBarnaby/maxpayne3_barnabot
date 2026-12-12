@@ -1165,6 +1165,7 @@ void Commander(void* thread, int team, unsigned long now) {
     Spot middle{};
     for (int i = 0; i < g.count; ++i) {
         Member& member = g.members[i];
+        LabBot labBot(member.slot);
         if (member.step != Step::Fighting || member.hurt || TeamOf(member.slot) != team) continue;
         mine[count++] = &member;
         middle.x += member.at.x, middle.y += member.at.y, middle.z += member.at.z;

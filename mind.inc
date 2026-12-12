@@ -925,6 +925,7 @@ void BulletClockFrame(void* thread, unsigned long now) {
         const unsigned long holdMs = kClockSettleMs + kClockTurnMs + kClockWaitMs;
         for (int i = 0; i < g.count; ++i) {
             Member& member = g.members[(i + c.picks) % g.count];
+            LabBot labBot(member.slot);
             const uint32_t handle = BridgeSlotHandle(member.slot);
             if (!handle || member.special || member.hurt || member.tk.diveStep != kDiveNone || !Living(thread, handle)) continue;
             const Spot here = Where(thread, handle);
@@ -1196,6 +1197,7 @@ void MindFrame(void* thread, unsigned long now) {
     if (now - lookLogAt >= kLookLogEveryMs) lookLogAt = now, LookLog();
     for (int i = 0; i < g.count; ++i) {
         Member& member = g.members[i];
+        LabBot labBot(member.slot);
         Mind& mi = member.mi;
         if (member.hurt || member.step == Step::Joining) continue;
         if (lookSample) {

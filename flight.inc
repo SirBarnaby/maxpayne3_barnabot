@@ -171,6 +171,7 @@ void ToolkitFlightTick(void* thread, unsigned long now) {
     if (ask) tk.lastModelAsk = now;
     for (int i = 0; i < g.count; ++i) {
         Member& member = g.members[i];
+        LabBot labBot(member.slot);
         if (ask && member.grenades > 0 && !tk.flightOff) GrenadeModel(thread, member.tk.grenade ? member.tk.grenade : kGrenade);
         if (member.grenadeReleaseAt && now >= member.grenadeReleaseAt) Release(thread, member, now);
         if (!member.grenadeProp) continue;

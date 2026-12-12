@@ -2893,6 +2893,7 @@ bool NavVault(void* thread, Member& member, uint32_t handle, const Spot& here, u
 void CarryFrame(void* thread, unsigned long now) {
     for (int k = 0; k < g.count; ++k) {
         Member& member = g.members[k];
+        LabBot labBot(member.slot);
         if (!member.carryUntil || now < member.carryAt) continue;
         const uint32_t handle = BridgeSlotHandle(member.slot);
         if (!handle || !Living(thread, handle)) {
@@ -5657,6 +5658,7 @@ void Replace(void* thread, Member& member, unsigned long now) {
 }
 
 void WorkOn(void* thread, Member& member, unsigned long now) {
+    LabBot labBot(member.slot);
     g_orderNow = now;
     if (member.step == Step::Away) {
         if (member.backAt != ~0ul && (long)(now - member.backAt) >= 0) Replace(thread, member, now);
@@ -5796,6 +5798,7 @@ void Report(void* thread, uint32_t player) {
             humanBody ? std::sqrt(hx * hx + hy * hy + hz * hz) : -1.0f, member.target == kSlots ? -1 : (int)member.target,
             member.lastDistance, member.lastClear ? "clear" : "blocked", Call(thread, kIsPedInWater, handle).Bool() ? ", in water" : "",
             Call(thread, kIsPedWaitingForWorldCollision, handle).Bool() ? ", FROZEN: waiting for the map's collision" : "", busy);
+        if (member.step == Step::Joining) LabLogArms(member.name, member.slot);
         float ground = 0;
         if (member.step == Step::Fighting && GroundUnder(at.x, at.y, at.z + kProbeFrom, &ground) == 0) {
             Log("squad: ... the map has no floor loaded under %s", member.name);
@@ -5980,7 +5983,10 @@ void Tally(void* thread, unsigned long now) {
         BrainKill(killer, victims[i], fellKnown[i] ? &fell[i] : nullptr, killerThere ? &killerAt : nullptr);
         TraceKill(killer, victims[i], now);
         SpecKill(killer, victims[i]);
-        if (winner) ToolkitKill(thread, *winner, fellKnown[i] ? &fell[i] : nullptr, now);
+        if (winner) {
+            LabBot labBot(winner->slot);
+            ToolkitKill(thread, *winner, fellKnown[i] ? &fell[i] : nullptr, now);
+        }
         // (The human has the first player slot.)
         if (winner && victims[i] == 0) ++g_records[winner->who - kCharacters].won, g_recordsChanged = true;
         // (tricks) The winner knows where that one will come from.
@@ -5994,7 +6000,10 @@ void Tally(void* thread, unsigned long now) {
         loser->sameKiller = loser->lastKiller == killer ? loser->sameKiller + 1 : 1;
         loser->lastKiller = killer;
         loser->killedFrom = fellKnown[i] && killerThere ? Between(fell[i], killerAt) : 0;
-        KitAfterDeath(*loser);
+        {
+            LabBot labBot(loser->slot);
+            KitAfterDeath(*loser);
+        }
         const int team = TeamOf(loser->slot);
         // An avenger goes after the one who killed it; a partner after the one who killed its partner.
         if (PersonaOf(*loser) == Persona::Avenger && loser->traits != &kTraits[0] && TeamOf(killer) != team) {
