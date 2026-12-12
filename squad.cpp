@@ -744,6 +744,8 @@ struct Member {
     unsigned long hideUntil = 0;      // cover: until then it stays out of its opponent's sight (Hides)
     uint32_t hideTarget = 0;          // ... the opponent it hides from
     float hideTargetAt = 0;           // ... and how far off they were when it set off to hide (Hides: closing in)
+    float hideWayLeft = 0;            // ... the least way left to its place so far, and when that last shrank (Hides: a stalled way)
+    unsigned long hideWayAt = 0;
     bool hideEvades = false;          // ... out of an unseen shooter's line (situation 3), or to cover in a fight: its health does not end it
     Spot hideFrom;                    // ... where it stood before, and steps out to again
     bool hideStraight = false;        // ... and whether the way between the two is a straight one
@@ -967,6 +969,7 @@ struct Squad {
     int coverOpenSkipped = 0;    // healthy bots' cover in a fight passed over: no wall at the place out of sight
     int hideWhy[5] = {};  // why bots left a place out of sight (HideWhy)
     int hideMeets = 0;    // ... of them, to meet an opponent closing in on it (Hides)
+    int hideStalls = 0;   // ways to a place out of sight that stalled (Hides)
     bool summed = false;         // the log has this match's summary (Summary)
     int routeOrders = 0, routeMoved = 0, routeStood = 0;  // point route orders in this match; those looked at again that moved the bot, or left it standing
     bool routeTaskOff = false;                            // ... the game's point route does not move bodies here: straight orders
@@ -4343,6 +4346,9 @@ const float kCoverFightFrom = 9.0f;  // only with the opponent at least this far
 // before they are on top of it. Out of hiding once they are within kHideMeets and kHideClosed nearer than when it hid.
 // Lab word oldambush: as before (only within kHideBreak), and blindfire as before (cover.inc).
 const float kHideMeets = 10.0f, kHideClosed = 4.0f;
+const float kHideWayGain = 0.5f;               // a way to a place out of sight that gets no shorter by this ...
+const unsigned long kHideWayStallMs = 1500;    // ... for this long has stalled (Hides)
+const int kHideStallsLogged = 16;
 const int kHideMeetsLogged = 12;
 const int kReloadCoverPct[] = {0, 15, 30, 45, 55, 60};
 const int kHitCoverPct[] = {0, 10, 20, 30, 40, 45};
@@ -4647,6 +4653,7 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
     member.tk.coverStepped = 0;
     member.hideTarget = target;
     member.hideTargetAt = member.lastDistance;
+    member.hideWayLeft = length, member.hideWayAt = now;
     member.hideFrom = here;
     member.hideStraight = straight;
     member.moveFrom = here;
@@ -4711,13 +4718,38 @@ bool Hides(void* thread, Member& member, uint32_t handle, const Spot& here, uint
         member.moveFrom = here;
         member.moveTo = member.hideFrom;
         member.moveUntil = now + takes;
+        member.hideWayLeft = length, member.hideWayAt = now;
         member.moveFired = false;
         member.moveHealth = member.health;
         member.moveTargetHealth = member.targetHealth;
         member.lastClearAt = now;  // (it knows where they are: it shoots as it comes out)
         return true;
     }
-    if (arrived && !member.ducked) {
+    // A way to its place that has stopped getting shorter (review 22, r523c: Rook walked into a fence on his way out of
+    // sight, 1.0 m/s against it, for 10 s; a hiding bot is "shooting", so the stuck check never looked at it). Out of
+    // their sight already, it takes this spot; seen, it gives the place up. Lab word oldhidewalk: as before.
+    if (!arrived && !member.ducked && member.moveUntil && !LabOption("oldhidewalk")) {
+        const float left = BetweenFlat(here, member.moveTo);
+        if (left < member.hideWayLeft - kHideWayGain) {
+            member.hideWayLeft = left, member.hideWayAt = now;
+        } else if (now - member.hideWayAt >= kHideWayStallMs) {
+            const bool seen = member.lastClear && target == member.hideTarget;
+            if (++g.hideStalls <= kHideStallsLogged) {
+                Log("squad: %s gets no nearer its place out of sight (%.1f m left for %.1f s): %s", member.name, left, (float)(now - member.hideWayAt) / 1000.0f,
+                    seen ? "seen, it gives the place up" : "out of sight here, it takes this spot");
+            }
+            member.moveUntil = 0;
+            member.hidAt = 0;
+            if (seen) {
+                member.hideUntil = 0;
+                member.lastOrder = 0;
+                member.hideNotBefore = now + kHideSoughtMs;
+                return false;
+            }
+            member.moveTo = here;
+        }
+    }
+    if ((arrived || !member.moveUntil) && !member.ducked) {
         if (CoverArrive(thread, member, handle, targetHandle, here, now)) return true;  // (a step up to its wall first)
         member.moveUntil = 0;
         member.ducked = true;

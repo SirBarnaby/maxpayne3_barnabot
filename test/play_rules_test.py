@@ -232,6 +232,8 @@ def check() -> list[str]:
         problems.append("brain.inc: a bot flips shotgun and sidearm every second or two under fire again (review 21, Rook)")
     if "now - member.hangAt >= kHangForgetMs" not in squad:
         problems.append("squad.cpp: a body that hangs at one place again and again gets only the first kind of try each time (r519c, Marlowe)")
+    if "now - member.hideWayAt >= kHideWayStallMs" not in squad:
+        problems.append("squad.cpp: a bot on its way out of sight presses into a fence for seconds again (review 22, Rook)")
     if "its thought stops after %s" not in (ROOT / "spectate.inc").read_text():
         problems.append("spectate.inc: the fire log no longer says where the quiet bot's thought stopped")
     return problems

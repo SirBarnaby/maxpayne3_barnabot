@@ -117,6 +117,7 @@ bool CoverArrive(void* thread, Member& member, uint32_t handle, uint32_t targetH
         member.moveTo = to;
         member.moveUntil = now + kCoverStepStartMs + (unsigned long)(hidden / kCoverStepPace * 1000.0f);
         member.hideUntil = std::max(member.hideUntil, member.moveUntil + 1500);
+        member.hideWayLeft = hidden, member.hideWayAt = now;
         if (log) Log("squad: %s steps %.1f m up to its cover's wall (%.1f m off)", member.name, hidden, wall);
         return true;
     }
