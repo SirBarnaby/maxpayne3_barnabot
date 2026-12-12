@@ -14,7 +14,6 @@ const uint32_t kClearPedLastDamageBone = 0x56CB715E;     // (body)
 const uint32_t kGetPedMaxHealth = 0xA45B6C8D;            // (body)
 const uint32_t kSetPedMaxHealth = 0x5533F60B;            // (body, health)
 const uint32_t kGetPedBoneCoords = 0x4579CAB1;           // (body, bone, x, y, z) -> place
-const uint32_t kApplyDamageToPed = 0x4DC27FCF;           // (body, amount, yes/no)
 // The game's number for the head's bone, as the damage bone reads it: measured in a 15-bot match (356 hits), the
 // highest bone hit by far (0.55 m above the body's place on average; the next ones, the shoulders, 0.37 m), hit in
 // about one hit of six.

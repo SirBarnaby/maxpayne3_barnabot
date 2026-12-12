@@ -198,6 +198,8 @@ def check() -> list[str]:
         problems.append("squad.cpp: a bot stands with its gun quiet after a throw at a player in plain sight again (r564c Rook 4.8 s at 23 m)")
     if "if (Frozen(thread, member, handle, here, now)) return;" not in squad or "kGiveWeaponToPedHand, handle, member.weapon->hash" not in body_of(squad, "bool Frozen("):
         problems.append("squad.cpp: a fighting body that takes no orders (arms spread, no gun) stands frozen under fire again (r571c Rook 21.8 s)")
+    if "member.airTries >= kHangTriesMost && EndStuckBody(" not in body_of(squad, "bool Hangs(") or "member.frozenTries >= kFrozenTriesMost && EndStuckBody(" not in body_of(squad, "bool Frozen("):
+        problems.append("squad.cpp: a body no try frees cycles its tries forever again, a statue under fire (r576c Marlowe hang tries 17 to 28)")
     if "|| hopFailed) && !EverybodyHeld(now)" not in body_of(squad, "bool Unstick("):
         problems.append("squad.cpp: a bot set on a walk map point that stops again at once runs the whole climb and step-aside ladder again (14 s, review 23)")
     if "now - member.stillSince >= PressedMs()" not in body_of(squad, "bool PressedStill("):

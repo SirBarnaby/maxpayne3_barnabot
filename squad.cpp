@@ -61,7 +61,7 @@ const uint32_t kOverridePedFiringPatternCustom = 0xD622F7DE, kSetPedCustomFiring
 const uint32_t kSetPedEnableDistanceInaccuracy = 0xB6B77BAC, kSetPedEnableSpawnInaccuracy = 0x305CA230;  // (body, on, how much), (body, on)
 const uint32_t kGetPlayerId = 0x1CC648EA, kGetPlayerPed = 0x6E31E993, kDoesPedExist = 0xF7C8D072, kIsPedDead = 0xF990EBB2,
                kGetPedModel = 0x25F5E8E1, kGetPedCoords = 0x9E3ED6AF, kGetPedHeading = 0xD8D707C6, kGetOffsetFromPed = 0xAD515B68,
-               kGetPedHealth = 0x0ECC91AC, kGiveWeaponToPedHand = 0xD2103032, kGiveWeaponToPedHolster = 0x865E839A, kTaskCombatPed = 0xCB0D8932,
+               kGetPedHealth = 0x0ECC91AC, kApplyDamageToPed = 0x4DC27FCF, kGiveWeaponToPedHand = 0xD2103032, kGiveWeaponToPedHolster = 0x865E839A, kTaskCombatPed = 0xCB0D8932,
                kSevPlayerIsValidSlot = 0x0D6E3E53, kSetPedRelationshipGroup = 0x859990D1, kSetRelationshipBetweenRelGroups = 0xDB37D46E, kSetPedCombatMovement = 0x12E62F9E,
                kSetPedCombatRange = 0x8818A959, kSetPedSeeingRange = 0x4BD72FE8, kHasPedClearLosToPed = 0xED49888E,
                kTaskAttackMoveWhileAimingAtPed = 0x1AD378CB, kIsPedInjured = 0x2530A087,
@@ -976,7 +976,7 @@ struct Squad {
     int engages = 0;  // fights taken on at sight before hiding, cover or holding (Engages)
     int trapsLeft = 0;  // dead ends a bot found by its stops and left (Trapped)
     bool hitLog = false;  // lab word hitlog (set beside fireLog)
-    int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, throwStaysFought = 0, climbsGivenUp = 0, climbsSkipped = 0, frozenLogs = 0, frozenFalls = 0, hangTries = 0, stillTries = 0, outgunned = 0, openRuns = 0, gunLinesGivenUp = 0, badStartsSkipped = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
+    int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, throwStaysFought = 0, climbsGivenUp = 0, climbsSkipped = 0, frozenLogs = 0, frozenFalls = 0, hangTries = 0, stillTries = 0, stuckBodiesEnded = 0, outgunned = 0, openRuns = 0, gunLinesGivenUp = 0, badStartsSkipped = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
                                                               // throws whose stay a hit ended
     int coverFights = 0, coverReloads = 0;  // ... bots sent to cover in a fight while healthy (of them, to reload)
     int ducksSeen = 0;           // ... and how many of those waiting the game said had ducked
@@ -3669,6 +3669,24 @@ bool Floored(void* thread, Member& member, uint32_t handle, unsigned long now) {
     return true;
 }
 
+// A body no try frees: r576c Marlowe (log 481-512, film 5:00-5:24) hung at one place through hang tries 17 to 28, each
+// "on its feet again" and then hung again, rifle down, speed 0, and was shot dead there 7 hits later; in r507c and r512c
+// only death freed such a body. Past kStuckTriesMost tries at one place its body is ended, as a fall would end it, and
+// it comes back where bodies appear. Lab word keepfrozen: the tries go on as before.
+const int kHangTriesMost = 9, kFrozenTriesMost = 4;
+bool EndStuckBody(void* thread, Member& member, uint32_t handle, int tries, const char* how) {
+    if (LabOption("keepfrozen")) return false;
+    const int health = Call(thread, kGetPedHealth, handle).Int();
+    Log("squad: %s %s after %d tries and is past freeing: its body is ended so that it comes back (health %d)", member.name, how, tries, health);
+    ++g.stuckBodiesEnded;
+    Call(thread, kClearPedTasksImmediately, handle);
+    Call(thread, kApplyDamageToPed, handle, std::max(health, 1), 0);
+    member.airTries = member.frozenTries = 0;
+    member.airSince = member.frozenAt = 0;
+    member.holdUntil = 0;
+    return true;
+}
+
 // A body the game holds "in the air" while it does not move: set on the floor after a fall (Floored) or carried over a
 // rail by hand (NavVault), it keeps its falling pose, arms spread and no gun in hand, and walks nowhere until it dies
 // (r504c Rook 200 s, r507c Quinn 120 s, r512c Vega: "body: in the air on foot, speed 0.0" at every stuck check; a
@@ -3695,6 +3713,7 @@ bool Hangs(void* thread, Member& member, uint32_t handle, unsigned long now) {
     if (now - member.airSince < kHangMs || (member.hangAt >= member.airSince && now - member.hangAt < kHangTryMs)) return false;
     const Spot at = Where(thread, handle);
     member.hangSpot = at, member.hangAt = now;
+    if (member.airTries >= kHangTriesMost && EndStuckBody(thread, member, handle, member.airTries, "hangs in the air")) return true;
     const int kind = member.airTries++ % 3;
     Call(thread, kClearPedTasksImmediately, handle);
     if (kind == 0) Call(thread, kSetPedCoordsNoOffset, handle, at.x, at.y, at.z + kHangDrop);
@@ -3728,6 +3747,7 @@ bool Frozen(void* thread, Member& member, uint32_t handle, const Spot& here, uns
         member.tk.diveStep != 0 || member.carryUntil || (member.frozenAt && now - member.frozenAt < kFrozenTryMs)) {
         return false;
     }
+    if (member.frozenTries >= kFrozenTriesMost && EndStuckBody(thread, member, handle, member.frozenTries, "takes no orders on its fight legs")) return true;
     const int kind = member.frozenTries++ % 2;
     member.frozenAt = now, member.frozenSpot = here;
     Call(thread, kClearPedTasksImmediately, handle);
