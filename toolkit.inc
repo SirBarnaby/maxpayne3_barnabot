@@ -1399,6 +1399,43 @@ void ToolkitSlowMotionOff(void* thread, bool force, const char* why) {
     if (LabOption("burstlog") || force) Log("squad: the game's time back to normal (%s; the game says %.2f)", why, scale.ok ? scale.Float() : -1.0f);
 }
 
+// Lab probe (word fastprobe; the faster test loop's question: can the lab's game run faster than real time?): 90 s
+// into the match the game's time is asked to run at kFastProbeScale for kFastProbeMs, then back at 1. The log says
+// what the game answers each time, and how often something else set it back on the way; the perf lines of those
+// seconds say the frame rate and how fast the game's clock ran, and the trace how far the bodies moved. Measure only.
+const float kFastProbeScale = 2.0f;
+const unsigned long kFastProbeAfterMs = 90000, kFastProbeMs = 30000;
+void LabFastProbe(void* thread, unsigned long now) {
+    static unsigned long matchAt = 0, from = 0;
+    static int setBack = 0;
+    static bool done = false;
+    if (!LabOption("fastprobe") || done) return;
+    if (!matchAt) matchAt = now ? now : 1;
+    if (now - matchAt < kFastProbeAfterMs) return;
+    const CommandResult scale = Call(thread, kGetTimeScale);
+    const float said = scale.ok ? scale.Float() : -1.0f;
+    if (!from) {
+        from = now ? now : 1;
+        const bool asked = Call(thread, kSetTimeScale, kFastProbeScale).ok;
+        const CommandResult after = Call(thread, kGetTimeScale);
+        Log("lab: fastprobe: the game's time asked to run at %.2f for %lu s (%s; the game said %.2f before, %.2f after)", kFastProbeScale,
+            kFastProbeMs / 1000, asked ? "taken" : "refused", said, after.ok ? after.Float() : -1.0f);
+        return;
+    }
+    if (now - from < kFastProbeMs) {
+        if (scale.ok && std::fabs(said - kFastProbeScale) > 0.01f) {  // (set back by the game or a Bullet Time: asked again)
+            ++setBack;
+            Call(thread, kSetTimeScale, kFastProbeScale);
+        }
+        return;
+    }
+    done = true;
+    Call(thread, kSetTimeScale, 1.0f);
+    const CommandResult after = Call(thread, kGetTimeScale);
+    Log("lab: fastprobe: the game's time back to 1.00 after %lu s (the game says %.2f; it said %.2f just before; set back %d time(s) on the way)",
+        (now - from) / 1000, after.ok ? after.Float() : -1.0f, said, setBack);
+}
+
 void ToolkitMatchTick(void* thread, uint32_t player, unsigned long now) {
     if (g.tk.slowMotionUntil && (now >= g.tk.slowMotionUntil || !player || !Living(thread, player))) ToolkitSlowMotionOff(thread, false, "the Bullet Time is over");
     if (now - g.tk.lastLook < kToolkitLookMs) return;

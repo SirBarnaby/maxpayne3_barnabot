@@ -6455,6 +6455,7 @@ void SquadWork(void* thread, unsigned long now) {
     for (int i = 0; i < g.count; ++i) WorkOn(thread, g.members[i], now);
     if (!g.md.coop) Vendettas(now);
     ToolkitMatchTick(thread, player, now);
+    LabFastProbe(thread, now);
     ToolkitDiveTick(thread, now);
     ToolkitFlightTick(thread, now);
     CoverDrillTick(thread, player, now);
