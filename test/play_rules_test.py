@@ -234,6 +234,8 @@ def check() -> list[str]:
         problems.append("squad.cpp: a body that hangs at one place again and again gets only the first kind of try each time (r519c, Marlowe)")
     if "now - member.hideWayAt >= kHideWayStallMs" not in squad:
         problems.append("squad.cpp: a bot on its way out of sight presses into a fence for seconds again (review 22, Rook)")
+    if "health >= kFullHealth || Gone(health)" not in squad or "Gone(member.health) || member.health >= kPillBelow" not in squad:
+        problems.append("squad.cpp: a body held at 100 health never heals or takes its painkiller again (review 22, Quinn 30 s)")
     if "its thought stops after %s" not in (ROOT / "spectate.inc").read_text():
         problems.append("spectate.inc: the fire log no longer says where the quiet bot's thought stopped")
     return problems

@@ -3679,6 +3679,11 @@ bool Hangs(void* thread, Member& member, uint32_t handle, unsigned long now) {
     return true;
 }
 
+// A body past healing: below kHealthNone (at it the game still holds a live body; see Recover). Lab word oldfloor: at it too.
+bool Gone(int health) {
+    return health < kHealthNone || (health == kHealthNone && LabOption("oldfloor"));
+}
+
 // Health as a part of full: 1 = unhurt, 0 = about to go down.
 float Well(int health) {
     return std::min(1.0f, std::max(0.0f, (float)(health - kHealthNone) / (float)(kFullHealth - kHealthNone)));
@@ -3698,7 +3703,10 @@ void Recover(void* thread, Member& member, uint32_t handle, unsigned long now) {
     const unsigned long since = member.recoverAt ? std::min(now - member.recoverAt, 1000UL) : 0;
     member.recoverAt = now;
     // (How soon and how fast goes with what it carries, as a player's does: its weight class and items, toolkit.inc.)
-    if (!g.recover || g.gameRecovers || member.special || health >= kFullHealth || health <= kHealthNone || now - member.hurtAt < member.tk.regenDelay) return;
+    // (A body the game holds at exactly kHealthNone is alive: r523c's followed bots stood, ran and fought at 100 for 60 s
+    // in all, Quinn 30 s with a painkiller in its pocket, and neither this nor Painkiller ever looked at them. Lab word
+    // oldfloor: as before.)
+    if (!g.recover || g.gameRecovers || member.special || health >= kFullHealth || Gone(health) || now - member.hurtAt < member.tk.regenDelay) return;
     member.recoverOwed += member.tk.regenRate * (float)since / 1000.0f;
     const int more = (int)member.recoverOwed;
     if (more <= 0) return;
@@ -3811,7 +3819,7 @@ int TeamOf(uint32_t slot) {
 const int kPillsHeld = 1, kPillsHeldWithBottle = 3, kPillBelow = 200;
 const unsigned long kPillAfterMs = 700;
 void Painkiller(void* thread, Member& member, uint32_t handle, unsigned long now) {
-    if (member.pills <= 0 || member.special || member.health <= kHealthNone || member.health >= kPillBelow || now - member.hurtAt < kPillAfterMs) return;
+    if (member.pills <= 0 || member.special || Gone(member.health) || member.health >= kPillBelow || now - member.hurtAt < kPillAfterMs) return;
     --member.pills;
     Log("squad: %s takes a painkiller (health %d; %d left)", member.name, member.health, member.pills);
     SpecEvent(member, "took a painkiller");
