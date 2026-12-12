@@ -493,6 +493,7 @@ void MindStartLeg(void* thread, Member& member, uint32_t handle, const Spot& her
                 mi.legCheckAt = now, mi.legCheckSpot = here;
                 mi.leg = kLegMove;
                 mi.legWay = way;
+                mi.legKind = evading ? 'e' : strafe ? 's' : ads ? 'a' : way == kWayShootMove ? 'w' : stepBurst ? 'b' : 'r';
                 mi.legTo = to;
                 mi.legSide = side;
                 const unsigned long legMs = strafe ? MindSpan(kStrafeLegFromMs, kStrafeLegToMs) : MindSpan(ms.legFrom, ms.legTo);

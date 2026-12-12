@@ -80,7 +80,7 @@ void SpecFilmStart(unsigned long now) {
     }
     swprintf(file, 300, L"%lsthought.txt", folder);
     g_spec.thought = _wfopen(file, L"wb");
-    if (g_spec.thought) fputs("time s | player | doing | thought stops after | last order, s ago | target, m, in line\n", g_spec.thought);
+    if (g_spec.thought) fputs("time s | player | doing | thought stops after | last order, s ago | target, m, in line | fight leg (a ADS, r run and gun, s strafe, e evade, w shoot-move, b burst), s left\n", g_spec.thought);
     char request[64];
     snprintf(request, sizeof request, "%s %lu", g_spec.film, kSpecFrameMs);
     LabRequest(L"MP3Kex.film", request);
@@ -203,8 +203,11 @@ void SpectateTick(void* thread, uint32_t player, unsigned long now) {
     if (g_spec.thought) {
         unsigned long orderAge = 0;
         const char* order = LastOrderName(member.slot, now, &orderAge);
-        fprintf(g_spec.thought, "%.2f | %s | %s | %s | %s %.1f | %s %s %s\n", t / 1000.0, member.name, DoingText(member), member.thoughtMark, order,
-                orderAge / 1000.0f, member.target != kSlots ? "yes" : "none", nearest, member.target != kSlots && member.lastClear ? "clear" : "blocked");
+        const Mind& mi = member.mi;
+        const bool legOn = mi.leg != kLegNone && now < mi.legUntil;
+        fprintf(g_spec.thought, "%.2f | %s | %s | %s | %s %.1f | %s %s %s | %c %d %.1f\n", t / 1000.0, member.name, DoingText(member), member.thoughtMark, order,
+                orderAge / 1000.0f, member.target != kSlots ? "yes" : "none", nearest, member.target != kSlots && member.lastClear ? "clear" : "blocked",
+                legOn && mi.leg == kLegMove ? mi.legKind : '-', legOn ? (int)mi.leg : 0, legOn ? (mi.legUntil - now) / 1000.0f : 0.0f);
     }
     if (++g_spec.lines % 20 == 0) {
         fflush(g_spec.log);

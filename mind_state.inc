@@ -16,6 +16,7 @@ struct Mind {
     // The fight's legs: what the present one is, until when, to where, and the rounds the gun had when it began.
     MindLeg leg = kLegNone;
     MindWay legWay = kWayRunGun;
+    char legKind = '-';                // for the film's thought.txt: a ADS walk, r run and gun, s strafe, e evade, w shoot-move, b step burst
     unsigned long legAt = 0, legUntil = 0;
     Spot legFrom, legTo;
     int legSide = 1, legAmmo = -1;
