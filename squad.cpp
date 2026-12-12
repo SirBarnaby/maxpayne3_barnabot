@@ -846,6 +846,7 @@ struct Member {
     Spot frozenSpot;
     unsigned long frozenAt = 0;
     unsigned long fellAt = 0;     // when it last fell through a hole in the map's floor (Floored)
+    unsigned long throwShiftFor = 0;  // the throw stay it has already moved off its spot in (ThrowShift)
     Spot hangSpot;                // ... where and when the last try was (tries at the same place go on to the next kind)
     unsigned long hangAt = 0;
     Spot putSpot;                 // where it was last put back (stuck check) and when: a body stuck there again is frozen
@@ -983,7 +984,7 @@ struct Squad {
     int engages = 0;  // fights taken on at sight before hiding, cover or holding (Engages)
     int trapsLeft = 0;  // dead ends a bot found by its stops and left (Trapped)
     bool hitLog = false;  // lab word hitlog (set beside fireLog)
-    int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, throwStaysFought = 0, climbsGivenUp = 0, climbsSkipped = 0, frozenLogs = 0, frozenFalls = 0, hangTries = 0, stillTries = 0, stuckBodiesEnded = 0, holesShut = 0, outgunned = 0, openRuns = 0, gunLinesGivenUp = 0, badStartsSkipped = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
+    int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, throwStaysFought = 0, climbsGivenUp = 0, climbsSkipped = 0, frozenLogs = 0, frozenFalls = 0, hangTries = 0, stillTries = 0, stuckBodiesEnded = 0, holesShut = 0, throwShifts = 0, outgunned = 0, openRuns = 0, gunLinesGivenUp = 0, badStartsSkipped = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
                                                               // throws whose stay a hit ended
     Spot holes[kHolesKept];  // the last holes in the map's floor bodies fell through, and until when they are kept
     unsigned long holesUntil[kHolesKept] = {};
@@ -2979,6 +2980,37 @@ bool StepAside(void* thread, Member& member, uint32_t handle, const Spot& here, 
         Log("squad: %s was stopped on its way at (%.1f, %.1f, %.1f) and steps aside %.1f m (%.1f m of room that way), then goes on point by point", member.name,
             here.x, here.y, here.z, kAsideStep, bestRoom);
     }
+    return true;
+}
+
+// After a throw at a player out of sight the bot waited on the spot until its grenade went off, gun quiet, about 4 s
+// in the open (review 26: Rook 1:25.5 and 2:20.6, Quinn 6:53, r594c log 597.4-601.9; 9 of 11 throws stayed, because a
+// grenade 23 m off is within the walk the stay guards against). A player moves off the spot it threw from: a few
+// metres to the side of the line to the grenade (never toward it), gun up at the one it threw at. Lab word
+// throwstill: it waits on the spot as before.
+const float kThrowShift = 3.0f, kThrowShiftLeast = 2.0f;
+const unsigned long kThrowShiftAfterMs = 200;  // (the arm down first)
+bool ThrowShift(void* thread, Member& member, uint32_t handle, unsigned long now) {
+    if (LabOption("throwstill") || member.throwShiftFor == member.throwStayUntil) return false;
+    member.throwShiftFor = member.throwStayUntil;
+    const uint32_t targetHandle = member.target == kSlots ? 0 : BridgeSlotHandle(member.target);
+    if (!targetHandle) return false;
+    const Spot here = Where(thread, handle);
+    const float toward = std::atan2(-(member.grenadePlace.x - here.x), member.grenadePlace.y - here.y);
+    const float turns[] = {1.5708f, -1.5708f, 2.3562f, -2.3562f};  // (sides first, then slant back: never toward it)
+    float bestRoom = 0, bestAngle = 0;
+    for (const float turn : turns) {
+        const float room = RoomToward(here, toward + turn, kThrowShift + 0.5f);
+        if (room > bestRoom + 0.2f) bestRoom = room, bestAngle = toward + turn;
+    }
+    if (bestRoom < kThrowShiftLeast) return false;
+    const float step = std::min(kThrowShift, bestRoom - 0.5f);
+    const Spot to{here.x - std::sin(bestAngle) * step, here.y + std::cos(bestAngle) * step, here.z};
+    Call(thread, kTaskGoToCoordWhileAimingAtPed, handle, to.x, to.y, to.z, targetHandle, 3, 1, 0.5f, 0, 1, 0);
+    member.lastOrder = now;
+    member.legSince = member.standSince = member.moveSince = now;
+    if (++g.throwShifts <= kThrowStaysLogged)
+        Log("squad: %s moves %.1f m off the spot it threw from, gun up, %.1f s until its grenade goes off", member.name, step, (float)(member.throwStayUntil - now) / 1000.0f);
     return true;
 }
 
@@ -5085,6 +5117,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         if (++g.throwStaysFought <= kThrowStaysLogged)
             Log("squad: %s fights from where it threw, %.1f s until its grenade goes off", member.name, (float)(member.throwStayUntil - now) / 1000.0f);
     }
+    if (now < member.throwStayUntil && member.holdUntil == member.throwStayUntil && now >= member.grenadeReleaseAt + kThrowShiftAfterMs) ThrowShift(thread, member, handle, now);
     if (now < member.holdUntil) {
         if (member.couldShootMs) member.thinkAt = member.holdUntil;  // (its reaction is due: thought at once after the move)
         return;

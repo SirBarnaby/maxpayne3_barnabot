@@ -200,6 +200,8 @@ def check() -> list[str]:
         problems.append("squad.cpp: a fighting body that takes no orders (arms spread, no gun) stands frozen under fire again (r571c Rook 21.8 s)")
     if "member.airTries >= kHangTriesMost && EndStuckBody(" not in body_of(squad, "bool Hangs(") or "member.frozenTries >= kFrozenTriesMost && EndStuckBody(" not in body_of(squad, "bool Frozen("):
         problems.append("squad.cpp: a body no try frees cycles its tries forever again, a statue under fire (r576c Marlowe hang tries 17 to 28)")
+    if "ThrowShift(thread, member, handle, now);" not in squad or "toward + turn" not in body_of(squad, "bool ThrowShift("):
+        problems.append("squad.cpp: a bot stands about 4 s on the spot it threw from with nobody in view again (review 26: Rook, Quinn)")
     if "if (again) return EndStuckBody(" not in body_of(squad, "bool Floored(") or "avoid, avoidCount, kFallAway)" not in body_of(squad, "bool Floored("):
         problems.append("squad.cpp: a body that falls through the floor again is set back by the hole and hangs 25-30 s out of play (r581c Ossian/Rook, r583c Sable/Vega)")
     if "WalkMapShutNear(edge, kHoleShut, kHoleShutMs)" not in body_of(squad, "bool Floored(") or "hole ? kFallAway : 0.0f" not in body_of(squad, "bool Floored("):
