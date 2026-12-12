@@ -196,6 +196,8 @@ def check() -> list[str]:
     if "member.holdUntil == member.throwStayUntil && now >= member.grenadeReleaseAt && member.target != kSlots" not in squad or \
             "sniperAims || now < member.throwStayUntil ||" not in (ROOT / "mind.inc").read_text():
         problems.append("squad.cpp: a bot stands with its gun quiet after a throw at a player in plain sight again (r564c Rook 4.8 s at 23 m)")
+    if "if (Frozen(thread, member, handle, here, now)) return;" not in squad or "kGiveWeaponToPedHand, handle, member.weapon->hash" not in body_of(squad, "bool Frozen("):
+        problems.append("squad.cpp: a fighting body that takes no orders (arms spread, no gun) stands frozen under fire again (r571c Rook 21.8 s)")
     if "|| hopFailed) && !EverybodyHeld(now)" not in body_of(squad, "bool Unstick("):
         problems.append("squad.cpp: a bot set on a walk map point that stops again at once runs the whole climb and step-aside ladder again (14 s, review 23)")
     if "now - member.stillSince >= PressedMs()" not in body_of(squad, "bool PressedStill("):

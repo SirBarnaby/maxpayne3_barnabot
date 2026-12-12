@@ -836,6 +836,9 @@ struct Member {
     Spot hopSpot;                 // where the last wedge rescue set it down, when, and how many in a row
     unsigned long airSince = 0;   // since when its body has hung "in the air" without moving (Hangs), and the tries so far
     int airTries = 0;
+    int frozenTries = 0;          // tries to free a body that takes no orders on its fight legs (Frozen)
+    Spot frozenSpot;
+    unsigned long frozenAt = 0;
     Spot hangSpot;                // ... where and when the last try was (tries at the same place go on to the next kind)
     unsigned long hangAt = 0;
     Spot putSpot;                 // where it was last put back (stuck check) and when: a body stuck there again is frozen
@@ -973,7 +976,7 @@ struct Squad {
     int engages = 0;  // fights taken on at sight before hiding, cover or holding (Engages)
     int trapsLeft = 0;  // dead ends a bot found by its stops and left (Trapped)
     bool hitLog = false;  // lab word hitlog (set beside fireLog)
-    int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, throwStaysFought = 0, climbsGivenUp = 0, climbsSkipped = 0, frozenLogs = 0, frozenFalls = 0, hangTries = 0, outgunned = 0, openRuns = 0, gunLinesGivenUp = 0, badStartsSkipped = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
+    int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, throwStaysFought = 0, climbsGivenUp = 0, climbsSkipped = 0, frozenLogs = 0, frozenFalls = 0, hangTries = 0, stillTries = 0, outgunned = 0, openRuns = 0, gunLinesGivenUp = 0, badStartsSkipped = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
                                                               // throws whose stay a hit ended
     int coverFights = 0, coverReloads = 0;  // ... bots sent to cover in a fight while healthy (of them, to reload)
     int ducksSeen = 0;           // ... and how many of those waiting the game said had ducked
@@ -3706,6 +3709,38 @@ bool Hangs(void* thread, Member& member, uint32_t handle, unsigned long now) {
     return true;
 }
 
+// A body that takes no orders in a fight: r571c Rook stood 21.8 s with its arms spread and no gun in hand, on strafe
+// and evade legs that went nowhere, hit again and again, never firing (film 1:02-1:24, log 248.5-271), right after
+// "on its feet again" from a hang: no longer "in the air", so Hangs left it, and the stuck check leaves a fighting bot
+// alone. After kFrozenStillMs on fight legs without a step it tries, kFrozenTryMs apart: its tasks cleared and its gun
+// put in its hand again, then a knock-down (the lying check stands it up). Lab word oldfrozen: as before.
+const unsigned long kFrozenStillMs = 4000, kFrozenTryMs = 2000, kFrozenForgetMs = 20000;
+const int kFrozenLogged = 20;
+bool Frozen(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
+    if (member.frozenTries && (Between(here, member.frozenSpot) > kHangLeft || now - member.frozenAt >= kFrozenForgetMs)) {
+        if (Between(here, member.frozenSpot) > kHangLeft && g.stillTries <= kFrozenLogged)
+            Log("squad: %s moves again after %d try(s) to free it (%.1f s)", member.name, member.frozenTries, (float)(now - member.frozenAt) / 1000.0f);
+        member.frozenTries = 0;
+    }
+    const bool onLegs = member.doing == Doing::Shooting && member.mi.leg == kLegMove;
+    if (!onLegs || LabOption("oldfrozen") || !member.stillSince || now - member.stillSince < kFrozenStillMs || EverybodyHeld(now) || member.tk.coverPose ||
+        member.tk.diveStep != 0 || member.carryUntil || (member.frozenAt && now - member.frozenAt < kFrozenTryMs)) {
+        return false;
+    }
+    const int kind = member.frozenTries++ % 2;
+    member.frozenAt = now, member.frozenSpot = here;
+    Call(thread, kClearPedTasksImmediately, handle);
+    if (kind == 0 && member.weapon) Call(thread, kGiveWeaponToPedHand, handle, member.weapon->hash, kStartAmmo, 0);
+    else if (kind == 1) Call(thread, kSetPedToRagdoll, handle, kFrozenFallMs, kFrozenFallMs, 0, 0, 0, 0, 0);
+    if (++g.stillTries <= kFrozenLogged)
+        Log("squad: %s takes no orders on its fight legs: no step in %.1f s; try %d: %s", member.name, (float)(now - member.stillSince) / 1000.0f,
+            member.frozenTries, kind == 0 ? "its tasks cleared and its gun in its hand again" : "a knock-down");
+    member.mi.legUntil = 0;
+    member.lastOrder = 0;
+    member.holdUntil = now + 600, member.holdWhy = "kFrozenTry";
+    return true;
+}
+
 // A body past healing: below kHealthNone (at it the game still holds a live body; see Recover). Lab word oldfloor: at it too.
 bool Gone(int health) {
     return health < kHealthNone || (health == kHealthNone && LabOption("oldfloor"));
@@ -5010,6 +5045,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     if (GoesNowhere(thread, member, handle, here, now)) return;
     // (Standing still, not walking slowly: a bot on a steep stair has points above it too.)
     if (!member.stillSince || Between(here, member.stillSpot) > kVaultStill) member.stillSpot = here, member.stillSince = now;
+    if (Frozen(thread, member, handle, here, now)) return;
     ThinkMark(member, "where it is");
     if (sent && now - member.stillSince >= kVaultAfterMs && !EverybodyHeld(now) && Vault(thread, member, handle, here, now)) return;
     ThinkMark(member, "the vault search");
