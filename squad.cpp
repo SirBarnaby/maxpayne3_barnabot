@@ -3718,7 +3718,9 @@ bool Floored(void* thread, Member& member, uint32_t handle, unsigned long now) {
 // "on its feet again" and then hung again, rifle down, speed 0, and was shot dead there 7 hits later; in r507c and r512c
 // only death freed such a body. Past kStuckTriesMost tries at one place its body is ended, as a fall would end it, and
 // it comes back where bodies appear. Lab word keepfrozen: the tries go on as before.
-const int kHangTriesMost = 9, kFrozenTriesMost = 4;
+// (Nine tries were 22 s: r589cx Rook (film 0:34-0:57, log 221-244) stood arms spread on a post after a vault, 1.5 m
+// up, 24 s in plain view before his body was ended; he was back running 5.5 s after. Five tries are about 10 s.)
+const int kHangTriesMost = 5, kFrozenTriesMost = 3;
 bool EndStuckBody(void* thread, Member& member, uint32_t handle, int tries, const char* how) {
     if (LabOption("keepfrozen")) return false;
     const int health = Call(thread, kGetPedHealth, handle).Int();
