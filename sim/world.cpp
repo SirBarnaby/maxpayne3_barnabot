@@ -1,15 +1,17 @@
 // Max Payne 3 KEX stand-in game: the world, and the game's commands the logic library calls (command.h CallCommand).
 //
 // Bodies stand, walk their tasks at a pace's speed, turn, aim and shoot. A clear line runs between two bodies when
-// they are within World::seeFar and the level's nav data has sight that far from the viewer's nav point toward the
-// other (nav.h NavSight): its walls, roughly. A bullet (SHOOT_SINGLE_BULLET) hits the first body within 0.5 m of its
-// line and takes the damage it carries; below 100 health a body is dead, as in the game (squad.cpp kHealthNone).
+// they are within World::seeFar and the level's nav sight table, read from both ends, covers the distance between
+// them (ClearLine): its walls, roughly. A bullet (SHOOT_SINGLE_BULLET) hits the first body whose upright cylinder it
+// passes through (Bullet) and takes the damage it carries; below 100 health a body is dead, as in the game
+// (squad.cpp kHealthNone).
 // Commands the world does not answer return zeros and are counted (main.cpp prints the most called).
 #include <cmath>
 #include <cstring>
 
 #include "bridge.h"
 #include "command.h"
+#include "worldprobe.h"
 #include "gangwars.h"
 #include "log.h"
 #include "nav.h"
@@ -43,14 +45,29 @@ Body* BodyOf(uint32_t handle) {
 
 bool Dead(const Body& b) { return !b.exists || b.health < 100; }
 
+// How far the nav sight table sees from a point toward a place: the most of the direction and its two neighbours (the
+// table looks along 16 headings only), or -1 for no point there.
+float TableSight(const kex::Spot& from, const kex::Spot& to, bool low) {
+    const int point = kex::NavPointAt(from, 4.0f);
+    if (point < 0) return -1.0f;
+    const int direction = kex::NavDirectionTo(from, to);
+    float most = 0.0f;
+    for (int k = -1; k <= 1; ++k) most = std::max(most, kex::NavSight(point, direction + k, low));
+    return most;
+}
+
+// The line is clear when what the two ends' sight tables see toward each other covers the distance between them. Of
+// the lab's lines the game's own test called clear (r575c/r576c traces, lof 1), this calls 91% clear; the one end's
+// table alone called 35%, and the stand-in's fights came to 5 m.
 bool ClearLine(const Body& from, float x, float y, float z, bool lowTarget) {
     const float dx = x - from.x, dy = y - from.y, dz = z - from.z;
     const float d = std::sqrt(dx * dx + dy * dy + dz * dz);
     if (d > g_world.seeFar) return false;
     if (!kex::NavReady() || d < 2.0f) return true;
-    const int point = kex::NavPointAt(kex::Spot{from.x, from.y, from.z}, 4.0f);
-    if (point < 0) return true;
-    return kex::NavSight(point, kex::NavDirectionTo(kex::Spot{from.x, from.y, from.z}, kex::Spot{x, y, z}), lowTarget) >= d - 1.5f;
+    const kex::Spot a{from.x, from.y, from.z}, b{x, y, z};
+    const float fromA = TableSight(a, b, false), fromB = TableSight(b, a, lowTarget);
+    if (fromA < 0 || fromB < 0) return true;
+    return fromA + fromB >= d - 1.5f;
 }
 
 void Respawn(Body& body) {
@@ -63,7 +80,9 @@ void Respawn(Body& body) {
 
 void Damage(Body& hit, int damage, uint32_t by) {
     if (Dead(hit) || hit.invincible) return;
-    hit.health -= damage;
+    const int stopped = std::min(hit.armour, damage);  // (armour takes a bullet's damage first, as the game's does)
+    hit.armour -= stopped;
+    hit.health -= damage - stopped;
     hit.lastDamagedBy = by;
     if (hit.health < 100) {
         hit.health = 0, hit.diedAt = g_now ? g_now : 1, hit.task = Body::kNone, hit.speed = 0, ++hit.deaths;
@@ -72,19 +91,36 @@ void Damage(Body& hit, int damage, uint32_t by) {
     }
 }
 
-// A bullet from one point to another: the first living body within 0.5 m of its line, the shooter left out.
+// The gun's line (worldprobe.h LineProbe, which the logic asks before a shot): stricter than the sight test, as the
+// game's probe meets the props, railings and glass its sight test looks past. The line is clear when one end's sight
+// table alone reaches the other end. (So bots give up a blocked line about as often as r575c/r576c's: 10-14 a match.)
+bool GunLine(const float* from, const float* to) {
+    const kex::Spot a{from[0], from[1], from[2]}, b{to[0], to[1], to[2]};
+    const float flat = std::sqrt((b.x - a.x) * (b.x - a.x) + (b.y - a.y) * (b.y - a.y));
+    if (!kex::NavReady() || flat < 2.0f) return true;
+    const float fromA = TableSight(a, b, false), fromB = TableSight(b, a, false);
+    return fromA < 0 || fromB < 0 || std::max(fromA, fromB) >= flat - 1.5f;
+}
+
+// A bullet from one point to another: the first living body whose upright cylinder it passes through (kBodyRadius
+// round the body's place, from its feet to the top of its head), the shooter left out. (A 0.5 m ball round the chest
+// took 2.4 times the lab's hits a shot: the aim model's misses at 20-40 m are under half a metre.)
+const float kBodyRadius = 0.25f, kFeetBelow = 1.0f, kHeadAbove = 0.75f, kDuckedHeadAbove = 0.15f;
 void Bullet(const float* from, const float* to, int damage, uint32_t shooter) {
     const float lx = to[0] - from[0], ly = to[1] - from[1], lz = to[2] - from[2];
-    const float len2 = lx * lx + ly * ly + lz * lz;
-    if (len2 < 0.01f) return;
+    const float flat2 = lx * lx + ly * ly;
+    if (flat2 < 0.01f) return;
     Body* best = nullptr;
     float bestT = 2.0f;
     for (auto& [handle, b] : g_world.bodies) {
         if (handle == shooter || handle == g_world.human || Dead(b)) continue;
-        const float t = ((b.x - from[0]) * lx + (b.y - from[1]) * ly + (b.z + 0.4f - from[2]) * lz) / len2;
+        // (Where the line comes nearest the body's upright axis on the flat, and how high it is there.)
+        const float t = ((b.x - from[0]) * lx + (b.y - from[1]) * ly) / flat2;
         if (t < 0 || t > 1) continue;
-        const float px = from[0] + lx * t - b.x, py = from[1] + ly * t - b.y, pz = from[2] + lz * t - (b.z + 0.4f);
-        if (px * px + py * py + pz * pz <= 0.25f && t < bestT) best = &b, bestT = t;
+        const float px = from[0] + lx * t - b.x, py = from[1] + ly * t - b.y, z = from[2] + lz * t;
+        if (px * px + py * py > kBodyRadius * kBodyRadius) continue;
+        if (z < b.z - kFeetBelow || z > b.z + (b.ducking ? kDuckedHeadAbove : kHeadAbove)) continue;
+        if (t < bestT) best = &b, bestT = t;
     }
     if (Body* s = BodyOf(shooter)) s->shotAt = g_now ? g_now : 1;
     if (best) {
@@ -92,6 +128,10 @@ void Bullet(const float* from, const float* to, int damage, uint32_t shooter) {
         if (!s || ClearLine(*s, best->x, best->y, best->z + 0.4f, best->ducking)) Damage(*best, damage, shooter);
     }
 }
+
+// How fast a lab body turns and changes speed (r575c/r576c traces, 100 ms apart: 99% of turns under 460-500 degrees
+// a second; speed changes 6.5 m/s a second at the 90th percentile).
+const float kTurnSpeed = 480.0f, kSpeedChange = 8.0f;
 
 void WorldFrame(float dt) {
     for (auto& [handle, b] : g_world.bodies) {
@@ -106,24 +146,32 @@ void WorldFrame(float dt) {
             if (b.routeAt * 3 + 2 >= b.route.size()) moving = false, b.task = Body::kNone;
             else goX = b.route[b.routeAt * 3], goY = b.route[b.routeAt * 3 + 1];
         }
-        b.speed = 0;
+        float face = b.heading;  // (the way it wants to face: its walk, or the one it aims at)
         if (moving) {
             const float dx = goX - b.x, dy = goY - b.y, d = std::sqrt(dx * dx + dy * dy);
-            const float step = PaceSpeed(b.pace) * dt * (b.ducking ? 0.5f : 1.0f);
+            // (Speed comes up to the pace's, and down to it, at most kSpeedChange m/s a second: the lab's bodies.)
+            const float want = PaceSpeed(b.pace) * (b.ducking ? 0.5f : 1.0f);
+            b.speed = b.speed < want ? std::min(want, b.speed + kSpeedChange * dt) : std::max(want, b.speed - kSpeedChange * dt);
+            const float step = b.speed * dt;
             if (d <= std::max(0.3f, step)) {
                 b.x = goX, b.y = goY;
                 if (b.task == Body::kRoute) ++b.routeAt;
-                else b.task = aim ? Body::kAim : Body::kNone;
+                else b.task = aim ? Body::kAim : Body::kNone, b.speed = 0;
             } else {
-                b.x += dx / d * step, b.y += dy / d * step, b.speed = step / dt;
-                if (!aim) b.heading = HeadingTo(dx, dy);
+                b.x += dx / d * step, b.y += dy / d * step;
+                if (!aim) face = HeadingTo(dx, dy);
             }
             if (kex::NavReady()) {  // (feet on the floor of the nearest nav point)
                 const int p = kex::NavPointAt(kex::Spot{b.x, b.y, b.z}, 3.0f);
                 if (p >= 0) b.z = kex::NavSpot(p).z - kex::kNavBody + 1.0f;
             }
+        } else {
+            b.speed = 0;
         }
-        if (aim && !Dead(*aim)) b.heading = HeadingTo(aim->x - b.x, aim->y - b.y);
+        if (aim && !Dead(*aim)) face = HeadingTo(aim->x - b.x, aim->y - b.y);
+        // (A body turns at most kTurnSpeed degrees a second.)
+        const float off = std::remainder(face - b.heading, 360.0f), most = kTurnSpeed * dt;
+        b.heading = std::fmod(b.heading + std::max(-most, std::min(most, off)) + 360.0f, 360.0f);
     }
     for (auto& [handle, b] : g_world.bodies) {  // (a death takes the body away after a while, the bridge brings it back)
         if (b.exists && b.diedAt && g_now - b.diedAt > 6000 && handle != g_world.human) b.exists = false;
@@ -149,6 +197,8 @@ CommandResult CallCommand(void*, uint32_t hash, const uint32_t* s, int count) {
         case kIsPedDead: putInt(!b || sim::Dead(*b)); break;
         case kGetPedHealth: putInt(b ? b->health : 0); break;
         case kGetPedMaxHealth: putInt(300); break;
+        // The match's settings as the lab's matches have them (r575c: "health regeneration option 1, aiming option 0").
+        case kLobbyGetOptionValue: putInt(count > 1 && s[1] == 3 ? 1 : 0); break;
         case kSetPedHealth:
             if (b) b->health = (int)s[1];
             break;
@@ -232,6 +282,15 @@ CommandResult CallCommand(void*, uint32_t hash, const uint32_t* s, int count) {
     }
     return r;
 }
+
+// The game's line probe (worldprobe.h), for the gun's line; the lab's look-round aids do nothing here.
+int LineProbe(const float from[3], const float to[3], uint32_t, LineHit* hit) {
+    if (sim::GunLine(from, to)) return 0;
+    if (hit) *hit = LineHit{}, hit->x = to[0], hit->y = to[1], hit->z = to[2];
+    return 1;
+}
+void LineProbeShow(const float*, const float*, uint32_t) {}
+void WallRing(float, float, float, int, float, uint32_t) {}
 
 // The ground under a place: the floor of the nearest nav point (the game's own probe in gangwars.cpp).
 int GroundUnder(float x, float y, float z, float* ground) {

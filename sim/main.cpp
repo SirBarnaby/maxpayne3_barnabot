@@ -1,6 +1,6 @@
 // Max Payne 3 KEX stand-in game: one match of the logic library's bots in the stand-in world (sim.h).
 //
-// Usage: kexsim [--seconds N] [--level N] [--folder DIR] [--seed N] [words...]
+// Usage: kexsim [--seconds N] [--level N] [--folder DIR] [--seed N] [--skill WORD] [words...]
 // The words are lab words, as the lab's file gives them ("bots7 trace longhold-a"): the logic library reads them
 // from MP3Kex.quiet in the folder, split words included (labsplit.cpp). The plugin log goes to <folder>/MP3Kex.full.log
 // and the trace (lab word trace) beside it, so tools/scorecard.py reads a stand-in run the way it reads a lab run.
@@ -11,9 +11,14 @@
 #include <string>
 #include <vector>
 
+#include <limits.h>
+#include <stdlib.h>
+#include <unistd.h>
+
 #include "lab.h"
 #include "log.h"
 #include "nav.h"
+#include "settings.h"
 #include "sim.h"
 #include "squad.h"
 
@@ -23,17 +28,30 @@ bool HostLabOption(const char* word) { return sim::g_words.count(word) > 0; }
 
 int main(int argc, char** argv) {
     int seconds = 600, level = 40, seed = 1;
+    // The lab's own MP3Kex.ini asks for the hardest skill (r576c's settings line); the rest of it is the defaults.
+    std::string skill = "newyorkminute";
     std::vector<std::string> words;
     for (int i = 1; i < argc; ++i) {
         if (!strcmp(argv[i], "--seconds") && i + 1 < argc) seconds = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--level") && i + 1 < argc) level = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--seed") && i + 1 < argc) seed = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--folder") && i + 1 < argc) sim::g_folder = std::string(argv[++i]) + "/";
+        else if (!strcmp(argv[i], "--skill") && i + 1 < argc) skill = argv[++i];
         else words.emplace_back(argv[i]);
     }
     srand((unsigned)seed);
     std::string make = "mkdir -p '" + sim::g_folder + "nav' '" + sim::g_folder + "walk'";
     if (system(make.c_str()) != 0) return 2;
+    // The settings file is read from the working folder (the stand-in's module name has no folder), so work in DIR.
+    char whole[PATH_MAX];
+    if (!realpath(sim::g_folder.c_str(), whole) || chdir(whole) != 0) return 2;
+    sim::g_folder = std::string(whole) + "/";
+    {
+        FILE* ini = fopen("MP3Kex.ini", "wb");
+        if (!ini) return 2;
+        fprintf(ini, "bots = 7\nskill = %s\n", skill.c_str());
+        fclose(ini);
+    }
     // The level's nav data, from the repository's nav folder (the lab ships the same files).
     const std::string nav = std::string(KEXSIM_ROOT) + "/nav/level" + std::to_string(level) + ".nav";
     make = "cp '" + nav + "' '" + sim::g_folder + "nav/'";
@@ -54,12 +72,16 @@ int main(int argc, char** argv) {
         }
     }
     kex::Log("logic: build of stand-in game");
+    kex::SettingsInit(nullptr);
+    kex::SettingsNow();  // logs the settings line, as the lab's log has it
     kex::ReadSplitWords();
     sim::g_world.level = level;
     sim::Body& human = sim::g_world.bodies[sim::g_world.human];
     human.handle = sim::g_world.human, human.name = "human", human.exists = true;
-    // A frame every 33 ms (30 a second, as the lab's paced game), the bots' work every other frame.
-    const unsigned long frameMs = 33;
+    // A frame every 33 ms (the lab's game draws 21-40 a second), the bots' work every 250 ms as the game's script tick
+    // gives it (scripttick.cpp kWorkEveryMs; the lab's perf lines: "squad ... 3-4 a second").
+    const unsigned long frameMs = 33, workMs = 250;
+    unsigned long workedAt = 0;
     bool spawnsRead = false;
     for (unsigned long t = 1000; t < 1000 + (unsigned long)seconds * 1000; t += frameMs) {
         sim::g_now = t;
@@ -73,7 +95,7 @@ int main(int argc, char** argv) {
         }
         sim::WorldFrame(frameMs / 1000.0f);
         kex::SquadFrame(nullptr, t);
-        if ((t / frameMs) % 2 == 0) kex::SquadWork(nullptr, t);
+        if (t - workedAt >= workMs) workedAt = t, kex::SquadWork(nullptr, t);
     }
     kex::Log("sim: match over after %d s", seconds);
     kex::SquadSummary();

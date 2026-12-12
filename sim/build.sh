@@ -9,7 +9,7 @@ TMP="$(mktemp -d)"
 grep -ohE "\bk[A-Z][A-Za-z0-9]+ = 0x[0-9A-Fa-f]{8}" *.cpp *.inc *.h | sort -u | awk -F' = ' '{printf "constexpr uint32_t %s = %s;\n", $1, $2}' > "$TMP/hashes.inc"
 FLAGS="-m32 -std=c++20 -O1 -w -D__cdecl= -D__stdcall= -D__thiscall= -D__fastcall= -Itest/fakewin -I. -Isim -I$TMP -include test/wshim.h -DKEXSIM_ROOT=\"$PWD\""
 pids=()
-for f in squad body settings walkmap covermap banter pattern survey worldprobe tour nav labsplit sim/world sim/stubs sim/main; do
+for f in squad body settings walkmap covermap banter pattern survey tour nav labsplit sim/world sim/stubs sim/main; do
   g++ $FLAGS -c "$f.cpp" -o "$TMP/$(basename "$f").o" & pids+=($!)
 done
 for p in "${pids[@]}"; do wait "$p"; done
