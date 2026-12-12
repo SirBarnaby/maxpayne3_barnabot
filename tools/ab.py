@@ -30,7 +30,7 @@ import statistics
 import sys
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
-from scorecard import RULERS  # noqa: E402  (every ruler and its good direction, defined once)
+from scorecard import RULERS, arm_parts  # noqa: E402  (every ruler and its good direction, defined once)
 
 Z90 = 1.645
 
@@ -43,10 +43,7 @@ def number(text):
 
 
 def arm_word(row, word):
-    for part in (row.get("arm") or "").split(";"):
-        if part.startswith(word + "="):
-            return part.split("=", 1)[1]
-    return None
+    return arm_parts(row.get("arm") or "").get(word)
 
 
 def by_run(rows):

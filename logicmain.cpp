@@ -133,12 +133,14 @@ void LabLogArms(const char* name, unsigned slot) {
     Log("lab: split arms of %s (slot %u): %s", name, slot, arms);
 }
 
+int LabFirstSplitArm(unsigned slot) { return g_splitCount ? (SplitActs(g_splits[0], (int)slot) ? 1 : 0) : -1; }
+
 bool LabOption(const char* word) {
     if (!g_host) return false;
     if (g_host->labOption(word)) return true;
     for (int i = 0; i < g_splitCount; ++i) {
         SplitWord& split = g_splits[i];
-        if (strcmp(split.word, word)) continue;
+        if (strcmp(split.word, word) != 0) continue;
         if (g_labSlot > 0) return SplitActs(split, g_labSlot);
         if (!split.toldOutside) Log("lab: split word %s was asked outside a bot's work: counted as not given there", word);
         split.toldOutside = true;

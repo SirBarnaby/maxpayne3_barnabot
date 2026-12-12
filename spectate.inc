@@ -88,17 +88,26 @@ void SpecFilmStart(unsigned long now) {
     Log("squad: spectate: film %s, a picture every %lu ms and a match line every %lu ms", g_spec.film, kSpecFrameMs, kSpecSampleMs);
 }
 
-// The next bot to follow: the one after the last in the squad's order that has a living body.
+// The next bot to follow: the one after the last in the squad's order that has a living body. In a split match it is
+// one of the other arm of the first split word when there is one, so the film holds both arms for a comparing
+// reviewer (r574c's order Rook, Marlowe, Quinn, Sable gave three of four turns to slots 1 3 5).
 bool SpecPickNext(void* thread, unsigned long now) {
+    const int armNow = g_spec.index >= 0 && g_spec.index < g.count ? LabFirstSplitArm(g.members[g_spec.index].slot) : -1;
+    int pick = -1;
     for (int step = 1; step <= g.count; ++step) {
         const int i = (g_spec.index + step + g.count) % g.count;
         if (g.members[i].step != Step::Fighting || !Living(thread, BridgeSlotHandle(g.members[i].slot))) continue;
-        if (g_spec.index >= 0) ++g_spec.switches;
-        g_spec.index = i, g_spec.since = now, g_spec.eased = false, g_spec.health = -1;
-        Log("squad: spectate: the camera follows %s", g.members[i].name);
-        return true;
+        if (pick < 0) pick = i;
+        if (armNow < 0 || LabFirstSplitArm(g.members[i].slot) != armNow) {
+            pick = i;
+            break;
+        }
     }
-    return false;
+    if (pick < 0) return false;
+    if (g_spec.index >= 0) ++g_spec.switches;
+    g_spec.index = pick, g_spec.since = now, g_spec.eased = false, g_spec.health = -1;
+    Log("squad: spectate: the camera follows %s", g.members[pick].name);
+    return true;
 }
 
 // The lab's own player out of play, put back each second (a new body after a death too), and kept a little under the

@@ -117,6 +117,11 @@ def arms_of(slot: int, splits) -> str:
     return ";".join(f"{w}={'on' if any(split_on(l, slot) for l in letters) else 'off'}" for w, letters in splits.items())
 
 
+def arm_parts(arm: str) -> dict:
+    """An arm column ("longhold=on;nearfire=off") as {word: "on"|"off"}."""
+    return dict(part.split("=", 1) for part in arm.split(";") if "=" in part)
+
+
 def read_log(lines, name: str = "", words: str = "") -> Run:
     run = Run(name=name, words=words)
     last_t = 0.0
@@ -280,9 +285,11 @@ def trace_numbers(samples) -> dict:
 
 
 # Every ruler once, with its good direction: -1 lower is better, +1 higher is better, 0 not judged (tools/ab.py).
+# "score" is a reviewer's 1 to 10 for one player (tools/review_kit.py's ledger), pooled by ab.py like the rest.
 RULERS = {
     "hits": -1, "hitsquiet": -1, "stops4": -1, "stoods": -1, "wedged": -1, "deaths": -1, "answer": +1,
     "still4": -1, "slowaim": -1, "quiet": -1, "stillhit": -1, "reply": -1, "crouch": 0, "cover": +1, "dives": 0, "rolls": 0,
+    "score": +1,
 }
 LOG_FIELDS = ["hits", "hitsquiet", "stops4", "stoods", "wedged", "deaths", "answer"]
 TRACE_FIELDS = ["still4", "slowaim", "quiet", "stillhit", "reply", "crouch", "cover", "dives", "rolls"]
@@ -322,12 +329,16 @@ def log_path(path: str) -> str:
     return os.path.join(path, "MP3Kex.full.log") if os.path.isdir(path) else path
 
 
+def read_run(path: str, name: str = "") -> Run:
+    """A run folder (results\\<run>) or a plugin log, read: the log with the run's launch words."""
+    folder = path if os.path.isdir(path) else os.path.dirname(path)
+    with open(log_path(path), encoding="utf-8", errors="replace") as f:
+        return read_log(f, name=name or os.path.basename(os.path.normpath(folder)), words=launch_words(folder))
+
+
 def score(path: str, trace: str = "", name: str = "") -> Run:
     folder = path if os.path.isdir(path) else os.path.dirname(path)
-    log = log_path(path)
-    name = name or os.path.basename(os.path.normpath(folder))
-    with open(log, encoding="utf-8", errors="replace") as f:
-        run = read_log(f, name=name, words=launch_words(folder))
+    run = read_run(path, name)
     if not trace and os.path.isdir(folder):
         found = sorted(p for p in os.listdir(folder) if p.startswith("trace-") and p.endswith(".txt"))
         trace = os.path.join(folder, found[-1]) if found else ""

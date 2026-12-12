@@ -255,6 +255,8 @@ def check() -> list[str]:
         problems.append("squad.cpp: in Payne Killer the bots stand together for minutes with nobody to fight once Max and Passos are gone (r531c)")
     if "its thought stops after %s" not in (ROOT / "spectate.inc").read_text():
         problems.append("spectate.inc: the fire log no longer says where the quiet bot's thought stopped")
+    if "LabFirstSplitArm(g.members[i].slot) != armNow" not in body_of(spectate, "bool SpecPickNext("):
+        problems.append("spectate.inc: the camera of a split match follows one arm three turns of four again (r574c order)")
     return problems
 
 

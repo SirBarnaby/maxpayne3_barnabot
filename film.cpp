@@ -165,6 +165,9 @@ void LookForRequest(const char* folder) {
             CreateDirectoryA(path, nullptr);
             snprintf(path, sizeof path, "%sshots\\film\\%s\\frames.txt", folder, g_name);
             g_frames = fopen(path, "ab");
+            // (Unbuffered, 4 short lines a second: the lab stops the game with a kill, and a buffered file lost its
+            // last 4 KB, r574c's last 200 pictures.)
+            if (g_frames) setvbuf(g_frames, nullptr, _IONBF, 0);
             Start();
             Log("film '%s': a picture every %lu ms at half size (no wait for the graphics card)", g_name, static_cast<unsigned long>(g_everyMs));
         }

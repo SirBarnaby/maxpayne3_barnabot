@@ -40,6 +40,9 @@ private:
 // One log line with the arms a bot plays in a split match ("lab: split arms of Rook (slot 1): longhold=on"), which
 // tools/scorecard.py reads. Nothing outside a split match.
 void LabLogArms(const char* name, unsigned slot);
+// The arm a bot plays of the run's first split word: 1 the word acts on it, 0 it does not, -1 no split word. The
+// spectate camera takes the other arm next, so a comparing reviewer sees both (spectate.inc SpecPickNext).
+int LabFirstSplitArm(unsigned slot);
 
 // The full path of a file next to the plugin. `out` holds 260 characters.
 void LabPath(const wchar_t* name, wchar_t* out);
