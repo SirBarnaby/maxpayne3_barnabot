@@ -426,7 +426,7 @@ void MindStartLeg(void* thread, Member& member, uint32_t handle, const Spot& her
                      (tap && !standTap) || (steady && !unnoticed);
     const bool sniperAims = ads && CarriesSniper(member) && member.foesSeen <= 1 && oldStand;
     if (ads) ++g.mi.adsLegs;
-    const bool stand = LabOption("standfight") || (g.runAndStun && member.special) || unnoticed || sniperAims ||
+    const bool stand = LabOption("standfight") || (g.runAndStun && member.special) || unnoticed || sniperAims || now < member.throwStayUntil ||
                        (!evading && !HitLately(member, now) && (oldLegs || member.foesSeen <= 1) &&
                         (stepBurst ? !mi.stepNext : Dice(100) < (uint32_t)ms.standPct));
     if (!stand) {

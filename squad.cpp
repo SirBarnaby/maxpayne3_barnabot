@@ -973,7 +973,7 @@ struct Squad {
     int engages = 0;  // fights taken on at sight before hiding, cover or holding (Engages)
     int trapsLeft = 0;  // dead ends a bot found by its stops and left (Trapped)
     bool hitLog = false;  // lab word hitlog (set beside fireLog)
-    int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, climbsGivenUp = 0, climbsSkipped = 0, frozenLogs = 0, frozenFalls = 0, hangTries = 0, outgunned = 0, openRuns = 0, gunLinesGivenUp = 0, badStartsSkipped = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
+    int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, throwStaysFought = 0, climbsGivenUp = 0, climbsSkipped = 0, frozenLogs = 0, frozenFalls = 0, hangTries = 0, outgunned = 0, openRuns = 0, gunLinesGivenUp = 0, badStartsSkipped = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
                                                               // throws whose stay a hit ended
     int coverFights = 0, coverReloads = 0;  // ... bots sent to cover in a fight while healthy (of them, to reload)
     int ducksSeen = 0;           // ... and how many of those waiting the game said had ducked
@@ -4982,6 +4982,15 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     if (now < member.throwStayUntil && HitSince(member, member.grenadeReleaseAt, now)) {
         member.holdUntil = member.throwStayUntil = 0;
         if (++g.throwStaysCut <= kThrowStaysLogged) Log("squad: %s is hit where it threw from and moves on", member.name);
+    }
+    // (Once the arm is down it fights from where it stands until the grenade goes off, when the one it threw at was in
+    // sight: r564c Rook threw at a player 23 m off in plain sight and stood 4.8 s, gun quiet, with them in view; standing
+    // legs only while it stays, MindStartLeg. Lab word quietstay: it waits with its gun quiet, as before.)
+    if (now < member.throwStayUntil && member.holdUntil == member.throwStayUntil && now >= member.grenadeReleaseAt && member.target != kSlots &&
+        member.lastClear && !LabOption("quietstay")) {
+        member.holdUntil = 0;
+        if (++g.throwStaysFought <= kThrowStaysLogged)
+            Log("squad: %s fights from where it threw, %.1f s until its grenade goes off", member.name, (float)(member.throwStayUntil - now) / 1000.0f);
     }
     if (now < member.holdUntil) {
         if (member.couldShootMs) member.thinkAt = member.holdUntil;  // (its reaction is due: thought at once after the move)
