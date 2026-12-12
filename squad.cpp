@@ -33,6 +33,7 @@
 #include "walkmap.h"
 #include "worldprobe.h"
 #include "covermap.h"
+#include "fastclock.h"
 
 namespace kex {
 
@@ -6306,7 +6307,6 @@ void SquadFrame(void* thread, unsigned long now) {
     CarryFrame(thread, now);
     MindFrame(thread, now);
     SpectateFrame(thread, now);
-    LabFastProbeFrame(thread);
 }
 
 void SquadWork(void* thread, unsigned long now) {
@@ -6504,7 +6504,7 @@ void SquadWork(void* thread, unsigned long now) {
     for (int i = 0; i < g.count; ++i) WorkOn(thread, g.members[i], now);
     if (!g.md.coop) Vendettas(now);
     ToolkitMatchTick(thread, player, now);
-    LabFastProbe(thread, now);
+    LabFastClock();
     ToolkitDiveTick(thread, now);
     ToolkitFlightTick(thread, now);
     CoverDrillTick(thread, player, now);

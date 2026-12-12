@@ -1399,53 +1399,43 @@ void ToolkitSlowMotionOff(void* thread, bool force, const char* why) {
     if (LabOption("burstlog") || force) Log("squad: the game's time back to normal (%s; the game says %.2f)", why, scale.ok ? scale.Float() : -1.0f);
 }
 
-// Lab probe (word fastprobe; the faster test loop's question: can the lab's game run faster than real time?): 90 s
-// into the match the game's time is asked to run at kFastProbeScale for kFastProbeMs, then back at 1, every frame
-// (t003, 2026-12-12: asked four times a second it was taken, but found set back at 119 of 120 looks and the game's
-// clock ran as before). The log says what the game answers, and in how many frames something else had set it back;
-// the perf lines of those seconds say the frame rate and how fast the game's clock ran. Measure only.
-const float kFastProbeScale = 2.0f;
-const unsigned long kFastProbeAfterMs = 90000, kFastProbeMs = 30000;
-struct FastProbe {
-    unsigned long matchAt = 0, from = 0;
-    int looks = 0, setBack = 0, frames = 0, framesSetBack = 0;
-    bool done = false;
-} g_fastProbe;
-void LabFastProbe(void* thread, unsigned long now) {
-    FastProbe& p = g_fastProbe;
-    if (!LabOption("fastprobe") || p.done) return;
-    if (!p.matchAt) p.matchAt = now ? now : 1;
-    if (now - p.matchAt < kFastProbeAfterMs) return;
-    const CommandResult scale = Call(thread, kGetTimeScale);
-    const float said = scale.ok ? scale.Float() : -1.0f;
-    if (!p.from) {
-        p.from = now ? now : 1;
-        const bool asked = Call(thread, kSetTimeScale, kFastProbeScale).ok;
-        const CommandResult after = Call(thread, kGetTimeScale);
-        Log("lab: fastprobe: the game's time asked to run at %.2f for %lu s, every frame (%s; the game said %.2f before, %.2f after)", kFastProbeScale,
-            kFastProbeMs / 1000, asked ? "taken" : "refused", said, after.ok ? after.Float() : -1.0f);
-        return;
+// Lab words fastclock2 .. fastclock5 (the faster test loop; owner 2026-12-12 "lets aim for 5x"): from the match's
+// start the game's timers and the plugin's run at that many times real time (fastclock.cpp, Cheat Engine's way). The
+// word fastclockramp steps through 2, 3, 4 and 5 times, kFastRampStepMs of real time each. A line at each step says the
+// rate; perf's lines every 10 s say the frame rate and "the game's clock ran N times real time" (the game's own time
+// steps against real time, counted twice a frame: 2.00 at real time), so they show where the game stops keeping up.
+// (t003/t004, 2026-12-12: SET_TIME_SCALE 2.0 was set back by the game every other frame, its clock as before.)
+const double kFastRampStepMs = 40000;
+struct FastClock {
+    int asked = -2;  // the rate the lab asked for: 2 to 5 times, -1 the ramp, 0 none (-2: not looked yet)
+    double from = 0;  // real ms (perf's clock stays real) when the match began
+    int times = 1;
+} g_fastClock;
+int FastClockAsked() {
+    if (LabOption("fastclockramp")) return -1;
+    for (int times = 5; times >= 2; --times) {
+        char word[16];
+        snprintf(word, sizeof word, "fastclock%d", times);
+        if (LabOption(word)) return times;
     }
-    if (now - p.from < kFastProbeMs) {
-        ++p.looks;
-        if (scale.ok && std::fabs(said - kFastProbeScale) > 0.01f) ++p.setBack;
-        return;
-    }
-    p.done = true;
-    Call(thread, kSetTimeScale, 1.0f);
-    const CommandResult after = Call(thread, kGetTimeScale);
-    Log("lab: fastprobe: the game's time back to 1.00 after %lu s (the game says %.2f; it said %.2f just before); set back at %d of %d looks "
-        "a quarter second apart, and before %d of %d frames",
-        (now - p.from) / 1000, after.ok ? after.Float() : -1.0f, said, p.setBack, p.looks, p.framesSetBack, p.frames);
+    return 0;
 }
-// The probe's ask again, once a frame (SquadFrame), while it runs.
-void LabFastProbeFrame(void* thread) {
-    FastProbe& p = g_fastProbe;
-    if (!p.from || p.done) return;
-    const CommandResult scale = Call(thread, kGetTimeScale);
-    ++p.frames;
-    if (scale.ok && std::fabs(scale.Float() - kFastProbeScale) > 0.01f) ++p.framesSetBack;
-    Call(thread, kSetTimeScale, kFastProbeScale);
+void LabFastClock() {
+    FastClock& c = g_fastClock;
+    if (c.asked == -2) c.asked = FastClockAsked();
+    if (!c.asked || c.times == 5 || c.times == c.asked) return;
+    const double real = PerfMs(PerfNow());
+    if (!c.from) c.from = real;
+    const int times = c.asked > 0 ? c.asked : std::min(5, 2 + (int)((real - c.from) / kFastRampStepMs));
+    if (times == c.times) return;
+    if (!FastClockRate(times)) {
+        c.asked = 0;
+        Log("lab: fastclock: the game's timers could not be answered; the match runs at real time");
+        return;
+    }
+    c.times = times;
+    Log("lab: fastclock: the game's timers run at %d times real time from %.1f s of real time into the match%s", times, (real - c.from) / 1000.0,
+        c.asked < 0 ? " (the ramp: 2, 3, 4, 5 times)" : "");
 }
 
 void ToolkitMatchTick(void* thread, uint32_t player, unsigned long now) {

@@ -13,6 +13,7 @@
 #include "career.h"
 #include "chat.h"
 #include "command.h"
+#include "fastclock.h"
 #include "gamecode.h"
 #include "gamedata.h"
 #include "gangwars.h"
@@ -114,6 +115,8 @@ void PerfAdd(PerfPart, uint64_t) {}
 void PerfSlowStart() {}
 void PerfSlowEnd(double, const char*, const char*) {}
 void PerfSlowMark(const char*) {}
+// The lab's faster clock (fastclock.cpp answers the game's import tables): the stand-in game has none.
+bool FastClockRate(int) { return false; }
 
 // The lab's trace file (tracefile.cpp writes through Windows calls): plain files in the run's folder.
 bool LabFile::Open(const char* kind, int level, char* name, char* stamp, size_t size) {

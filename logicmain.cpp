@@ -16,6 +16,7 @@
 #include "board.h"
 #include "body.h"
 #include "bridge.h"
+#include "fastclock.h"
 #include "gamecode.h"
 #include "hostapi.h"
 #include "lab.h"
@@ -406,6 +407,7 @@ __declspec(dllexport) void KexLogicStop() {
     kex::MenuHandlers(false);
     kex::UnlockOff();
     kex::UiTickStop();
+    kex::FastClockStop();
     kex::SquadSummary();
     kex::WalkMapSave();
     kex::BoardStop();

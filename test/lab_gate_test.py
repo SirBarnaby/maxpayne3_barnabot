@@ -13,7 +13,10 @@ alone. This reads the logic library's code and fails when:
     too are there only in a game the lab started). LabFile and LabFileThere ask LabGame themselves; taking a lab file
     away (a line "_wremove(path);" after its name) is no read;
   - the human's fighter is moved to a place of the plugin's own anywhere but MoveLabPlayer, MoveLabPlayer or the
-    survey's start does not ask LabGame(), or the start of the library does not log what it found (SayLabGame).
+    survey's start does not ask LabGame(), or the start of the library does not log what it found (SayLabGame);
+  - the game's timers are sped up (FastClockRate) anywhere but toolkit.inc's LabFastClock, or that does not go by the
+    lab words fastclock2 .. fastclock5 / fastclockramp (FastClockAsked), or the library's stop does not take the
+    answers out of the import tables again (FastClockStop in KexLogicStop).
 
 Usage:  lab_gate_test.py   (from anywhere; exit status 0 when all is well)
 """
@@ -34,6 +37,7 @@ OWN_FILES = {
     "MP3Kex.quiet": "the lab's own start file, what LabGame looks for",
     "MP3Kex.key": "the key request file, written only under the lab word awake",
     "MP3Kex.film": "the footage request file, written only by the spectate code (spectate.inc) under the lab word spectate in a lab game",
+    "MP3Kex.asi": "the plugin itself, whose import table the lab's fastclock answers (fastclock.cpp, lab words only)",
     "MP3Kex.shot": "the picture request file, written only by LabShot (damage.inc), under the lab words deathshot, burstshot and coverdrill in a lab game",
 }
 
@@ -103,6 +107,14 @@ def check() -> list[str]:
     for file, reader in (("bridge.cpp", "bool LabFile("), ("unlock.cpp", "bool AskedByFile("), ("logicmain.cpp", "int LogicWatchSlot("), ("tour.cpp", "void Load(")):
         if "LabGame()" not in body_of((ROOT / file).read_text(), reader):
             problems.append(f"{file}: {reader[:-1]} is missing or does not ask LabGame()")
+    toolkit = (ROOT / "toolkit.inc").read_text()
+    callers = [path.name for path in logic_sources() for _ in re.finditer(r"FastClockRate\(", path.read_text()) if path.name != "fastclock.cpp"]
+    if callers != ["toolkit.inc"] or "FastClockRate(" not in body_of(toolkit, "void LabFastClock("):
+        problems.append(f"the game's timers are sped up (FastClockRate) elsewhere than once in toolkit.inc's LabFastClock: {callers}")
+    if "FastClockAsked()" not in body_of(toolkit, "void LabFastClock(") or 'LabOption("fastclock' not in body_of(toolkit, "int FastClockAsked("):
+        problems.append("toolkit.inc: LabFastClock does not go by the lab words fastclock2 .. fastclock5 (FastClockAsked)")
+    if "FastClockStop();" not in body_of((ROOT / "logicmain.cpp").read_text(), "__declspec(dllexport) void KexLogicStop("):
+        problems.append("logicmain.cpp: KexLogicStop does not take the fast clock's answers out of the import tables (FastClockStop)")
     if "SayLabGame();" not in (ROOT / "logicmain.cpp").read_text():
         problems.append("logicmain.cpp: the library's start does not log the lab's switch files (SayLabGame)")
     return problems
