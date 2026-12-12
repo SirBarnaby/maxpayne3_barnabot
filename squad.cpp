@@ -2345,18 +2345,12 @@ bool PressedStill(void* thread, const Member& member, uint32_t handle, unsigned 
 const float kPressedFacing = 45.0f;
 // A straight exploring run counts too: it has no route point, and a bot that ran into a wall that way stood 3 s
 // (Stalled) before anything freed it, face to the wall (review 14, r443c, Rook 0:41-0:45). Lab word oldstuck: as before.
-// Still for kPressedAwayMs with its point not yet passed counts whatever way the body faces: a body that stands with its
-// back to a point 1 m off and 2 m up never faced it, and stood 8 s until kStoodTooLongMs (review 23, r536c Marlowe at
-// (-3.0, 53.7) faced 173 with the way at 3, then took 5 hits standing; 15 such 8 s stands in r533c-r537c, most 100 to 180
-// degrees off their point). A turn takes under a second, so 2 s still is no turn. Lab word facepress: facing only.
-const unsigned long kPressedAwayMs = 2000;
-bool Pressing(void* thread, const Member& member, uint32_t handle, const Spot& here, unsigned long now) {
+bool Pressing(void* thread, const Member& member, uint32_t handle, const Spot& here) {
     if (LabOption("slowunstick")) return false;
     const int to = WalkingTo(member);
     const bool straightRun = to < 0 && member.doing == Doing::Exploring && !member.exploreByRoute && !member.exploreOnTrail &&
                              BetweenFlat(here, member.goal) > kReached && !LabOption("oldstuck");
     if (!straightRun && (to < 0 || Passed(member, to, here))) return false;
-    if (member.stillSince && now - member.stillSince >= kPressedAwayMs && !LabOption("facepress")) return true;
     float off = std::fabs(Call(thread, kGetPedHeading, handle).Float() - HeadingTo(here, straightRun ? member.goal : member.routeAt[to]));
     off = std::isfinite(off) ? std::fmod(off, 360.0f) : 180.0f;
     return std::min(off, 360.0f - off) <= kPressedFacing;
@@ -5004,7 +4998,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     if (!sent || !member.standSince || Between(here, member.standSpot) > kStandRoom || EverybodyHeld(now)) {
         member.standSpot = here;
         member.standSince = now;
-    } else if (now - member.standSince >= kStoodTooLongMs || (now - member.standSince >= PressedMs() && PressedStill(thread, member, handle, now) && Pressing(thread, member, handle, here, now))) {
+    } else if (now - member.standSince >= kStoodTooLongMs || (now - member.standSince >= PressedMs() && PressedStill(thread, member, handle, now) && Pressing(thread, member, handle, here))) {
         Log("squad: %s has stood at (%.1f, %.1f, %.1f) for %.1f s although sent somewhere", member.name, here.x, here.y, here.z,
             (float)(now - member.standSince) / 1000.0f);
         const bool foeBehind = FoeBehindWall(member);

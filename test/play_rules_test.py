@@ -193,8 +193,6 @@ def check() -> list[str]:
         problems.append("brain.inc: a bot holds an angle crouched 9 to 12 s with nobody in sight again (the longest filmed stops, r540c-r543c)")
     if "|| hopFailed) && !EverybodyHeld(now)" not in body_of(squad, "bool Unstick("):
         problems.append("squad.cpp: a bot set on a walk map point that stops again at once runs the whole climb and step-aside ladder again (14 s, review 23)")
-    if "now - member.stillSince >= kPressedAwayMs" not in body_of(squad, "bool Pressing("):
-        problems.append("squad.cpp: a bot that stands with its back to its next route point waits 8 s before anything frees it again (review 23)")
     if "now - member.stillSince >= PressedMs()" not in body_of(squad, "bool PressedStill("):
         problems.append("squad.cpp: pressing against a wall is judged by the body's speed again (a body running on the spot says 5 m/s: 8 s at a crate)")
     if "if (FoeBehindWall(member))" not in body_of(squad, "bool Trapped("):
