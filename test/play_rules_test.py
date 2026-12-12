@@ -189,6 +189,8 @@ def check() -> list[str]:
         problems.append("squad.cpp: a bot seen from beyond its gun's reach runs at its opponent across open ground again (review 15: 0 and 9)")
     if "FiredWithin(slot, kSneakyShotShowsMs, now)" not in body_of((ROOT / "toolkit.inc").read_text(), "bool ToolkitSneakedPast("):
         problems.append("toolkit.inc: a bot on Sneaky that fires the plugin's bullets is never noticed again (6 hits taken, no turn)")
+    if "|| hopFailed) && !EverybodyHeld(now)" not in body_of(squad, "bool Unstick("):
+        problems.append("squad.cpp: a bot set on a walk map point that stops again at once runs the whole climb and step-aside ladder again (14 s, review 23)")
     if "now - member.stillSince >= kPressedAwayMs" not in body_of(squad, "bool Pressing("):
         problems.append("squad.cpp: a bot that stands with its back to its next route point waits 8 s before anything frees it again (review 23)")
     if "now - member.stillSince >= PressedMs()" not in body_of(squad, "bool PressedStill("):

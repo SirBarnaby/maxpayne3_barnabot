@@ -464,6 +464,7 @@ const float kFloorWithin = 3.0f; // a place has floor when the ground lies no fu
 const unsigned long kDropSeenMs = 1500, kNoFloorWaitMs = 8000;
 const float kWedged = 0.4f, kHopAtLeast = 1.0f, kHopWithin = 6.0f, kHopHeight = 1.2f, kHopNear = 2.5f, kHopFarther = 3.0f;
 const unsigned long kWedgedMs = 20000;
+const unsigned long kHopAgainMs = 8000;  // a stop this soon after a hop, near where it set the body: the hop did not help
 // Sent somewhere and still within this room after this long: stuck, whatever it was after in between (a bot that
 // goes back and forth between a goal and an opponent starts each of them afresh and would never count as stuck).
 const float kStandRoom = 1.5f;
@@ -2982,7 +2983,11 @@ bool Unstick(void* thread, Member& member, uint32_t handle, bool onRoute, unsign
         member.asideDue = false;
         if (StepAside(thread, member, handle, here, now)) return true;
     }
-    const bool wedged = member.stalls > 1 && now - member.stallAt <= kWedgedMs && Between(here, member.stallSpot) <= kWedged && !EverybodyHeld(now);
+    // Stopped again near where a hop set it a moment ago: wedged at once, not the climb and the step aside first again
+    // (review 23, r536c Quinn: set on a point 1.1 m off, then 3.8 s to a step aside, 2.2 s to the next hop, 3.8 s more,
+    // 14 s in all before it was put back). Lab word slowhop: the whole ladder again after each hop.
+    const bool hopFailed = member.hopAt && now - member.hopAt <= kHopAgainMs && Between(here, member.hopSpot) <= kHopNear && !LabOption("slowhop");
+    const bool wedged = ((member.stalls > 1 && now - member.stallAt <= kWedgedMs && Between(here, member.stallSpot) <= kWedged) || hopFailed) && !EverybodyHeld(now);
     member.stallSpot = here;
     member.stallAt = now;
     // A hop that did not help (wedged again where the last one set it down) goes farther the second time; the third
