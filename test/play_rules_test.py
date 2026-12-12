@@ -240,6 +240,8 @@ def check() -> list[str]:
         problems.append("squad.cpp: a bot stands 4-5 s after every grenade throw again, however far the grenade went (review 22, r527c Rook)")
     if "FacingOff(thread, handle, here, Where(thread, targetHandle)) > kStrikeFaces" not in squad:
         problems.append("squad.cpp: a bot swings at a player standing behind it again instead of turning and shooting (review 22, Rook)")
+    if "const bool open = (!g.specialsSeen && specials < places) || stalled;" not in squad:
+        problems.append("squad.cpp: in Payne Killer the bots stand together for minutes with nobody to fight once Max and Passos are gone (r531c)")
     if "its thought stops after %s" not in (ROOT / "spectate.inc").read_text():
         problems.append("spectate.inc: the fire log no longer says where the quiet bot's thought stopped")
     return problems

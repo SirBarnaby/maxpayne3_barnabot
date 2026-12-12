@@ -939,6 +939,7 @@ struct Squad {
     unsigned long lastTally = 0;
     bool deathmatch = false;  // every fighter for itself (Payne Killer too): each bot has its own look
     bool payneKiller = false, openSeason = false, specialsSeen = false;  // (see kSpecialCount)
+    unsigned long noSpecialSince = 0;  // Payne Killer: no special in the match since then, after the first one (0: one is in)
     bool runAndStun = false;                       // (see ArmForRunAndStun)
     int gameMode = -1;                             // the lobby match's game mode (kGameMode..., gamedata.h), -1 not known
     unsigned lobbyVisits = 0;                      // LobbyVisits() when the match began
@@ -1550,6 +1551,7 @@ const uint8_t* Specials() {
 
 // Payne Killer: whether any special's place is taken or changing hands (selected, active or leaving) by the mode
 // script's table: from the first kill on, the match is the others against Max and Passos.
+const unsigned long kNoSpecialMs = 10000;  // Payne Killer: this long with no Max and no Passos, everybody fights again
 bool SpecialChosen() {
     const uint8_t* table = Specials();
     for (int i = 0; table && i < kSpecialCount; ++i) {
@@ -6348,8 +6350,16 @@ void SquadWork(void* thread, unsigned long now) {
         // and moves them for a few seconds): treating that moment as a free-for-all had bots kill their own team mates,
         // the human among them (owner, 2026-12-05).
         if (specials > 0 || SpecialChosen()) g.specialsSeen = true;
+        // (r531c, a lab Payne Killer: Passos and Max, both bots, died at 235 and 250 s, nobody became a special again,
+        // and the bots, all on the one team, stood together for 470 s with nobody to fight. With no Max and no Passos in
+        // the match for kNoSpecialMs, everybody fights everybody again until the mode script names one. Lab word
+        // oldpk: as before.)
+        if (specials > 0 || !g.specialsSeen || LabOption("oldpk")) g.noSpecialSince = 0;
+        else if (!g.noSpecialSince) g.noSpecialSince = now;
+        const bool stalled = g.noSpecialSince && now - g.noSpecialSince >= kNoSpecialMs;
         const int places = playing ? KeepSpecialPlaces(players) : kSpecialCount;
-        const bool open = !g.specialsSeen && specials < places;
+        const bool open = (!g.specialsSeen && specials < places) || stalled;
+        if (open != g.openSeason && stalled) Log("squad: Payne Killer: no Max or Passos for %lu s", (now - g.noSpecialSince) / 1000);
         if (open != g.openSeason) Log("squad: Payne Killer: %s", open ? "no special yet, everybody fights everybody" : "the specials are chosen, the others stand together");
         g.openSeason = open;
     }
