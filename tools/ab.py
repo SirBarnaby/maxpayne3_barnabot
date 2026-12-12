@@ -28,6 +28,7 @@ import os
 import random
 import statistics
 import sys
+from statistics import NormalDist
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from scorecard import RULERS, arm_parts  # noqa: E402  (every ruler and its good direction, defined once)
@@ -119,9 +120,16 @@ def report(rows, word="", old=(), new=(), about=None, least=0.10, out=sys.stdout
     print(f"{kind}: {count} run(s)", file=out)
     for line in lines:
         print(line, file=out)
-    seen = [r for r in about if r in gains]
-    better = [r for r in seen if gains[r][0] == "better"]
-    worse = [r for r in gains if gains[r][0] == "worse"]
+    # (The verdict reads several rulers at once. Each range is widened so that the chance of any one of them leaving
+    # zero by luck stays 10% (Bonferroni): one split run read on 12 rulers at 90% each "found" a worse one most times.)
+    def wide(r, k):
+        _, gain, half, _ = gains[r]
+        half *= NormalDist().inv_cdf(1 - 0.05 / k) / Z90
+        return "better" if gain - half > 0 else "worse" if gain + half < 0 else "same"
+    seen = [r for r in about if r in gains and RULERS[r]]
+    guard = [r for r in gains if RULERS[r]]
+    better = [r for r in seen if wide(r, len(seen)) == "better"]
+    worse = [r for r in guard if wide(r, len(guard)) == "worse"]
     no_gain = seen and all(math.isfinite(gains[r][2]) and gains[r][1] + gains[r][2] < least * abs(gains[r][3]) for r in seen)
     if better and not worse:
         verdict = f"KEEP: better on {', '.join(better)}"

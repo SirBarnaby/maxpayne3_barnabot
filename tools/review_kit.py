@@ -185,8 +185,14 @@ def score(out: str, replies, ledger: str = "") -> str:
         pairs = [(r.index(a) < r.index(b)) for r in rankings for a in new for b in old if a in r and b in r]
         lines.append(f"{word}: old way {', '.join(old)}; new way {', '.join(new)}; "
                      f"the new way ranked more human in {sum(pairs)} of {len(pairs)} pair(s)")
+        # (Judged on each player's mean over the reviewers: three reviewers of one player are one sample, not three.)
+        means = []
+        for p in players:
+            given = [float(r["score"]) for r in rows if r["player"] == p and r["score"] != ""]
+            if given:
+                means.append({"run": key["run"], "arm": key["arms"].get(p, ""), "score": sum(given) / len(given)})
         judged = io.StringIO()
-        report(rows, word=word, about=["score"], out=judged)
+        report(means, word=word, about=["score"], out=judged)
         lines += ["  " + line for line in judged.getvalue().splitlines()]
     if not words:
         lines.append("no split word in this run: scores only")
@@ -250,7 +256,7 @@ def selftest() -> int:
         ledger = os.path.join(tmp, "reviews.csv")
         summary = score(out, replies, ledger)
         checks.append(("w: old way Rook; new way Quinn; the new way ranked more human in 2 of 3 pair(s)" in summary
-                       and "score" in summary and "old    3.000  new-old   +2.000" in summary, "arm scores and pairs"))
+                       and "old    3.000  new-old   +2.000" in summary and "+-?" in summary, "arm scores and pairs, one player an arm"))
         with open(ledger) as f:
             checks.append((len(f.read().strip().splitlines()) == 7, "ledger rows"))
     failed = [what for ok, what in checks if not ok]
