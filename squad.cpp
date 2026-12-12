@@ -4354,13 +4354,6 @@ bool GoesNowhere(void* thread, Member& member, uint32_t handle, const Spot& here
     return true;
 }
 
-// The pace of a way to a place out of sight: a sprint, as a player runs for cover. At the run pace bodies in a fight
-// walked there at 1.0-1.2 m/s with the gun up (review 25, r555c: Rook out of a sniper's sight at 50 m took 7 hits on a
-// balcony at 1.2 m/s and never got there; the film's thought.txt: "shooting, the grenade, route"). The game's sprint
-// lowers the gun, which a run for cover does anyway. Lab word slowhide: the run pace as before.
-const int kHideSprintPace = 4;
-int HidePace() { return LabOption("slowhide") ? 3 : kHideSprintPace; }
-
 // Cover by a bot's own judgement. The game's cover task puts none of these bodies into cover, so a hurt bot of the
 // better skills uses what the map gives it. It looks for the nearest place its opponent cannot see: the place it
 // hid in a moment ago, a step to either side, a place that somebody has walked to from where it stands (the walk
@@ -4678,12 +4671,12 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
             straight = false;
             to = wallTo;
         }
-        Call(thread, kTaskFollowPointRoute, handle, HidePace(), 0);
+        Call(thread, kTaskFollowPointRoute, handle, 3, 0);
     } else if (length <= step + 0.5f && !g.movePlain && !LabOption("moveplain")) {
         // (The values after the opponent are the ones the story's scripts pass for their enemies.)
         Call(thread, kTaskGoToCoordWhileAimingAtPed, handle, to.x, to.y, to.z, targetHandle, 3, 1, 0.5f, 0, 1, 0);
     } else {
-        Call(thread, kTaskGoStraightToCoord, handle, to.x, to.y, to.z, HidePace(), 20000);
+        Call(thread, kTaskGoStraightToCoord, handle, to.x, to.y, to.z, 3, 20000);
     }
     const unsigned long takes = std::max(kMoveTakesMs, 500 + (unsigned long)(length / kHideRunsAt * 1000.0f));
     if (LabOption("movelog")) {
