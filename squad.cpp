@@ -6258,6 +6258,7 @@ void SquadFrame(void* thread, unsigned long now) {
     CarryFrame(thread, now);
     MindFrame(thread, now);
     SpectateFrame(thread, now);
+    LabFastProbeFrame(thread);
 }
 
 void SquadWork(void* thread, unsigned long now) {

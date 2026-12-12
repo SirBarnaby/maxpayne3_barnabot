@@ -1400,40 +1400,52 @@ void ToolkitSlowMotionOff(void* thread, bool force, const char* why) {
 }
 
 // Lab probe (word fastprobe; the faster test loop's question: can the lab's game run faster than real time?): 90 s
-// into the match the game's time is asked to run at kFastProbeScale for kFastProbeMs, then back at 1. The log says
-// what the game answers each time, and how often something else set it back on the way; the perf lines of those
-// seconds say the frame rate and how fast the game's clock ran, and the trace how far the bodies moved. Measure only.
+// into the match the game's time is asked to run at kFastProbeScale for kFastProbeMs, then back at 1, every frame
+// (t003, 2026-12-12: asked four times a second it was taken, but found set back at 119 of 120 looks and the game's
+// clock ran as before). The log says what the game answers, and in how many frames something else had set it back;
+// the perf lines of those seconds say the frame rate and how fast the game's clock ran. Measure only.
 const float kFastProbeScale = 2.0f;
 const unsigned long kFastProbeAfterMs = 90000, kFastProbeMs = 30000;
+struct FastProbe {
+    unsigned long matchAt = 0, from = 0;
+    int looks = 0, setBack = 0, frames = 0, framesSetBack = 0;
+    bool done = false;
+} g_fastProbe;
 void LabFastProbe(void* thread, unsigned long now) {
-    static unsigned long matchAt = 0, from = 0;
-    static int setBack = 0;
-    static bool done = false;
-    if (!LabOption("fastprobe") || done) return;
-    if (!matchAt) matchAt = now ? now : 1;
-    if (now - matchAt < kFastProbeAfterMs) return;
+    FastProbe& p = g_fastProbe;
+    if (!LabOption("fastprobe") || p.done) return;
+    if (!p.matchAt) p.matchAt = now ? now : 1;
+    if (now - p.matchAt < kFastProbeAfterMs) return;
     const CommandResult scale = Call(thread, kGetTimeScale);
     const float said = scale.ok ? scale.Float() : -1.0f;
-    if (!from) {
-        from = now ? now : 1;
+    if (!p.from) {
+        p.from = now ? now : 1;
         const bool asked = Call(thread, kSetTimeScale, kFastProbeScale).ok;
         const CommandResult after = Call(thread, kGetTimeScale);
-        Log("lab: fastprobe: the game's time asked to run at %.2f for %lu s (%s; the game said %.2f before, %.2f after)", kFastProbeScale,
+        Log("lab: fastprobe: the game's time asked to run at %.2f for %lu s, every frame (%s; the game said %.2f before, %.2f after)", kFastProbeScale,
             kFastProbeMs / 1000, asked ? "taken" : "refused", said, after.ok ? after.Float() : -1.0f);
         return;
     }
-    if (now - from < kFastProbeMs) {
-        if (scale.ok && std::fabs(said - kFastProbeScale) > 0.01f) {  // (set back by the game or a Bullet Time: asked again)
-            ++setBack;
-            Call(thread, kSetTimeScale, kFastProbeScale);
-        }
+    if (now - p.from < kFastProbeMs) {
+        ++p.looks;
+        if (scale.ok && std::fabs(said - kFastProbeScale) > 0.01f) ++p.setBack;
         return;
     }
-    done = true;
+    p.done = true;
     Call(thread, kSetTimeScale, 1.0f);
     const CommandResult after = Call(thread, kGetTimeScale);
-    Log("lab: fastprobe: the game's time back to 1.00 after %lu s (the game says %.2f; it said %.2f just before; set back %d time(s) on the way)",
-        (now - from) / 1000, after.ok ? after.Float() : -1.0f, said, setBack);
+    Log("lab: fastprobe: the game's time back to 1.00 after %lu s (the game says %.2f; it said %.2f just before); set back at %d of %d looks "
+        "a quarter second apart, and before %d of %d frames",
+        (now - p.from) / 1000, after.ok ? after.Float() : -1.0f, said, p.setBack, p.looks, p.framesSetBack, p.frames);
+}
+// The probe's ask again, once a frame (SquadFrame), while it runs.
+void LabFastProbeFrame(void* thread) {
+    FastProbe& p = g_fastProbe;
+    if (!p.from || p.done) return;
+    const CommandResult scale = Call(thread, kGetTimeScale);
+    ++p.frames;
+    if (scale.ok && std::fabs(scale.Float() - kFastProbeScale) > 0.01f) ++p.framesSetBack;
+    Call(thread, kSetTimeScale, kFastProbeScale);
 }
 
 void ToolkitMatchTick(void* thread, uint32_t player, unsigned long now) {
