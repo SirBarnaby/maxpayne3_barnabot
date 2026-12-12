@@ -421,8 +421,12 @@ void MindStartLeg(void* thread, Member& member, uint32_t handle, const Spot& her
     // sight (situation 5: keep moving).
     const bool stepBurst = way == kWayStepBurst;
     const bool longGun = CarriesSniper(member) || KitOf(*member.weapon) == kRifle;
-    const bool ads = (!evading && longGun && !LabOption("noads") && member.lastDistance >= kAdsFrom && Dice(100) < (uint32_t)kAdsPct[member.skill - kSkills]) ||
-                     (tap && !standTap) || (steady && !unnoticed);
+    // (Not while it is being hit: a walk down the sights is a walk, and review 24 (r545c, r549c) saw bots lose whole trades
+    // that way: 36 of the film's slow rows in the 2 s before a hit were ADS legs. Hit, it runs and guns. Lab word adshit:
+    // the sights anyway.)
+    const bool hitNow = HitLately(member, now) && !LabOption("adshit");
+    const bool ads = !hitNow && ((!evading && longGun && !LabOption("noads") && member.lastDistance >= kAdsFrom && Dice(100) < (uint32_t)kAdsPct[member.skill - kSkills]) ||
+                                 (tap && !standTap) || (steady && !unnoticed));
     const bool sniperAims = ads && CarriesSniper(member) && member.foesSeen <= 1 && oldStand;
     if (ads) ++g.mi.adsLegs;
     const bool stand = LabOption("standfight") || (g.runAndStun && member.special) || unnoticed || sniperAims ||
@@ -1306,6 +1310,10 @@ void MindHit(void* thread, Member& member, uint32_t handle, unsigned long now) {
         }
         mi.whoHit = who;
         mi.whoHitUntil = now + kWhoHitMs;
+        if (mi.leg == kLegMove && mi.legKind == 'a' && now < mi.legUntil && !LabOption("adshit")) {  // (out of the sights at once)
+            mi.legUntil = 0;
+            if (++g.mi.adsCutByHit <= 40) Log("squad: mind: %s is hit walking down its sights and runs and guns instead (%d so far)", member.name, g.mi.adsCutByHit);
+        }
         MindTurnStart(thread, member, handle, who, now);
         const bool unseen = who != member.target || !member.lastClear;
         const bool busy = member.doing == Doing::Goal && member.skill - kSkills < 2;  // (the weakest stick to a mode's goal)
