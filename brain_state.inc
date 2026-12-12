@@ -30,6 +30,7 @@ struct Brain {
     bool watchKnown = false;
     int peekPhase = 0, peekSide = 1;  // peeking from a held angle: 0 waits, 1 steps out, 2 steps back (PeeksOut)
     bool holdLooked = false;          // the held angle's view was probed (BlindHold)
+    unsigned long holdEnds = 0;       // a still hold with nobody seen ends then (kHoldStillFromMs)
     unsigned long peekUntil = 0, peekNext = 0;
     Spot breakTo;                     // where it breaks off to
     const char* breakWhat = "";
@@ -106,6 +107,6 @@ struct BrainMatch {
     bool matchMeLogged = false;
     // For the summary.
     int judgedCount[kJudgedKinds] = {}, playCount[kPlayKinds] = {};
-    int ambushesSprung = 0, holdsSeen = 0, holdsHit = 0, breaksThere = 0, callouts = 0, claims = 0, aimOff = 0, vantagePoints = 0, vantages = 0, freeHolds = 0, postsLeftHit = 0, peeks = 0, peeksFound = 0, blindHolds = 0;
+    int ambushesSprung = 0, holdsSeen = 0, holdsHit = 0, breaksThere = 0, callouts = 0, claims = 0, aimOff = 0, vantagePoints = 0, vantages = 0, freeHolds = 0, postsLeftHit = 0, peeks = 0, peeksFound = 0, blindHolds = 0, holdsCut = 0;
     bool aimTried = false, aimWorks = false;
 };

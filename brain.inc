@@ -729,6 +729,8 @@ bool PeeksOut(void* thread, Member& member, uint32_t handle, const Spot& here, u
 // such holds are kept, as before.
 const float kViewAtLeast = 5.0f;
 const int kBlindHoldsLogged = 12;
+const unsigned long kHoldStillFromMs = 4000, kHoldStillMoreMs = 2500;
+const int kHoldsCutLogged = 40;
 const unsigned long kBlindPostMs = 120000;  // a strong position found blind is offered to nobody this long
 bool BlindHold(const Member& member, const Spot& here, const Spot& watch, const char* what) {
     if (LabOption("blindhold")) return false;
@@ -772,11 +774,25 @@ bool HoldsAngle(void* thread, Member& member, uint32_t handle, const Spot& here,
     }
     if (!b.holdLooked) {
         b.holdLooked = true;
+        b.holdEnds = now + kHoldStillFromMs + Dice(kHoldStillMoreMs);
         if (BlindHold(member, here, watch, "the angle it holds")) {
             b.holdsInRow = kHoldsInRowMost;  // (not held again against this opponent: it goes in, Judge)
             SetJudged(member, Judged::Commit, now);
             return false;
         }
+    }
+    // Crouched still with nobody seen, it gives the hold up after 4 to 6.5 s rather than 9 to 12 (kHoldMs): the longest
+    // filmed stops in r540c-r543c were such holds (Quinn 10.4 s, Rook 10.1 s, Marlowe 10.6 s, crouched, nobody in view),
+    // read as frozen in every review. Lab word longhold: the whole hold as before.
+    if (b.holdEnds && now >= b.holdEnds && b.peekPhase == 0 && !member.lastClear && !still && !LabOption("longhold")) {
+        if (++g.br.holdsCut <= kHoldsCutLogged)
+            Log("squad: %s gives up %s crouched with nobody in sight, %.1f s after it chose it", member.name,
+                b.judged == Judged::ThirdParty ? "its wait" : "the angle it holds", (float)(now - b.judgedAt) / 1000.0f);
+        b.holdEnds = 0;
+        b.holdsInRow = kHoldsInRowMost;
+        Uncrouch(thread, member, handle);
+        SetJudged(member, Judged::Commit, now);
+        return false;
     }
     Crouch(thread, member, handle);
     AimAt(thread, member, handle, watch, now);
@@ -905,7 +921,7 @@ bool BrainFight(void* thread, Member& member, uint32_t handle, const Spot& here,
         b.judgedAt = now ? now : 1;
         b.judgedHealth = member.health;
         b.holdAt = here;
-        b.peekPhase = 0, b.peekNext = 0, b.holdLooked = false;
+        b.peekPhase = 0, b.peekNext = 0, b.holdLooked = false, b.holdEnds = 0;
         if (judged == Judged::HoldAngle) {
             const int strong = ChooseStrong(member, here, &there, 15.0f, true, now);
             if (strong >= 0) b.holdAt = g.br.strong[strong].at, Claim(member, strong, now + 9000);
