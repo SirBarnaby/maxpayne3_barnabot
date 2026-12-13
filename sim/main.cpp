@@ -1,6 +1,8 @@
 // Max Payne 3 KEX stand-in game: one match of the logic library's bots in the stand-in world (sim.h).
 //
-// Usage: kexsim [--seconds N] [--level N] [--folder DIR] [--seed N] [--skill WORD] [words...]
+// Usage: kexsim [--seconds N] [--level N] [--folder DIR] [--seed N] [--skill WORD] [--frame-ms N] [--tick-ms N] [words...]
+// --frame-ms: the game's time step a frame (33); --tick-ms: the steps of the clock the logic reads (0: every ms; the
+// system's GetTickCount steps 15.6 ms, the lab's fastclock N times that).
 // The words are lab words, as the lab's file gives them ("bots7 trace longhold-a"): the logic library reads them
 // from MP3Kex.quiet in the folder, split words included (labsplit.cpp). The plugin log goes to <folder>/MP3Kex.full.log
 // and the trace (lab word trace) beside it, so tools/scorecard.py reads a stand-in run the way it reads a lab run.
@@ -27,7 +29,7 @@ bool HostLabOption(const char* word) { return sim::g_words.count(word) > 0; }
 }  // namespace kex
 
 int main(int argc, char** argv) {
-    int seconds = 600, level = 40, seed = 1;
+    int seconds = 600, level = 40, seed = 1, frameArg = 33, tickArg = 0;
     // The lab's own MP3Kex.ini asks for the hardest skill (r576c's settings line); the rest of it is the defaults.
     std::string skill = "newyorkminute";
     std::vector<std::string> words;
@@ -37,6 +39,8 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--seed") && i + 1 < argc) seed = atoi(argv[++i]);
         else if (!strcmp(argv[i], "--folder") && i + 1 < argc) sim::g_folder = std::string(argv[++i]) + "/";
         else if (!strcmp(argv[i], "--skill") && i + 1 < argc) skill = argv[++i];
+        else if (!strcmp(argv[i], "--frame-ms") && i + 1 < argc) frameArg = std::max(1, atoi(argv[++i]));
+        else if (!strcmp(argv[i], "--tick-ms") && i + 1 < argc) tickArg = std::max(0, atoi(argv[++i]));
         else words.emplace_back(argv[i]);
     }
     srand((unsigned)seed);
@@ -80,7 +84,7 @@ int main(int argc, char** argv) {
     human.handle = sim::g_world.human, human.name = "human", human.exists = true;
     // A frame every 33 ms (the lab's game draws 21-40 a second), the bots' work every 250 ms as the game's script tick
     // gives it (scripttick.cpp kWorkEveryMs; the lab's perf lines: "squad ... 3-4 a second").
-    const unsigned long frameMs = 33, workMs = 250;
+    const unsigned long frameMs = (unsigned long)frameArg, tickMs = (unsigned long)tickArg, workMs = 250;
     unsigned long workedAt = 0;
     bool spawnsRead = false;
     for (unsigned long t = 1000; t < 1000 + (unsigned long)seconds * 1000; t += frameMs) {
@@ -94,8 +98,9 @@ int main(int argc, char** argv) {
             spawnsRead = true;
         }
         sim::WorldFrame(frameMs / 1000.0f);
-        kex::SquadFrame(nullptr, t);
-        if (t - workedAt >= workMs) workedAt = t, kex::SquadWork(nullptr, t);
+        const unsigned long now = tickMs ? t / tickMs * tickMs : t;  // (the clock the logic reads)
+        kex::SquadFrame(nullptr, now);
+        if (now - workedAt >= workMs) workedAt = now, kex::SquadWork(nullptr, now);
     }
     kex::Log("sim: match over after %d s", seconds);
     kex::SquadSummary();
