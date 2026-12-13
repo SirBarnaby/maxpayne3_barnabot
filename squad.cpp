@@ -848,7 +848,10 @@ struct Member {
     Spot frozenSpot;
     unsigned long frozenAt = 0;
     unsigned long fellAt = 0;     // when it last fell through a hole in the map's floor (Floored)
-    unsigned long throwShiftFor = 0;  // the throw stay it has already moved off its spot in (ThrowShift)
+    unsigned long throwShiftFor = 0;  // the throw stay it moves off its spot in, when it last moved, how often, which side (ThrowShift)
+    unsigned long throwShiftAt = 0;
+    int throwShiftCount = 0;
+    float throwShiftTurn = 0;
     Spot hangSpot;                // ... where and when the last try was (tries at the same place go on to the next kind)
     unsigned long hangAt = 0;
     Spot putSpot;                 // where it was last put back (stuck check) and when: a body stuck there again is frozen
@@ -2536,9 +2539,9 @@ bool WalkRoute(void* thread, Member& member, uint32_t handle, const Spot& here, 
     // dropped by the game, and the bot stood 2 s by its route point until the circling rule sent it on (review 26:
     // Vega 3:00.2, 4:12.7, 4:49.3, Dutch 7:30.5, r594c log 364.3-367.0 "a place to wait from (0 m away)", crouch,
     // getting up, 2 s still). It is sent again at once. Lab word oldresend: it waits for the circling rule.
-    const bool lost = now - member.lastOrder >= kResendStillMs && !LabOption("oldresend") && Call(thread, kGetPedSpeed, handle).Float() < kRouteStillSpeed &&
+    const bool lost = member.lastOrder && now - member.lastOrder >= kResendStillMs && !LabOption("oldresend") && Call(thread, kGetPedSpeed, handle).Float() < kRouteStillSpeed &&
                       !Call(thread, kIsPedGettingUp, handle).Bool();
-    if (lost && ++g.routeResends <= 12)
+    if (lost && ++g.routeResends <= 60)
         Log("squad: %s stands still on its route %.1f s after its order and is sent again", member.name, (float)(now - member.lastOrder) / 1000.0f);
     if (lost) member.orderedCount = 0;  // (the point route is given again, not taken as standing)
     if (PointRoutes() && RouteRoom()) return OrderRoute(thread, member, handle, here, now);
@@ -3001,27 +3004,39 @@ bool StepAside(void* thread, Member& member, uint32_t handle, const Spot& here, 
 // throwstill: it waits on the spot as before.
 const float kThrowShift = 3.0f, kThrowShiftLeast = 2.0f;
 const unsigned long kThrowShiftAfterMs = 200;  // (the arm down first)
+// (One step left it standing aiming for the rest of the stay, 2 s and more: r602c Rook film 1:40.4-1:44.0. Once the
+// body has stopped it steps again, the other way first, like a player keeping its feet moving, while the stay has
+// kThrowShiftLeftMs left; at most kThrowShiftsMost steps.)
+const unsigned long kThrowShiftAgainMs = 900, kThrowShiftLeftMs = 900;
+const int kThrowShiftsMost = 3;
 bool ThrowShift(void* thread, Member& member, uint32_t handle, unsigned long now) {
-    if (LabOption("throwstill") || member.throwShiftFor == member.throwStayUntil) return false;
-    member.throwShiftFor = member.throwStayUntil;
+    if (LabOption("throwstill")) return false;
+    if (member.throwShiftFor != member.throwStayUntil) member.throwShiftFor = member.throwStayUntil, member.throwShiftCount = 0;
+    if (member.throwShiftCount >= kThrowShiftsMost || member.throwStayUntil - now < kThrowShiftLeftMs) return false;
+    if (member.throwShiftCount && (now - member.throwShiftAt < kThrowShiftAgainMs || Call(thread, kGetPedSpeed, handle).Float() >= kRouteStillSpeed)) return false;
+    member.throwShiftAt = now;
+    ++member.throwShiftCount;
     const uint32_t targetHandle = member.target == kSlots ? 0 : BridgeSlotHandle(member.target);
     if (!targetHandle) return false;
     const Spot here = Where(thread, handle);
     const float toward = std::atan2(-(member.grenadePlace.x - here.x), member.grenadePlace.y - here.y);
-    const float turns[] = {1.5708f, -1.5708f, 2.3562f, -2.3562f};  // (sides first, then slant back: never toward it)
-    float bestRoom = 0, bestAngle = 0;
+    const float side = member.throwShiftCount > 1 ? -member.throwShiftTurn : 1.5708f;
+    const float turns[] = {side, -side, side > 0 ? 2.3562f : -2.3562f, side > 0 ? -2.3562f : 2.3562f};  // (sides first, then slant back: never toward it)
+    float bestRoom = 0, bestTurn = 0;
     for (const float turn : turns) {
         const float room = RoomToward(here, toward + turn, kThrowShift + 0.5f);
-        if (room > bestRoom + 0.2f) bestRoom = room, bestAngle = toward + turn;
+        if (room > bestRoom + 0.2f) bestRoom = room, bestTurn = turn;
     }
     if (bestRoom < kThrowShiftLeast) return false;
-    const float step = std::min(kThrowShift, bestRoom - 0.5f);
+    member.throwShiftTurn = bestTurn > 0 ? 1.5708f : -1.5708f;
+    const float step = std::min(kThrowShift, bestRoom - 0.5f), bestAngle = toward + bestTurn;
     const Spot to{here.x - std::sin(bestAngle) * step, here.y + std::cos(bestAngle) * step, here.z};
     Call(thread, kTaskGoToCoordWhileAimingAtPed, handle, to.x, to.y, to.z, targetHandle, 3, 1, 0.5f, 0, 1, 0);
     member.lastOrder = now;
     member.legSince = member.standSince = member.moveSince = now;
-    if (++g.throwShifts <= kThrowStaysLogged)
-        Log("squad: %s moves %.1f m off the spot it threw from, gun up, %.1f s until its grenade goes off", member.name, step, (float)(member.throwStayUntil - now) / 1000.0f);
+    if (++g.throwShifts <= 3 * kThrowStaysLogged)
+        Log("squad: %s moves %.1f m off the spot it threw from (step %d), gun up, %.1f s until its grenade goes off", member.name, step, member.throwShiftCount,
+            (float)(member.throwStayUntil - now) / 1000.0f);
     return true;
 }
 
