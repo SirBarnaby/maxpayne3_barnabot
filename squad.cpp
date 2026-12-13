@@ -417,7 +417,6 @@ const float kStairRise = 0.6f;
 // its way: it does not answer orders, and is cut out of what it is doing.
 const float kNotTurned = 60.0f, kNotMovingSpeed = 0.2f;
 const unsigned long kCirclesMs = 2000, kNearForgetMs = 1000;
-const unsigned long kResendStillMs = 700;  // a body on a route still this long after its order has lost it (WalkRoute)
 const float kRouteStillSpeed = 0.2f;
 const unsigned long kLinkShutMs = 120000;  // a level link that was walked before and cannot be walked now: out of routes this long
 // Routes on the nav data (nav.h, PlanRoute): how much more a metre of open ground costs with an opponent about (calm:
@@ -989,7 +988,7 @@ struct Squad {
     int engages = 0;  // fights taken on at sight before hiding, cover or holding (Engages)
     int trapsLeft = 0;  // dead ends a bot found by its stops and left (Trapped)
     bool hitLog = false;  // lab word hitlog (set beside fireLog)
-    int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, throwStaysFought = 0, climbsGivenUp = 0, climbsSkipped = 0, frozenLogs = 0, frozenFalls = 0, hangTries = 0, stillTries = 0, stuckBodiesEnded = 0, holesShut = 0, throwShifts = 0, routeResends = 0, outgunned = 0, openRuns = 0, gunLinesGivenUp = 0, badStartsSkipped = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
+    int upAsked = 0, gunLinesBlocked = 0, throwStaysCut = 0, throwStaysFought = 0, climbsGivenUp = 0, climbsSkipped = 0, frozenLogs = 0, frozenFalls = 0, hangTries = 0, stillTries = 0, stuckBodiesEnded = 0, holesShut = 0, throwShifts = 0, outgunned = 0, openRuns = 0, gunLinesGivenUp = 0, badStartsSkipped = 0;  // knocked-over bodies the game was asked to stand up; shots held for a blocked line;
                                                               // throws whose stay a hit ended
     Spot holes[kHolesKept];  // the last holes in the map's floor bodies fell through, and until when they are kept
     unsigned long holesUntil[kHolesKept] = {};
@@ -2535,15 +2534,6 @@ bool WalkRoute(void* thread, Member& member, uint32_t handle, const Spot& here, 
         if (++member.routeNext >= member.routeCount) return false;
     }
     member.nearSeen = now;
-    // A body that stands still with its order given a while ago lost it: an order given as it crouched or got up is
-    // dropped by the game, and the bot stood 2 s by its route point until the circling rule sent it on (review 26:
-    // Vega 3:00.2, 4:12.7, 4:49.3, Dutch 7:30.5, r594c log 364.3-367.0 "a place to wait from (0 m away)", crouch,
-    // getting up, 2 s still). It is sent again at once. Lab word oldresend: it waits for the circling rule.
-    const bool lost = member.lastOrder && now - member.lastOrder >= kResendStillMs && !LabOption("oldresend") && Call(thread, kGetPedSpeed, handle).Float() < kRouteStillSpeed &&
-                      !Call(thread, kIsPedGettingUp, handle).Bool();
-    if (lost && ++g.routeResends <= 60)
-        Log("squad: %s stands still on its route %.1f s after its order and is sent again", member.name, (float)(now - member.lastOrder) / 1000.0f);
-    if (lost) member.orderedCount = 0;  // (the point route is given again, not taken as standing)
     if (PointRoutes() && RouteRoom()) return OrderRoute(thread, member, handle, here, now);
     int leg = member.routeNext;
     for (; leg + 1 < member.routeCount && !member.careful; ++leg) {
@@ -2555,7 +2545,7 @@ bool WalkRoute(void* thread, Member& member, uint32_t handle, const Spot& here, 
     }
     // On its way: a new order only when the bot can now be sent farther than before. Near a bend the next points
     // come into line, so the bot is sent on before it slows down to stop at the bend.
-    if (!lost && member.routeLeg >= member.routeNext && now - member.lastOrder < kChaseAgainMs && leg <= member.routeLeg) return true;
+    if (member.routeLeg >= member.routeNext && now - member.lastOrder < kChaseAgainMs && leg <= member.routeLeg) return true;
     Spot to = member.routeAt[leg];
     member.toward = member.route[leg];
     member.towardAt = now;
@@ -2565,7 +2555,7 @@ bool WalkRoute(void* thread, Member& member, uint32_t handle, const Spot& here, 
         to.x += (to.x - here.x) / flat * kPastStairEnd;
         to.y += (to.y - here.y) / flat * kPastStairEnd;
     }
-    if (!lost && JustSentStraightTo(member.slot, to.x, to.y, to.z, now, kChaseAgainMs)) {
+    if (JustSentStraightTo(member.slot, to.x, to.y, to.z, now, kChaseAgainMs)) {
         member.routeLeg = leg;
         member.routeEnd = false;
         return true;

@@ -730,6 +730,7 @@ bool PeeksOut(void* thread, Member& member, uint32_t handle, const Spot& here, u
 const float kViewAtLeast = 5.0f;
 const int kBlindHoldsLogged = 12;
 const unsigned long kHoldStillFromMs = 4000, kHoldStillMoreMs = 2500;
+const float kPostTooNear = 3.0f;  // a strong position this near where it stands is passed over (BrainPost)
 const int kHoldsCutLogged = 40;
 const unsigned long kBlindPostMs = 120000;  // a strong position found blind is offered to nobody this long
 bool BlindHold(const Member& member, const Spot& here, const Spot& watch, const char* what) {
@@ -1440,6 +1441,16 @@ bool BrainIdle(void* thread, Member& member, uint32_t handle, const Spot& here, 
         if (index < 0) {
             b.postBurnt = -1;  // (no other place near: in a while the known one will do again)
             b.postNotBefore = now + kVantageAgainMs;  // (none free near by: no new search, and its floor probes, at every thought)
+            return false;
+        }
+        // (A strong position where it already stands is no move: after its kill at 20 m r594c Dutch "goes for a strong
+        // position to hold (1 m away)" and stood 4.6 s in the open aiming at an empty yard (review 26: film 7:59-8:03, log
+        // 662.8-667.4). In a game of every player for themselves one within kPostTooNear is passed over. Lab word nearpost:
+        // taken as before.)
+        if (!keepsPost && Between(here, g.br.strong[index].at) < kPostTooNear && !LabOption("nearpost")) {
+            if (++g.br.postsTooNear <= kHoldsCutLogged)
+                Log("squad: %s passes over a strong position %.1f m from where it stands", member.name, Between(here, g.br.strong[index].at));
+            b.postNotBefore = now + kVantageAgainMs;
             return false;
         }
         b.post = index;
