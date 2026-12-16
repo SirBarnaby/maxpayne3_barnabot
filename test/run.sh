@@ -25,7 +25,7 @@ done
 for tool in nav_build nav_room survey_map trace_score scorecard ab review_kit; do
   if out="$(python3 ../tools/$tool.py --selftest 2>&1)"; then echo "$tool: ${out%%$'\n'*}"; else echo "$tool: FAILED"; echo "$out" | tail -5; failed=1; fi
 done
-for check in lab_gate_test gun_rules_test quit_rules_test play_rules_test; do
+for check in lab_gate_test gun_rules_test quit_rules_test play_rules_test style_rules_test; do
   if out="$(python3 $check.py 2>&1)"; then echo "${out##*$'\n'}"; else echo "$out" | tail -8; failed=1; fi
 done
 # The stand-in game (sim/): the bots' logic runs a 2-minute match in under a second; it must end and see kills.

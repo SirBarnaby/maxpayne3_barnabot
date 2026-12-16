@@ -690,6 +690,7 @@ enum class Doing { Nothing, Exploring, ClosingIn, Walking, Trail, Straight, Shoo
 #include "modes_state.inc"
 #include "damage_state.inc"
 #include "mind_state.inc"
+#include "style_state.inc"
 
 struct Member {
     uint32_t slot = 0;
@@ -900,6 +901,7 @@ struct Member {
     Modes md;                       // its hero look and last stand (modes.inc)
     Damage dm;                      // what it lost lately (damage.inc)
     Mind mi;                        // how it fights and moves (mind.inc)
+    StyleState st;                  // the style that drives it, lab words style1..4 (style.inc)
     unsigned long backAt = 0;       // Away: another bot comes into its slot then
     unsigned long quitSince = 0;    // it has said it leaves in a huff (0: it has not); tried until it is out
 };
@@ -1034,6 +1036,7 @@ struct Squad {
     BrainMatch br;             // the team brain's side of the match (brain.inc)
     ModesMatch md;             // the modes' side of the match (modes.inc)
     DamageMatch dm;            // hits to bots in this match (damage.inc)
+    StyleMatch st;             // the styles' side of the match (style.inc)
     MindMatch mi;              // how the bots fought and moved (mind.inc)
     // Native finish (batch 5). Vendettas: who killed whom how often in this match; the slot each bot has a Vendetta
     // on (-1 none) and one it is about to declare (and when); the human's own Vendetta as last read.
@@ -1379,6 +1382,8 @@ int WeaponTakenBy(const Member& member, int index) {
 const Weapon* WeaponWanted(const Member& member) {
     const int others = kWeaponCount - 1, place = (int)(&member - g.members);
     if (LabOption("startweapon")) return &kWeapons[0];
+    // (Lab word onegun: every bot carries the AK-47, so the four styles of style.inc are seen with one gun.)
+    if (LabOption("onegun")) return &kWeapons[2];
     int kit = member.kit != kAnyKit ? member.kit : member.traits->kit;
     if (member.skill - kSkills < 2 && member.kit == kAnyKit && kit != kPistol) kit = place % 2 ? kPistol : kSmg;
     const bool any = kit == kAnyKit || LabOption("anykit");
@@ -1509,6 +1514,11 @@ void NewBody(void* thread, Member& member, uint32_t handle, unsigned long now) {
     member.lastThink = now - (member.slot & 1 ? kThinkEveryMs / 2 : 0);
     member.thinkAt = now + kArmSoonestMs;
     member.mi = Mind{};
+    {  // (its style stays told once a match)
+        const bool told = member.st.told;
+        member.st = StyleState{};
+        member.st.told = told;
+    }
 }
 
 // The body's relationship group: its team's, or its own where everybody fights everybody (a free-for-all, and
@@ -4956,6 +4966,7 @@ bool Hides(void* thread, Member& member, uint32_t handle, const Spot& here, uint
 #include "modes.inc"
 #include "mind.inc"
 #include "cover.inc"
+#include "style.inc"
 #include "spectate.inc"
 #include "trace.inc"
 
@@ -5332,6 +5343,10 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     if (MindOn()) MindEntry(member, target, now), MindSaw(thread, member, target, now);
     if (!g.learn) ToolkitBurst(thread, member, handle, here, target, now), ToolkitSideSwap(thread, member, handle, target, now);
     ThinkMark(member, "the senses");
+    // (Lab words style1..style4, stylemix: one of four bot logics takes the fight and drives the body through the pad;
+    // Think goes on only to close in on one it does not see. style.inc.)
+    if (StyleThink(thread, member, handle, here, target, now)) return;
+    const bool styled = member.st.style != kStyleNone;
     // (An objective player goes for its mode's goal and fights only who is upon it.)
     const bool minds = target != kSlots && !(PersonaOf(member) == Persona::Objective && member.traits != &kTraits[0] && member.lastDistance > kObjectiveFights);
     if (!g.deathmatch && !g.learn && now >= member.noGoalUntil && PlayGoal(thread, member, handle, here, minds, now)) return;
@@ -5346,7 +5361,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     // closing in as it fires: it no longer runs at them with its gun down until it is near enough to stand and shoot.
     const float firesWithin = MindOn() && !Classic("oldrange") ? std::max(standsWithin, member.weapon->range * member.tk.rangeTimes) : standsWithin;
     const bool fights = answers || Engages(member, target, firesWithin, now);
-    if (!answers && BackOff(thread, member, handle, here, target, now)) return;
+    if (!answers && !styled && BackOff(thread, member, handle, here, target, now)) return;
     if (g.runAndStun && !member.special && target != kSlots && RunFromStunner(thread, member, handle, here, target, now)) return;
     if (target == kSlots || now >= member.hideUntil + 1000) {
         if (member.hideUntil || member.ducked) StandUp(thread, member, handle);
@@ -5372,13 +5387,13 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     member.exploringSince = 0;
     if (member.lastClear) member.lastClearAt = now, member.lastClearWhom = target;
     // Hit from where it was not looking: it turns on them (mind.inc).
-    if (MindOn() && (MindFlick(thread, member, handle, here, target, now) || MindSpraying(member, targetHandle, now))) {
+    if (MindOn() && !styled && (MindFlick(thread, member, handle, here, target, now) || MindSpraying(member, targetHandle, now))) {
         member.doing = Doing::Shooting;
         member.target = target;
         return;
     }
     // Under fire from some way off: a shootdodge (dive.inc) or a roll out of the line of fire (toolkit.inc).
-    if (ToolkitDive(thread, member, handle, here, targetHandle, now) || ToolkitRoll(thread, member, handle, here, targetHandle, now)) {
+    if (!styled && (ToolkitDive(thread, member, handle, here, targetHandle, now) || ToolkitRoll(thread, member, handle, here, targetHandle, now))) {
         member.doing = Doing::Shooting;
         member.target = target;
         return;
@@ -5407,7 +5422,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     // the gun quiet, before it went for cover. Lab word oldoutgun: the gap as before.)
     const bool outgunned = member.dm.hitAt && now - member.dm.hitAt < kOutgunnedHitMs && member.mi.whoHit == target &&
                            member.lastDistance > firesWithin * kAnswerReachTimes && !LabOption("oldoutgun");
-    if (!fights && !g.runAndStun && member.lastClear && member.lastDistance > firesWithin && member.lastDistance >= kCoverFightFrom &&
+    if (!fights && !styled && !g.runAndStun && member.lastClear && member.lastDistance > firesWithin && member.lastDistance >= kCoverFightFrom &&
         now - member.openRunAt >= (outgunned ? kOutgunnedGapMs : kOpenRunGapMs) && !member.hideUntil && !LabOption("openrun") &&
         (outgunned || Call(thread, kHasPedClearLosToPed, targetHandle, handle).Bool())) {
         if (outgunned && ++g.outgunned <= kOpenRunsLogged)
@@ -5421,15 +5436,15 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
                 (unsigned)target, member.lastDistance, firesWithin);
         }
     }
-    if (Hides(thread, member, handle, here, target, targetHandle, now) ||
-        (!g.runAndStun && !fights && GoesToHide(thread, member, handle, here, target, targetHandle, now))) {
+    if (!styled && (Hides(thread, member, handle, here, target, targetHandle, now) ||
+        (!g.runAndStun && !fights && GoesToHide(thread, member, handle, here, target, targetHandle, now)))) {
         ToolkitStand(thread, member, handle);
         member.doing = Doing::Shooting;
         member.target = target;
         return;
     }
     ThinkMark(member, "hiding");
-    if (!(g.runAndStun) && !nativeFirst && !fights && TakeCover(thread, member, handle, here, targetHandle, now)) {
+    if (!(g.runAndStun) && !styled && !nativeFirst && !fights && TakeCover(thread, member, handle, here, targetHandle, now)) {
         ToolkitStand(thread, member, handle);
         member.doing = Doing::Shooting;
         member.target = target;
@@ -5439,7 +5454,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
 
     // How it takes this fight (brain.inc): holding an angle, waiting, breaking off and lying in wait are the brain's.
     ThinkMark(member, "the cover task");
-    if (!fights && BrainFight(thread, member, handle, here, target, targetHandle, now)) return;
+    if (!styled && !fights && BrainFight(thread, member, handle, here, target, targetHandle, now)) return;
     ThinkMark(member, "the brain's fight");
 
     // Shoot or close in?
@@ -5452,6 +5467,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     const float answersWithin = (answers && !LabOption("oldanswer")) || !LabOption("nearfire") ? firesWithin * kAnswerReachTimes : firesWithin;
     bool shoot = member.lastClear && member.lastDistance <= answersWithin;
     if (!shoot && wasShooting && now - member.lastClearAt < kLostSightMs && member.lastDistance <= firesWithin + kShootSlack) shoot = true;
+    if (styled) shoot = false;  // (its style fights; Think only closes in: style.inc)
 
     // Shooting that hurts nobody (the target stands behind a railing, or too far for this bot's aim) must not go on
     // for ever: after a while the bot pushes closer for a few seconds, then shoots again.
@@ -6266,6 +6282,7 @@ void Summary() {
     g.summed = true;
     TraceClose("the match was summed up", g.lastWork);
     CareerMatchEnd();
+    StyleSummary();
     if (g.moves) {
         Log("squad: shoot-outs of that match: %d move(s) between bursts, %.0f m in all; %d got the bot nowhere, during %d the opponent lost health, in %d the bot was seen firing, %d time(s) there was no room to move%s",
             g.moves, g.movedMetres, g.movesNowhere, g.movesThatHurt, g.movesFired, g.movesNoRoom, g.movePlain ? "; plain walks were used" : "");
@@ -6343,6 +6360,7 @@ void SquadFrame(void* thread, unsigned long now) {
     TraceFrame(thread, now);
     CarryFrame(thread, now);
     MindFrame(thread, now);
+    StyleFrame(thread, now);
     SpectateFrame(thread, now);
 }
 

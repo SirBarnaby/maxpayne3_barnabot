@@ -661,7 +661,7 @@ void StartBurst(void* thread, Member& member, uint32_t handle, const Spot& here,
             }
             break;
         case Burst::TriggerHappy: {
-            const bool lend = level >= 2 && !member.special && Call(thread, kHasWeaponLoaded, kHappyGun).Bool();
+            const bool lend = level >= 2 && !member.special && !LabOption("onegun") && Call(thread, kHasWeaponLoaded, kHappyGun).Bool();
             kit.sureUntil = until;
             if (lend) {
                 kit.ownWeapon = member.weapon;
@@ -764,7 +764,8 @@ void ToolkitBurst(void* thread, Member& member, uint32_t handle, const Spot& her
     // (A Burst that helps it shoot, only in a gunfight under way: its fight leg running, the opponent within its gun's
     // reach. Blind review 21, r515c: Trigger Happy with nobody in view and then no shot (Calla 5:51.6, 7:03.8; Vega
     // 2:48). Lab word oldburst: any opponent in its line of sight.)
-    const bool shooting = fight && (LabOption("oldburst") || (member.mi.leg != kLegNone && member.lastDistance <= member.weapon->range));
+    const bool shooting = fight && (LabOption("oldburst") || (member.mi.leg != kLegNone && member.lastDistance <= member.weapon->range) ||
+                                         (member.st.fight && member.lastDistance <= member.weapon->range));
     bool wants = false, urgent = false;
     switch (kit.burst) {
         case Burst::BulletTime:

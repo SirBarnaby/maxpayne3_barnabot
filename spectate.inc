@@ -40,6 +40,9 @@ void SpectateLeftover() {
     if (!g_spec.film[0]) LabRequest(L"MP3Kex.film", nullptr);
 }
 bool Spectating() { return g.humanOut && LabOption("spectate"); }
+// (Under a style word, style.inc: ten pictures a game second, and the camera moves on every minute.)
+unsigned long SpecFrameMs() { return StyleWords() ? kSpecStyleFrameMs : kSpecFrameMs; }
+unsigned long SpecSwitchMs() { return StyleWords() ? kSpecStyleSwitchMs : kSpecSwitchMs; }
 
 Spot SpecLerp(const Spot& a, const Spot& b, float k) { return Spot{a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, a.z + (b.z - a.z) * k}; }
 
@@ -82,10 +85,10 @@ void SpecFilmStart(unsigned long now) {
     g_spec.thought = _wfopen(file, L"wb");
     if (g_spec.thought) fputs("time s | player | doing | thought stops after | last order, s ago | target, m, in line | fight leg (a ADS, r run and gun, s strafe, e evade, w shoot-move, b burst), s left | quiet gun looks since the last line (v no sight, r reload, g body not facing, k leg or pause, f not fighting, l line blocked, w gun off the aim, t the gun's rate)\n", g_spec.thought);
     char request[64];
-    snprintf(request, sizeof request, "%s %lu", g_spec.film, kSpecFrameMs);
+    snprintf(request, sizeof request, "%s %lu", g_spec.film, SpecFrameMs());
     LabRequest(L"MP3Kex.film", request);
     g_spec.filmSince = now ? now : 1;
-    Log("squad: spectate: film %s, a picture every %lu ms and a match line every %lu ms", g_spec.film, kSpecFrameMs, kSpecSampleMs);
+    Log("squad: spectate: film %s, a picture every %lu ms and a match line every %lu ms", g_spec.film, SpecFrameMs(), kSpecSampleMs);
 }
 
 // The next bot to follow: the one after the last in the squad's order that has a living body. In a split match it is
@@ -94,19 +97,37 @@ void SpecFilmStart(unsigned long now) {
 bool SpecPickNext(void* thread, unsigned long now) {
     const int armNow = g_spec.index >= 0 && g_spec.index < g.count ? LabFirstSplitArm(g.members[g_spec.index].slot) : -1;
     int pick = -1;
-    for (int step = 1; step <= g.count; ++step) {
-        const int i = (g_spec.index + step + g.count) % g.count;
-        if (g.members[i].step != Step::Fighting || !Living(thread, BridgeSlotHandle(g.members[i].slot))) continue;
-        if (pick < 0) pick = i;
-        if (armNow < 0 || LabFirstSplitArm(g.members[i].slot) != armNow) {
-            pick = i;
-            break;
+    // (Under a style word: a bot in a fight first; under stylemix one of the next style in turn, so the film holds all
+    // four styles.)
+    const bool styles = StyleWords();
+    if (styles) {
+        const int styleNow = g_spec.index >= 0 && g_spec.index < g.count ? g.members[g_spec.index].st.style : kStyleNone;
+        const int wantStyle = StyleWord() == kStyleCount ? styleNow % 4 + 1 : kStyleNone;
+        int best = -1;
+        for (int step = 1; step <= g.count; ++step) {
+            const int i = (g_spec.index + step + g.count) % g.count;
+            const Member& one = g.members[i];
+            if (one.step != Step::Fighting || !Living(thread, BridgeSlotHandle(one.slot))) continue;
+            const int score = (wantStyle && StyleOf(one) == wantStyle ? 4 : 0) + (one.st.fight ? 2 : 0) + (one.target != kSlots ? 1 : 0);
+            if (score > best) best = score, pick = i;
+        }
+    } else {
+        for (int step = 1; step <= g.count; ++step) {
+            const int i = (g_spec.index + step + g.count) % g.count;
+            if (g.members[i].step != Step::Fighting || !Living(thread, BridgeSlotHandle(g.members[i].slot))) continue;
+            if (pick < 0) pick = i;
+            if (armNow < 0 || LabFirstSplitArm(g.members[i].slot) != armNow) {
+                pick = i;
+                break;
+            }
         }
     }
     if (pick < 0) return false;
     if (g_spec.index >= 0) ++g_spec.switches;
     g_spec.index = pick, g_spec.since = now, g_spec.eased = false, g_spec.health = -1;
-    Log("squad: spectate: the camera follows %s", g.members[pick].name);
+    const int style = StyleOf(g.members[pick]);
+    if (styles) Log("squad: spectate: the camera follows %s (style %d, %s)", g.members[pick].name, style, kStyleNames[style]);
+    else Log("squad: spectate: the camera follows %s", g.members[pick].name);
     return true;
 }
 
@@ -173,7 +194,7 @@ void SpectateTick(void* thread, uint32_t player, unsigned long now) {
     if (!Spectating()) return;
     SpecHuman(thread, player, now);
     if (ShowcaseMenuUp(thread, now)) return;
-    const bool due = g_spec.index < 0 || g_spec.index >= g.count || now - g_spec.since >= kSpecSwitchMs;
+    const bool due = g_spec.index < 0 || g_spec.index >= g.count || now - g_spec.since >= SpecSwitchMs();
     if (due && !SpecPickNext(thread, now)) return;
     SpecFilmStart(now);
     if (!g_spec.log || now - g_spec.sampleAt < kSpecSampleMs) return;

@@ -1208,6 +1208,7 @@ void MindFrame(void* thread, unsigned long now) {
             const uint32_t watched = BridgeSlotHandle(member.slot);
             if (watched && Living(thread, watched)) MindTurnWatch(thread, member, watched, now);
         }
+        if (member.st.fight) continue;  // (a style drives it: style.inc PadGun fires its gun)
         if (mi.leg == kLegNone || member.doing != Doing::Shooting) {
             if (member.target != kSlots && member.lastClear && member.health > 0) {
                 Held(mi, kHeldNotFighting);
