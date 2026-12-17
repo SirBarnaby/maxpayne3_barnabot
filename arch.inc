@@ -898,14 +898,14 @@ void PlayerFrame(void* thread, Member& member, uint32_t handle, unsigned long no
     if (fresh) {  // (a new fight: the crosshair is where the body faces)
         const CommandResult facing = Call(thread, kGetPedHeading, handle);
         ar.view = facing.ok && std::isfinite(facing.Float()) ? facing.Float() : 0.0f;
-        ar.viewRate = 0, ar.trackCount = 0, ar.trigger = false;
+        ar.viewRate = 0, ar.trackCount = 0, ar.trigger = false, ar.seeAt = 0;
     }
     const unsigned long ms = fresh ? 0 : now - was;
     ar.viewAt = now ? now : 1;
     st.holdFire = true;
     const uint32_t whom = st.aimWhom;
     if (!whom || !Living(thread, whom)) return;
-    if (whom != ar.trackWhom) ar.trackWhom = whom, ar.trackCount = 0;
+    if (whom != ar.trackWhom) ar.trackWhom = whom, ar.trackCount = 0, ar.seeAt = 0;
     const Spot here = Where(thread, handle), there = Where(thread, whom);
     ar.track[ar.trackNext] = {now, there.x, there.y};
     ar.trackNext = (ar.trackNext + 1) % kPlayerTrackMost;
@@ -915,7 +915,10 @@ void PlayerFrame(void* thread, Member& member, uint32_t handle, unsigned long no
     PlayerSpring(ar.view, ar.viewRate, HeadingTo(here, aim), (float)ms / 1000.0f);
     const float d = BetweenFlat(here, there);
     const bool onAim = AngleOff(ar.view, HeadingTo(here, there)) <= 4.0f + 30.0f / std::max(d, 1.0f);
-    const bool sees = member.lastClear && ar.lateSees;
+    // (Its eyes on them a reaction long, timed to the frame: a thought apart would add up to a whole thought to it.)
+    if (!member.lastClear) ar.seeAt = 0;
+    else if (!ar.seeAt) ar.seeAt = now ? now : 1;
+    const bool sees = ar.seeAt && now - ar.seeAt >= ar.lagMs;
     PlayerTrigger(ar, onAim && sees, d, now);
     st.holdFire = !ar.trigger;
     if (member.lastClear) {
@@ -995,7 +998,6 @@ void PlayerThink(ArchCtx& c) {
     PlayerSee(ar, seen);
     ar.lagMs = c.dry ? 220 : ToolkitReactMs(*c.member, false, now);
     const ArchPercept& late = *PlayerLate(ar, now, ar.lagMs);
-    ar.lateSees = (late.s.facts & kAfSee) != 0;
     if (!c.dry) g.ar.lagSum += now - late.at, ++g.ar.lagCount;
     int habit = PlayerHabitNow(ar, late.s.facts, now);
     bool pick = habit != ar.habit || ar.over || ar.skill == kSkNone || (habit == kHabitReload && ar.skill != PlayerSkillFor(habit, late.s));

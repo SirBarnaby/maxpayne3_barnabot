@@ -90,7 +90,7 @@ struct ArchState {
     // last frame) and the opponent's places for it (a ring), its trigger (pressed, until), its last evade.
     ArchPercept seen[kPlayerSeenMost];
     int seenNext = 0, seenCount = 0;
-    bool lateSees = false;     // the percept its mind acts on (a reaction old) had its opponent in its line of fire
+    unsigned long seeAt = 0;   // since when its line of fire to the one it aims at is clear (0: not now), for its trigger
     int habit = 0, trades = 0;
     unsigned long evadeAt = 0, throwAt = 0;
     float view = 0, viewRate = 0;
