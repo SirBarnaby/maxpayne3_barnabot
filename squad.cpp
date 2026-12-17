@@ -691,6 +691,7 @@ enum class Doing { Nothing, Exploring, ClosingIn, Walking, Trail, Straight, Shoo
 #include "damage_state.inc"
 #include "mind_state.inc"
 #include "style_state.inc"
+#include "arch_state.inc"
 
 struct Member {
     uint32_t slot = 0;
@@ -902,6 +903,7 @@ struct Member {
     Damage dm;                      // what it lost lately (damage.inc)
     Mind mi;                        // how it fights and moves (mind.inc)
     StyleState st;                  // the style that drives it, lab words style1..4 (style.inc)
+    ArchState ar;                   // ... and the mind of an architecture, lab words arch1..4 (arch.inc)
     unsigned long backAt = 0;       // Away: another bot comes into its slot then
     unsigned long quitSince = 0;    // it has said it leaves in a huff (0: it has not); tried until it is out
 };
@@ -1037,6 +1039,7 @@ struct Squad {
     ModesMatch md;             // the modes' side of the match (modes.inc)
     DamageMatch dm;            // hits to bots in this match (damage.inc)
     StyleMatch st;             // the styles' side of the match (style.inc)
+    ArchMatch ar;              // the architectures' side of the match (arch.inc)
     MindMatch mi;              // how the bots fought and moved (mind.inc)
     // Native finish (batch 5). Vendettas: who killed whom how often in this match; the slot each bot has a Vendetta
     // on (-1 none) and one it is about to declare (and when); the human's own Vendetta as last read.
@@ -1518,6 +1521,7 @@ void NewBody(void* thread, Member& member, uint32_t handle, unsigned long now) {
         const bool told = member.st.told;
         member.st = StyleState{};
         member.st.told = told;
+        member.ar = ArchState{};
     }
 }
 
@@ -4972,6 +4976,7 @@ bool Hides(void* thread, Member& member, uint32_t handle, const Spot& here, uint
 #include "mind.inc"
 #include "cover.inc"
 #include "style.inc"
+#include "arch.inc"
 #include "spectate.inc"
 #include "trace.inc"
 
@@ -5353,7 +5358,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     // (Lab words style1..style4, stylemix: one of four bot logics takes the fight and drives the body through the pad;
     // Think goes on only to close in on one it does not see. style.inc.)
     if (StyleThink(thread, member, handle, here, target, now)) return;
-    const bool styled = member.st.style != kStyleNone;
+    const bool styled = member.st.style != kStyleNone, arched = IsArch(member.st.style);
     // (An objective player goes for its mode's goal and fights only who is upon it.)
     const bool minds = target != kSlots && !(PersonaOf(member) == Persona::Objective && member.traits != &kTraits[0] && member.lastDistance > kObjectiveFights);
     if (!g.deathmatch && !g.learn && now >= member.noGoalUntil && PlayGoal(thread, member, handle, here, minds, now)) return;
@@ -5406,7 +5411,8 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         return;
     }
     ThinkMark(member, "the flick, dive and roll");
-    if (ThrowGrenade(thread, member, handle, here, target, targetHandle, now)) {
+    // (An architecture throws its own grenades: arch.inc.)
+    if (!arched && ThrowGrenade(thread, member, handle, here, target, targetHandle, now)) {
         ToolkitStand(thread, member, handle);
         return;
     }

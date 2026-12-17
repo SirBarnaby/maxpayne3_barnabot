@@ -40,11 +40,20 @@ void SpectateLeftover() {
     if (!g_spec.film[0]) LabRequest(L"MP3Kex.film", nullptr);
 }
 bool Spectating() { return g.humanOut && LabOption("spectate"); }
-// (Under a style word, style.inc: ten pictures a game second, and the camera moves on every minute.)
+// (Under a style word, style.inc: ten pictures a game second, and the camera moves on every minute; under an arch word,
+// arch.inc, long enough for a clip of a minute and a half of one bot.)
 unsigned long SpecFrameMs() { return StyleWords() ? kSpecStyleFrameMs : kSpecFrameMs; }
-unsigned long SpecSwitchMs() { return StyleWords() ? kSpecStyleSwitchMs : kSpecSwitchMs; }
+unsigned long SpecSwitchMs() {
+    const int word = StyleWord();
+    if (word == kArchMix) return kSpecArchMixSwitchMs;
+    if (IsArch(word)) return kSpecArchSwitchMs;
+    return StyleWords() ? kSpecStyleSwitchMs : kSpecSwitchMs;
+}
 
 Spot SpecLerp(const Spot& a, const Spot& b, float k) { return Spot{a.x + (b.x - a.x) * k, a.y + (b.y - a.y) * k, a.z + (b.z - a.z) * k}; }
+
+// Whether the camera follows this bot (arch.inc logs all its decisions).
+bool SpecFollows(const Member& member) { return g_spec.index >= 0 && g_spec.index < g.count && &g.members[g_spec.index] == &member; }
 
 // An event of a bot, for the followed bot's next line of the match log (game words only).
 void SpecEvent(const Member& member, const char* text) {
@@ -97,12 +106,13 @@ void SpecFilmStart(unsigned long now) {
 bool SpecPickNext(void* thread, unsigned long now) {
     const int armNow = g_spec.index >= 0 && g_spec.index < g.count ? LabFirstSplitArm(g.members[g_spec.index].slot) : -1;
     int pick = -1;
-    // (Under a style word: a bot in a fight first; under stylemix one of the next style in turn, so the film holds all
-    // four styles.)
+    // (Under a style word: a bot in a fight first; under stylemix or archmix one of the next kind in turn, so the film
+    // holds all four.)
     const bool styles = StyleWords();
     if (styles) {
         const int styleNow = g_spec.index >= 0 && g_spec.index < g.count ? g.members[g_spec.index].st.style : kStyleNone;
-        const int wantStyle = StyleWord() == kStyleCount ? styleNow % 4 + 1 : kStyleNone;
+        const int word = StyleWord();
+        const int wantStyle = word == kStyleMix || word == kArchMix ? StyleMixNext(word, styleNow) : kStyleNone;
         int best = -1;
         for (int step = 1; step <= g.count; ++step) {
             const int i = (g_spec.index + step + g.count) % g.count;

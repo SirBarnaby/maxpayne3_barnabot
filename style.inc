@@ -18,15 +18,23 @@
 //   cheapest plan of up to three steps to the goal (their fall, or cover when hurt); flanks, flushes, ambushes.
 // 4 Moves: a pro's playbook of short timed moves chained one into the next (strafe dance, crouch peek, dive entry,
 //   roll out, wide swing, push, back off to reload, arc), picked by the situation, never one move three times.
+//
+// Lab words arch1..arch4, archmix (arch.inc): four architectures for the whole bot on the same pad, with Stick's
+// steering and Moves' playbook as their body's skills.
 
-const char* const kStyleWords[kStyleCount] = {"style0", "style1", "style2", "style3", "style4"};
-const char* const kStyleNames[kStyleCount] = {"today's", "stick", "spots", "plans", "moves"};
+const char* const kStyleWords[kStyleCount] = {"style0", "style1", "style2", "style3", "style4", "arch1", "arch2", "arch3", "arch4"};
+const char* const kStyleNames[kStyleCount] = {"today's", "stick", "spots", "plans", "moves", "tree", "scores", "planner", "player"};
 const float kStyleReachTimes = 1.3f;          // a style fights an opponent it sees up to this times its gun's reach
 const unsigned long kStyleLostMs = 2500;      // ... and one it lost sight of this long ago at most
 const unsigned long kStyleReactForgetMs = 3000;
 // The film under any style word (spectate.inc): a picture every kSpecStyleFrameMs of game time, and the camera on the
 // next bot (a fighting one first; stylemix: the next style in turn) every kSpecStyleSwitchMs.
 const unsigned long kSpecStyleFrameMs = 100, kSpecStyleSwitchMs = 60000;
+// ... under an arch word the camera stays on one bot long enough for a clip of a minute and a half (archmix: less,
+// so all four are filmed in one match).
+const unsigned long kSpecArchSwitchMs = 200000, kSpecArchMixSwitchMs = 150000;
+// The virtual player's keys (arch4): a key is held at least this long before another is pressed.
+const unsigned long kKeysHoldMs = 140;
 
 // The pad.
 const unsigned long kPadEveryMs = 100;        // its legs are looked at this often (game time)
@@ -47,11 +55,11 @@ const int kPadStallsMost = 3;                 // stalls in a row before the body
 
 void ThinkMark(Member& member, const char* label);  // (squad.cpp)
 
-// The match's style word, read once (the lab words of a game do not change while it runs): 0 none, 1-4 the style
-// every bot plays, kStyleCount stylemix.
+// The match's style word, read once (the lab words of a game do not change while it runs): 0 none, 1-8 the style or
+// architecture every bot plays, kStyleMix stylemix, kArchMix archmix.
 int StyleWord() {
     if (g.st.word < 0) {
-        g.st.word = LabOption("stylemix") ? kStyleCount : kStyleNone;
+        g.st.word = LabOption("stylemix") ? kStyleMix : LabOption("archmix") ? kArchMix : kStyleNone;
         for (int s = kStyleStick; s < kStyleCount && !g.st.word; ++s) {
             if (LabOption(kStyleWords[s])) g.st.word = s;
         }
@@ -65,11 +73,22 @@ bool StyleWords() {
     return g.st.words > 0;
 }
 
-// The style a bot plays (kStyleNone: Think's own way). Lab word stylemix: slot 1 plays style 1, slot 2 style 2, ...
+bool IsArch(int style) { return style >= kArchTree && style < kStyleCount; }
+
+// The next kind of a mix after `now` (the camera's turn): stylemix 1 2 3 4 1 ..., archmix 5 6 7 8 5 ...
+int StyleMixNext(int word, int now) {
+    const int base = word == kArchMix ? kArchTree : kStyleStick;
+    return base + (now >= base && now < base + 4 ? (now - base + 1) % 4 : 0);
+}
+
+// The style a bot plays (kStyleNone: Think's own way). Lab word stylemix: slot 1 plays style 1, slot 2 style 2, ...;
+// archmix: slot 1 the tree, slot 2 scores, slot 3 the planner, slot 4 the player, slot 5 the tree ...
 int StyleOf(const Member& member) {
     if (!g.deathmatch || g.payneKiller || g.learn || g.md.coop || g.parade || g.runAndStun) return kStyleNone;
     const int word = StyleWord();
-    return word == kStyleCount ? 1 + (int)((member.slot + 3) % 4) : word;
+    if (word == kStyleMix) return kStyleStick + (int)((member.slot + 3) % 4);
+    if (word == kArchMix) return kArchTree + (int)((member.slot + 3) % 4);
+    return word;
 }
 
 // Lab word botprobe: whether the game's bot-player natives have handlers, and their first bytes (nothing is called).
@@ -178,6 +197,7 @@ void PadGun(void* thread, Member& member, uint32_t handle, unsigned long now) {
     const Spot here = Where(thread, handle), there = Where(thread, st.aimWhom);
     if (!st.slowTurn && FacingOff(thread, handle, here, there) > kGunCone * 0.5f) TurnStep(thread, member, handle, here, there, now);
     if (now < st.fireFrom || !member.lastClear || member.target != st.aimSlot || member.doing == Doing::Melee) return;
+    if (st.holdFire) return;  // (the virtual player's trigger is up: arch.inc PlayerFrame)
     Mind& mi = member.mi;
     mi.legWhom = st.aimWhom;
     if (mi.trackWhom != st.aimWhom) mi.trackWhom = st.aimWhom, mi.trackSince = now;
@@ -194,6 +214,20 @@ bool PadAcross(void* thread, const StyleState& st, const Spot& here, int side, f
     if (!st.aimWhom) return false;
     const Spot there = Where(thread, st.aimWhom);
     return MoveWay(there.x - here.x, there.y - here.y, side, 0.0f, x, y);
+}
+
+// The virtual player's keys (arch4): a way snapped to the nearest of the eight ways of a keyboard round its view; a
+// new key only once the last was held kKeysHoldMs.
+void PadKeys(StyleState& st, float* x, float* y, unsigned long now) {
+    float off = HeadingTo(Spot{0, 0, 0}, Spot{*x, *y, 0}) - st.keysView;
+    off = std::fmod(off + 540.0f, 360.0f) - 180.0f;
+    const float key = std::round(off / 45.0f) * 45.0f;
+    if (!st.keysAt || (key != st.keysAngle && now - st.keysAt >= kKeysHoldMs)) {
+        if (st.keysAt) ++g.ar.keyChanges;
+        st.keysAngle = key, st.keysAt = now ? now : 1;
+    }
+    const float h = (st.keysView + st.keysAngle) / 57.29578f;
+    *x = -std::sin(h), *y = std::cos(h);
 }
 
 // The legs, every kPadEveryMs: the body kept on the style's way, or standing as it wants; a stall is gone round; a body
@@ -269,6 +303,7 @@ void PadLegs(void* thread, Member& member, uint32_t handle, unsigned long now) {
         if (length <= kPadAhead + 0.5f) far = length, to = next, exact = st.pathNext < st.pathCount;
     } else {
         x = st.wantX, y = st.wantY;
+        if (st.keys) PadKeys(st, &x, &y, now);
     }
     if (x == 0.0f && y == 0.0f) return;
     // (A new order only when the body stalled, the way turned, the point is near or the order is old.)
@@ -303,6 +338,8 @@ void PadLegs(void* thread, Member& member, uint32_t handle, unsigned long now) {
     PadOrderMove(thread, member, handle, here, to, x, y, now);
 }
 
+void PlayerFrame(void* thread, Member& member, uint32_t handle, unsigned long now);  // (arch.inc)
+
 // Every frame (SquadFrame): each styled bot that has its fight.
 void StyleFrame(void* thread, unsigned long now) {
     for (int i = 0; i < g.count; ++i) {
@@ -312,6 +349,7 @@ void StyleFrame(void* thread, unsigned long now) {
         LabBot labBot(member.slot);
         const uint32_t handle = BridgeSlotHandle(member.slot);
         if (!handle || !Living(thread, handle)) continue;
+        if (st.style == kArchPlayer) PlayerFrame(thread, member, handle, now);
         PadGun(thread, member, handle, now);
         if (now - st.frameAt < kPadEveryMs && now >= st.frameAt) continue;
         st.frameAt = now;
@@ -423,22 +461,28 @@ int StyleSeenBy(int p, const Spot& place, const Spot* foes, int count, float wit
 
 // ---- Style 1, Stick: continuous steering -------------------------------------------------------------------------
 
-void StickThink(void* thread, Member& member, uint32_t handle, const Spot& here, const Spot& there, uint32_t target, uint32_t targetHandle, unsigned long now) {
+// The steering itself (Stick's, and the architectures' strafe): a jink every half to one and a third seconds; its range
+// kept, in when far, out when near, never straight at them nor straight away; off the other opponents' lines.
+void StickSteer(Member& member, uint32_t target, const Spot& here, const Spot& there, unsigned long now) {
     StyleState& st = member.st;
     float tx, ty;
     const float d = StyleToward(here, there, &tx, &ty);
-    const bool hit = StyleNewHit(member);
-    // (A jink: the strafe's side flips every half to one and a third seconds, and at once when hit.)
-    if (now >= st.sideUntil || hit) StyleJink(st.side, st.sideUntil, now, 450, 1350);
-    if (hit && ToolkitRoll(thread, member, handle, here, targetHandle, now)) {
-        ++g.st.rolls[st.style];
-        return;
-    }
-    // (Its range: in when far, out when near; never straight at them, never straight away.)
+    if (now >= st.sideUntil) StyleJink(st.side, st.sideUntil, now, 450, 1350);
     const float radial = StyleRadial(member, d, 0.8f);
     float x = tx * radial - ty * (float)st.side, y = ty * radial + tx * (float)st.side;  // (as PadMix, before the others' push)
     StyleOthers(member, target, here, 20.0f, 0.6f, now, &x, &y);
     PadWay(st, x, y, radial > 0.3f ? "closes in strafing" : radial < -0.3f ? "backs off strafing" : "strafes at its range");
+}
+
+void StickThink(void* thread, Member& member, uint32_t handle, const Spot& here, const Spot& there, uint32_t target, uint32_t targetHandle, unsigned long now) {
+    StyleState& st = member.st;
+    const bool hit = StyleNewHit(member);
+    if (hit) StyleJink(st.side, st.sideUntil, now, 450, 1350);  // (and at once when hit)
+    if (hit && ToolkitRoll(thread, member, handle, here, targetHandle, now)) {
+        ++g.st.rolls[st.style];
+        return;
+    }
+    StickSteer(member, target, here, there, now);
 }
 
 // ---- Style 2, Spots: utility-scored places ------------------------------------------------------------------------
@@ -754,6 +798,10 @@ bool PlansThink(void* thread, Member& member, uint32_t handle, const Spot& here,
 
 // ---- Style 4, Moves: a playbook of chained timed moves -------------------------------------------------------------
 
+void MoveBegin(StyleState& st, int move);
+unsigned long MoveSpan(int move);
+void MovePad(Member& member, int move, float d, float tx, float ty, unsigned long now);
+
 const char* const kMoveNames[kMoveKinds] = {"-", "strafe dance", "crouch peek", "dive entry", "roll out", "wide swing", "push", "back off to reload", "arc"};
 const unsigned long kMoveChainMs = 150;
 
@@ -807,27 +855,39 @@ void MovesThink(void* thread, Member& member, uint32_t handle, const Spot& here,
             else move = kMoveArc;
         }
         st.sameMoves = move == st.move ? st.sameMoves + 1 : 0;
-        st.move = move, st.moveSide = Dice(2) ? 1 : -1, st.movePhase = 0, st.phaseUntil = 0;
-        unsigned long ms = 1500;
-        switch (move) {
-            case kMoveAdad: ms = MindSpan(1200, 2000); break;
-            case kMoveCrouchPop: ms = MindSpan(1500, 2200); break;
-            case kMoveDive: ms = 600; break;
-            case kMoveRoll: ms = 900; break;
-            case kMoveSwing: ms = MindSpan(1500, 2500); break;
-            case kMovePush: ms = MindSpan(1000, 1500); break;
-            case kMoveBackReload: ms = StyleReloadNow(thread, member, handle, now); break;
-            default: ms = MindSpan(1200, 1800); break;
-        }
+        MoveBegin(st, move);
+        const unsigned long ms = move == kMoveBackReload ? StyleReloadNow(thread, member, handle, now) : MoveSpan(move);
         st.moveUntil = now + ms;
         ++g.st.moves[move];
         if (g.st.moves[move] <= 4 || LabOption("stylelog")) {
             Log("style: %s (moves) %s (%.0f m from slot %u, %lu ms)", member.name, kMoveNames[move], d, (unsigned)target, ms);
         }
     }
+    MovePad(member, st.move, d, tx, ty, now);
+}
+
+// A move of the playbook begins (Moves, and the architectures' skills): its side by chance, its first phase.
+void MoveBegin(StyleState& st, int move) { st.move = move, st.moveSide = Dice(2) ? 1 : -1, st.movePhase = 0, st.phaseUntil = 0; }
+
+// How long a move of the playbook lasts (a reload's own time for back off to reload).
+unsigned long MoveSpan(int move) {
+    switch (move) {
+        case kMoveAdad: return MindSpan(1200, 2000);
+        case kMoveCrouchPop: return MindSpan(1500, 2200);
+        case kMoveDive: return 600;
+        case kMoveRoll: return 900;
+        case kMoveSwing: return MindSpan(1500, 2500);
+        case kMovePush: return MindSpan(1000, 1500);
+        default: return MindSpan(1200, 1800);
+    }
+}
+
+// What a move of the playbook asks of the pad at a thought, with its opponent `d` m off along (tx, ty).
+void MovePad(Member& member, int move, float d, float tx, float ty, unsigned long now) {
+    StyleState& st = member.st;
     const float side = (float)st.moveSide;
     const float radial = StyleRadial(member, d, 0.6f);
-    switch (st.move) {
+    switch (move) {
         case kMoveAdad:
             if (now >= st.phaseUntil) StyleJink(st.moveSide, st.phaseUntil, now, 280, 520);
             PadMix(st, tx, ty, radial * 0.5f, (float)st.moveSide, "dances side to side");
@@ -858,8 +918,62 @@ void MovesThink(void* thread, Member& member, uint32_t handle, const Spot& here,
 
 // ---- The hook in Think ---------------------------------------------------------------------------------------------
 
+// Lab word noon: the light of every match the same (midday, frozen), so films of different runs compare. Once a match.
+const uint32_t kSetTimeOfDay = 0xAD03186C, kFreezeTimeOfDay = 0x4ED46002, kGetHoursOfDay = 0xD455AF99;
+void StyleNoon(void* thread) {
+    if (g.ar.noon) return;
+    g.ar.noon = true;
+    if (!LabOption("noon")) return;
+    const int before = Call(thread, kGetHoursOfDay).Int();
+    Call(thread, kSetTimeOfDay, 12, 0);
+    Call(thread, kFreezeTimeOfDay, 12, 0);
+    Log("style: noon: the hour was %d, now %d (frozen at 12:00)", before, Call(thread, kGetHoursOfDay).Int());
+}
+
+// The lab words of the match (once) and each bot's style (once a match).
+void StyleTell(void* thread, Member& member, int s) {
+    if (!g.st.logged) {
+        g.st.logged = true;
+        const int word = StyleWord();
+        Log("style: lab words: %s%s%s; a picture every %lu ms under spectate", word == kStyleMix ? "stylemix (slot n plays style ((n-1) mod 4) + 1)"
+                                                                      : word == kArchMix ? "archmix (slot n plays architecture ((n-1) mod 4) + 1)"
+                                                                                          : "one style for all",
+            LabOption("onegun") ? ", onegun (every bot carries the AK-47)" : "", LabOption("botprobe") ? ", botprobe" : "", kSpecStyleFrameMs);
+    }
+    StyleBotProbe();
+    StyleNoon(thread);
+    if (!member.st.told) {
+        member.st.told = true;
+        ++g.st.bots[s];
+        Log("style: %s (slot %u) plays style %d, %s", member.name, (unsigned)member.slot, s, kStyleNames[s]);
+    }
+}
+
+// The pad takes the fight with `target`: its body told of the target, its own walks off, its reaction (ToolkitReactMs,
+// longer when it faced away) before the first shot at one that comes into sight, its gun on them. Where they are for it
+// (seen, else where it knows them to be).
+Spot StyleEngage(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t target, uint32_t targetHandle, unsigned long now) {
+    StyleState& st = member.st;
+    if (target != member.target || !st.fight) Call(thread, kRegisterTarget, handle, targetHandle);
+    member.exploringSince = 0;
+    member.moveUntil = 0;
+    const Spot real = Where(thread, targetHandle);
+    const Spot there = member.lastClear || !HonestSenses() || !Knows(member, target, now) ? real : member.mi.know[target];
+    if (member.lastClear && st.reactWhom != targetHandle) {
+        const bool surprised = FacingOff(thread, handle, here, real) > kSurpriseOff;
+        st.reactWhom = targetHandle, st.fireFrom = now + ToolkitReactMs(member, surprised, now);
+    } else if (!member.lastClear && now - member.lastClearAt > kStyleReactForgetMs) {
+        st.reactWhom = 0;
+    }
+    st.aimWhom = targetHandle, st.aimSlot = target, st.fight = true;
+    return there;
+}
+
+bool ArchThink(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t target, unsigned long now);  // (arch.inc)
+
 // Each thought of a styled bot after its senses (Think): its style takes the fight, or the bot explores when nobody is
-// about (H4); false lets Think go on (closing in on one it does not see, by Think's own routes).
+// about (H4); false lets Think go on (closing in on one it does not see, by Think's own routes). An architecture (arch
+// words) takes the whole bot: ArchThink.
 bool StyleThink(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t target, unsigned long now) {
     StyleState& st = member.st;
     st.style = StyleOf(member);
@@ -868,20 +982,11 @@ bool StyleThink(void* thread, Member& member, uint32_t handle, const Spot& here,
         return false;
     }
     const int s = st.style;
-    if (!g.st.logged) {
-        g.st.logged = true;
-        Log("style: lab words: %s%s%s; a picture every %lu ms under spectate", LabOption("stylemix") ? "stylemix (slot n plays style ((n-1) mod 4) + 1)" : "one style for all",
-            LabOption("onegun") ? ", onegun (every bot carries the AK-47)" : "", LabOption("botprobe") ? ", botprobe" : "", kSpecStyleFrameMs);
-    }
-    StyleBotProbe();
-    if (!st.told) {
-        st.told = true;
-        ++g.st.bots[s];
-        Log("style: %s (slot %u) plays style %d, %s", member.name, (unsigned)member.slot, s, kStyleNames[s]);
-    }
+    StyleTell(thread, member, s);
     ++g.st.thoughts[s];
     st.slowTurn = LabOption("slowturn");
     if (target != kSlots && member.lastClear) member.lastClearAt = now, member.lastClearWhom = target;
+    if (IsArch(s)) return ArchThink(thread, member, handle, here, target, now);
     const uint32_t targetHandle = target != kSlots ? BridgeSlotHandle(target) : 0;
     const bool known = target != kSlots && (member.lastClear || Knows(member, target, now)) && member.lastDistance <= kPlanKnownWithin;
     const bool fights = targetHandle && (StyleFights(member, target, now) || (s == kStylePlans && known));
@@ -895,19 +1000,7 @@ bool StyleThink(void* thread, Member& member, uint32_t handle, const Spot& here,
         ThinkMark(member, "style: explores");
         return true;
     }
-    if (target != member.target || !st.fight) Call(thread, kRegisterTarget, handle, targetHandle);
-    member.exploringSince = 0;
-    member.moveUntil = 0;
-    const Spot real = Where(thread, targetHandle);
-    const Spot there = member.lastClear || !HonestSenses() || !Knows(member, target, now) ? real : member.mi.know[target];
-    // (Its reaction to an opponent that comes into sight: ToolkitReactMs, longer when it faced away.)
-    if (member.lastClear && st.reactWhom != targetHandle) {
-        const bool surprised = FacingOff(thread, handle, here, real) > kSurpriseOff;
-        st.reactWhom = targetHandle, st.fireFrom = now + ToolkitReactMs(member, surprised, now);
-    } else if (!member.lastClear && now - member.lastClearAt > kStyleReactForgetMs) {
-        st.reactWhom = 0;
-    }
-    st.aimWhom = targetHandle, st.aimSlot = target, st.fight = true;
+    const Spot there = StyleEngage(thread, member, handle, here, target, targetHandle, now);
     if (StyleStrike(thread, member, handle, here, target, targetHandle, now)) return true;
     member.doing = Doing::Shooting, member.target = target;
     switch (s) {
@@ -925,6 +1018,8 @@ bool StyleThink(void* thread, Member& member, uint32_t handle, const Spot& here,
     ThinkMark(member, "style: its fight");
     return true;
 }
+
+void ArchSummary();  // (arch.inc)
 
 // The match's summary, per style.
 void StyleSummary() {
@@ -950,4 +1045,5 @@ void StyleSummary() {
             used += snprintf(text + used, sizeof text - used, "%s%s %d", k > kMoveAdad ? ", " : "", kMoveNames[k], g.st.moves[k]);
         Log("style: summary moves: %s", text);
     }
+    ArchSummary();
 }

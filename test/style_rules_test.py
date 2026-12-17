@@ -49,8 +49,8 @@ def check() -> list[str]:
         problems.append("style.inc: PadGun no longer fires through MindRunFire after the reaction (fireFrom)")
     if "TurnStep(" not in body_of(style, "void PadGun("):
         problems.append("style.inc: PadGun no longer turns the body onto its aim with the fast turn (TurnStep)")
-    if "ToolkitReactMs(" not in body_of(style, "bool StyleThink("):
-        problems.append("style.inc: StyleThink no longer gives a bot its reaction time before the first shot (ToolkitReactMs)")
+    if "ToolkitReactMs(" not in body_of(style, "Spot StyleEngage(") or "StyleEngage(" not in body_of(style, "bool StyleThink("):
+        problems.append("style.inc: StyleThink no longer gives a bot its reaction time before the first shot (StyleEngage, ToolkitReactMs)")
     legs = body_of(style, "void PadLegs(")
     if "kPadStillMostMs" not in legs or "the pad moves it" not in legs:
         problems.append("style.inc: the pad no longer moves a body left still in a fight (H2, kPadStillMostMs)")

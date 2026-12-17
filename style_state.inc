@@ -4,8 +4,13 @@
 // Think, each driving one shared "pad" (style.inc) ten times a game second from the frame hook instead of giving
 // one-shot orders with holds. 1 Stick: continuous steering. 2 Spots: utility-scored places. 3 Plans: goal-oriented
 // action planning. 4 Moves: a playbook of chained timed moves.
+//
+// Lab words arch1..arch4 and archmix (arch.inc, 2026-12-17): four bot ARCHITECTURES on the same pad, each owning the
+// whole bot after its senses (fight, lost sight, hunt, roam, reload, grenade, cover, flank): 5 a behaviour tree, 6 a
+// utility scorer, 7 a goal planner with A*, 8 a virtual player (late senses, habits, a keyboard and a crosshair).
 
-enum StyleKind : int { kStyleNone, kStyleStick, kStyleSpots, kStylePlans, kStyleMoves, kStyleCount };
+enum StyleKind : int { kStyleNone, kStyleStick, kStyleSpots, kStylePlans, kStyleMoves, kArchTree, kArchScores, kArchPlanner, kArchPlayer, kStyleCount };
+const int kStyleMix = kStyleCount, kArchMix = kStyleCount + 1;  // the match's word (StyleWord): stylemix, archmix
 
 // What a style wants of the pad until it says otherwise: on the move toward a place or along a way, or standing with the
 // gun up (crouched or not) until a time.
@@ -92,13 +97,20 @@ struct StyleState {
     unsigned long moveUntil = 0, phaseUntil = 0;
     int moveSide = 1, movePhase = 0;
     int sameMoves = 0;            // ... the same move again this many times in a row
+    // Arch 4, the virtual player's hands on the pad: its trigger up (PadGun holds the gun), and its keys (PadLegs snaps
+    // a way to the eight ways of a keyboard round its view, kept at least kKeysHoldMs).
+    bool holdFire = false;
+    bool keys = false;
+    float keysView = 0;           // its view's heading (degrees), set every frame by PlayerFrame
+    float keysAngle = 0;          // the key held, degrees off its view (a multiple of 45)
+    unsigned long keysAt = 0;     // ... since then
 };
 
 // The match's counts per style (StyleSummary).
 struct StyleMatch {
     bool logged = false;          // the lab words were told of once
     bool probed = false;          // lab word botprobe: the game's bot natives were looked at (or the word is not given)
-    int word = -1;                // the style word of the match (StyleWord): -1 not read yet, 0 none, 1-4 a style, 5 stylemix
+    int word = -1;                // the style word of the match (StyleWord): -1 not read yet, 0 none, 1-8 a style or arch, kStyleMix, kArchMix
     int words = -1;               // ... and whether any style word is given, style0 too (StyleWords): -1 not read yet
     int bots[kStyleCount] = {};
     int thoughts[kStyleCount] = {}, orders[kStyleCount] = {}, stands[kStyleCount] = {};
