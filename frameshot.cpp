@@ -121,7 +121,12 @@ HRESULT STDMETHODCALLTYPE PresentHook(IDXGISwapChain* chain, UINT sync, UINT fla
     --depth;
     const bool period = now - g_lastReport >= kReportEveryMs;
     if (period) g_changes = 0;
-    if (period || ((result != g_lastResult || GetCurrentThreadId() != g_thread) && ++g_changes <= kChangesPerReport)) {
+    bool report = period;
+    if (!report && (result != g_lastResult || GetCurrentThreadId() != g_thread)) {
+        ++g_changes;
+        report = g_changes <= kChangesPerReport;
+    }
+    if (report) {
         if (g_report)
             Log("frames: in the last %lu ms %d drawn, %d only asked; this one: flags 0x%X, answer 0x%08lX, thread %lu",
                 static_cast<unsigned long>(now - g_lastReport), g_drawn, g_asked, flags, static_cast<unsigned long>(result), GetCurrentThreadId());
@@ -145,12 +150,12 @@ struct Range {
     bool Has(uintptr_t p) const { return p >= from && p < to; }
 };
 
-Range ImageRange(HMODULE module) {
+Range ImageRange(HMODULE image) {
     Range range;
-    if (!module) return range;
-    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(module);
-    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(reinterpret_cast<const uint8_t*>(module) + dos->e_lfanew);
-    range.from = reinterpret_cast<uintptr_t>(module);
+    if (!image) return range;
+    const auto* dos = reinterpret_cast<const IMAGE_DOS_HEADER*>(image);
+    const auto* nt = reinterpret_cast<const IMAGE_NT_HEADERS*>(reinterpret_cast<const uint8_t*>(image) + dos->e_lfanew);
+    range.from = reinterpret_cast<uintptr_t>(image);
     range.to = range.from + nt->OptionalHeader.SizeOfImage;
     return range;
 }

@@ -110,7 +110,8 @@ bool LabGame() {
 void LogicFolder(const wchar_t* name, wchar_t* out) {
     LogicFile(name, out);
     CreateDirectoryW(out, nullptr);
-    wcsncat(out, L"\\", MAX_PATH - wcslen(out) - 1);
+    const size_t length = wcsnlen(out, MAX_PATH);
+    if (length + 1 < MAX_PATH) out[length] = L'\\', out[length + 1] = 0;
 }
 
 namespace {

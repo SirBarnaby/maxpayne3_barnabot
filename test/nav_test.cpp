@@ -113,8 +113,8 @@ bool Holds(const int* route, int count, int point) {
 }  // namespace
 
 int main() {
-    const wchar_t* folder = L"/tmp/kexnavtest/";
-    Write("/tmp/kexnavtest/level99.nav", Encode(Layout(), 99));
+    const wchar_t* folder = L"kexnavtest/";
+    Write("kexnavtest/level99.nav", Encode(Layout(), 99));
     char why[120];
     Check(NavOpen(folder, 99, why), "the test level reads");
     Check(NavReady() && NavPoints() == 18, "18 points");
@@ -201,9 +201,9 @@ int main() {
     // A broken file is refused and leaves no data behind.
     std::vector<uint8_t> broken = Encode(Layout(), 98);
     broken.resize(broken.size() - 3);
-    Write("/tmp/kexnavtest/level98.nav", broken);
+    Write("kexnavtest/level98.nav", broken);
     Check(!NavOpen(folder, 98, why) && !NavReady() && std::strstr(why, "does not fit"), "a cut file is refused");
-    Write("/tmp/kexnavtest/level97.nav", Encode(Layout(), 96));
+    Write("kexnavtest/level97.nav", Encode(Layout(), 96));
     Check(!NavOpen(folder, 97, why) && !NavReady(), "a file of another level is refused");
     Check(!NavOpen(folder, 95, why) && std::strstr(why, "no nav data"), "no file: no nav data");
     Check(NavRoute(Spot{}, Spot{1, 1, 1}, NavCosts{}, route, 64) == 0, "no routes without data");

@@ -73,7 +73,7 @@ struct Settings {
 const char* SkillWord(SkillChoice skill);
 
 // Call once, with the logic library's module handle.
-void SettingsInit(void* module);
+void SettingsInit(void* library);
 
 // The settings as the file has them now (looked at again at most twice a second).
 const Settings& SettingsNow();

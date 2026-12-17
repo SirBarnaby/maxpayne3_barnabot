@@ -124,10 +124,13 @@ char* ArenaSlot() {
         g_textLooked = true;
         g_textBase = FindTextBase();
         const char* where = "";
-        if (g_textBase && !LabOption("arenaimage") && (g_textArena = ArenaNear(g_textBase)) != nullptr) {
-            g_textSlots = kTextSlots;
-        } else if (g_textBase && (g_textArena = ArenaInImage(g_textBase, &g_textSlots)) != nullptr) {
-            where = ", in the free end of the game's own data (no free memory within reach)";
+        if (g_textBase && !LabOption("arenaimage")) {
+            g_textArena = ArenaNear(g_textBase);
+            if (g_textArena) g_textSlots = kTextSlots;
+        }
+        if (g_textBase && !g_textArena) {
+            g_textArena = ArenaInImage(g_textBase, &g_textSlots);
+            if (g_textArena) where = ", in the free end of the game's own data (no free memory within reach)";
         }
         if (!g_textArena) {
             Log("command: texts cannot be handed to the game's commands (%s)",

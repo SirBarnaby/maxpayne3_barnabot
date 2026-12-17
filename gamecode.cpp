@@ -83,11 +83,11 @@ bool Query(const uint8_t* at, MEMORY_BASIC_INFORMATION* info) {
             info->RegionSize = (SIZE_T)(known.end - known.begin);
             info->State = known.state;
             info->Protect = known.protect;
-            g_answered.fetch_add(1, std::memory_order_relaxed);
+            g_answered.fetch_add(1);
             return true;
         }
     }
-    g_queries.fetch_add(1, std::memory_order_relaxed);
+    g_queries.fetch_add(1);
     if (!VirtualQuery(at, info, sizeof *info)) return false;
     KnownRegion& slot = t_known[t_knownNext++ % kKnownRegions];
     slot = {(const uint8_t*)info->BaseAddress, (const uint8_t*)info->BaseAddress + info->RegionSize, info->State, info->Protect,

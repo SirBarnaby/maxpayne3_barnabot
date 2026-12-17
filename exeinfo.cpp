@@ -50,9 +50,9 @@ bool Sha256File(const wchar_t* path, char hex[65], ULONGLONG* size) {
     return ok;
 }
 
-DWORD LinkTimestamp(HMODULE module) {
-    auto dos = (const IMAGE_DOS_HEADER*)module;
-    auto nt = (const IMAGE_NT_HEADERS*)((const char*)module + dos->e_lfanew);
+DWORD LinkTimestamp(HMODULE image) {
+    auto dos = (const IMAGE_DOS_HEADER*)image;
+    auto nt = (const IMAGE_NT_HEADERS*)((const char*)image + dos->e_lfanew);
     return nt->FileHeader.TimeDateStamp;
 }
 

@@ -7,6 +7,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <map>
+#include <random>
 #include <set>
 #include <string>
 #include <vector>
@@ -51,6 +52,7 @@ extern std::set<std::string> g_words;
 extern std::string g_folder;
 extern FILE* g_log;
 extern unsigned long g_now;
+extern std::mt19937 g_random;  // seeded from --seed: the same seed gives the same match
 
 Body* BodyOf(uint32_t handle);
 void WorldFrame(float dt);         // moves the bodies along their tasks, turns them

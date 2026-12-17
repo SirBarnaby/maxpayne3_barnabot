@@ -63,9 +63,9 @@ bool SetEntry(void** entry, void* value) {
 
 // Points every import entry of `module` that holds `real` (taken from `dll`) at `ours`. Entries are matched by what
 // they hold, so imports by number are found as well as imports by name. Returns how many were changed.
-int Redirect(HMODULE module, const char* dll, void* real, void* ours) {
-    if (!module || !real) return 0;
-    auto* base = (unsigned char*)module;
+int Redirect(HMODULE image, const char* dll, void* real, void* ours) {
+    if (!image || !real) return 0;
+    auto* base = (unsigned char*)image;
     auto* dos = (IMAGE_DOS_HEADER*)base;
     if (dos->e_magic != IMAGE_DOS_SIGNATURE) return 0;
     auto* nt = (IMAGE_NT_HEADERS*)(base + dos->e_lfanew);
@@ -195,6 +195,7 @@ DWORD WINAPI WatchSwitch(LPVOID) {
 std::atomic<int> g_refusals{0};
 CRITICAL_SECTION g_seenLock;
 char g_seen[48][72];
+static_assert(sizeof g_seen[0] == 72, "a refusal's key (Refused) fills one row");
 int g_seenCount = 0;
 
 void Refused(const char* what, const char* where) {
@@ -204,7 +205,7 @@ void Refused(const char* what, const char* where) {
     EnterCriticalSection(&g_seenLock);
     bool fresh = true;
     for (int i = 0; i < g_seenCount && fresh; ++i) fresh = strcmp(g_seen[i], key) != 0;
-    if (fresh && g_seenCount < (int)(sizeof g_seen / sizeof g_seen[0])) strcpy(g_seen[g_seenCount++], key);
+    if (fresh && g_seenCount < (int)(sizeof g_seen / sizeof g_seen[0])) memcpy(g_seen[g_seenCount++], key, sizeof key);
     LeaveCriticalSection(&g_seenLock);
     if (fresh) Log("offline: refused %s to %s (not this computer or the local network)", what, where);
 }
@@ -215,14 +216,16 @@ bool LocalAddress(const sockaddr* address, int length, char* text, size_t textSi
     if (!address) return true;  // (a socket already connected: its connect was looked at)
     if (address->sa_family == AF_INET && length >= (int)sizeof(sockaddr_in)) {
         const auto* v4 = (const sockaddr_in*)address;
-        inet_ntop(AF_INET, (void*)&v4->sin_addr, text, textSize);
-        snprintf(text + strlen(text), textSize - strlen(text), " port %u", ntohs(v4->sin_port));
+        char host[64] = "?";
+        if (!inet_ntop(AF_INET, (void*)&v4->sin_addr, host, sizeof host)) snprintf(host, sizeof host, "?");
+        snprintf(text, textSize, "%s port %u", host, ntohs(v4->sin_port));
         return LocalV4(ntohl(v4->sin_addr.s_addr));
     }
     if (address->sa_family == AF_INET6 && length >= (int)sizeof(sockaddr_in6)) {
         const auto* v6 = (const sockaddr_in6*)address;
-        inet_ntop(AF_INET6, (void*)&v6->sin6_addr, text, textSize);
-        snprintf(text + strlen(text), textSize - strlen(text), " port %u", ntohs(v6->sin6_port));
+        char host[64] = "?";
+        if (!inet_ntop(AF_INET6, (void*)&v6->sin6_addr, host, sizeof host)) snprintf(host, sizeof host, "?");
+        snprintf(text, textSize, "%s port %u", host, ntohs(v6->sin6_port));
         return LocalV6(v6->sin6_addr.s6_addr);
     }
     return true;  // (other kinds of socket are not the internet)
@@ -406,23 +409,23 @@ int GuardModules() {
     entry.dwSize = sizeof entry;
     int changed = 0;
     for (BOOL more = Module32FirstW(snap, &entry); more; more = Module32NextW(snap, &entry)) {
-        HMODULE module = entry.hModule;
-        if (module == g_plugin || Exempt(entry.szModule)) continue;
+        HMODULE image = entry.hModule;
+        if (image == g_plugin || Exempt(entry.szModule)) continue;
         bool done = false;
-        for (int i = 0; i < g_guardedCount && !done; ++i) done = g_guardedModules[i] == module;
+        for (int i = 0; i < g_guardedCount && !done; ++i) done = g_guardedModules[i] == image;
         if (done) continue;
         // The module is held while its entries are read: another thread may let go of it after the snapshot was taken
         // (2026-12-03: a game start faulted on a library that was gone by the time its header was read).
         HMODULE held = nullptr;
-        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)module, &held)) continue;
+        if (!GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS, (LPCWSTR)image, &held)) continue;
         int here = 0;
-        if (held == module) {
-            for (const Guarded& g : kGuarded) here += Redirect(module, g.dll, *g.real, g.ours);
+        if (held == image) {
+            for (const Guarded& g : kGuarded) here += Redirect(image, g.dll, *g.real, g.ours);
         }
         FreeLibrary(held);
-        if (held != module) continue;  // (something else is there now: the next snapshot shows it as it is)
+        if (held != image) continue;  // (something else is there now: the next snapshot shows it as it is)
         // (A module is only counted as done once the network library is known, so later loads are still looked at.)
-        if (g_connect && g_guardedCount < (int)(sizeof g_guardedModules / sizeof g_guardedModules[0])) g_guardedModules[g_guardedCount++] = module;
+        if (g_connect && g_guardedCount < (int)(sizeof g_guardedModules / sizeof g_guardedModules[0])) g_guardedModules[g_guardedCount++] = image;
         if (here) {
             char utf8[MAX_PATH * 3];
             Log("offline: guard on %d network call(s) of %s", here, Utf8(entry.szModule, utf8, sizeof utf8));

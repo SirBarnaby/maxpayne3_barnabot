@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <cwchar>
+#include <filesystem>
 #include <set>
 #include <string>
 
@@ -28,9 +29,10 @@
 
 namespace sim {
 std::set<std::string> g_words;
-std::string g_folder = "/tmp/kexsim/";
+std::string g_folder = "kexsim-run/";  // (in the working folder; --folder sets another)
 FILE* g_log = nullptr;
 unsigned long g_now = 0;
+std::mt19937 g_random;
 }  // namespace sim
 
 namespace kex {
@@ -55,8 +57,9 @@ void LogicFolder(const wchar_t* name, wchar_t* out) {
     wcstombs(narrow, name, sizeof narrow);
     for (char* c = narrow; *c; ++c) if (*c == '\\') *c = '/';
     const std::string path = sim::g_folder + narrow + "/";
-    const std::string make = "mkdir -p '" + path + "'";
-    if (system(make.c_str()) != 0) fprintf(stderr, "sim: cannot make %s\n", path.c_str());
+    std::error_code failed;
+    std::filesystem::create_directories(path, failed);
+    if (failed) fprintf(stderr, "sim: cannot make %s\n", path.c_str());
     swprintf(out, 260, L"%s", path.c_str());
 }
 int LogicWatchSlot(unsigned long) { return 0; }

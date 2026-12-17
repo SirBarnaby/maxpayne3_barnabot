@@ -185,7 +185,7 @@ def selftest() -> int:
     out3 = io.StringIO()
     report(one, word="oldway", about=["stoods"], out=out3)
     checks.append(("+-?" not in out3.getvalue().split("\n")[1], "one run: range from the bots"))
-    checks.append((t90(1) == 6.314 and t90(math.inf) == Z90 and 2.353 > t90(3.5) > 2.132, "Student's t for few runs or bots"))
+    checks.append((math.isclose(t90(1), 6.314) and math.isclose(t90(math.inf), Z90) and 2.353 > t90(3.5) > 2.132, "Student's t for few runs or bots"))
     failed = [w for ok, w in checks if not ok]
     if failed:
         print("ab selftest FAILED: " + ", ".join(failed))

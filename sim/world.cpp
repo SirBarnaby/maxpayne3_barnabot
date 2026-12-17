@@ -72,10 +72,10 @@ bool ClearLine(const Body& from, float x, float y, float z, bool lowTarget) {
 
 void Respawn(Body& body) {
     const size_t n = g_world.spawns.size() / 3;
-    const size_t at = n ? (size_t)(std::rand() % (int)n) : 0;
+    const size_t at = n ? std::uniform_int_distribution<size_t>(0, n - 1)(g_random) : 0;
     body.x = n ? g_world.spawns[at * 3] : 0, body.y = n ? g_world.spawns[at * 3 + 1] : 0, body.z = n ? g_world.spawns[at * 3 + 2] : 0;
     body.health = 300, body.armour = 0, body.exists = true, body.task = Body::kNone, body.speed = 0, body.diedAt = 0;
-    body.heading = (float)(std::rand() % 360);
+    body.heading = (float)std::uniform_int_distribution<int>(0, 359)(g_random);
 }
 
 void Damage(Body& hit, int damage, uint32_t by) {

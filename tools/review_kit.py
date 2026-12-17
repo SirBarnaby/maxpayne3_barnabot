@@ -41,9 +41,57 @@ from ab import arm_word, report  # noqa: E402  (the arms' scores judged like any
 from scorecard import arm_parts, read_run  # noqa: E402
 
 SHEETS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "film_sheets.sh")
-SCORES = re.compile(r"^\W*SCORES\W*:?\s*(.+)$", re.I | re.M)
-RANKING = re.compile(r"^\W*RANKING\W*:?\s*(.+)$", re.I | re.M)
-ONE_SCORE = re.compile(r"^\s*(.+?)\s*[:=]?\s*(\d+(?:\.\d+)?)\s*(?:/\s*10)?\s*$")
+NUMBER = re.compile(r"\d+(?:\.\d+)?")
+
+
+# (The reviewers' replies are read by hand, not by patterns that can take long on a long reply.)
+def is_word(c: str) -> bool:
+    return c.isalnum() or c == "_"
+
+
+def headed_lines(text: str, head: str):
+    """What follows `head` (any case) where a line starts with it, past the marks around it ("**SCORES:** ..."), up to
+    the end of that line. The marks may run over line ends: "RANKING:" on a line of its own reads the next line."""
+    found, n, done = [], len(text), 0
+    for start in [0] + [i + 1 for i, c in enumerate(text) if c == "\n"]:
+        if start < done:
+            continue  # (inside what an earlier heading took)
+        i = start
+        while i < n and not is_word(text[i]):
+            i += 1
+        if text[i:i + len(head)].upper() != head:
+            continue
+        j = k = i + len(head)
+        while k < n and not is_word(text[k]):
+            k += 1
+        if k == n:  # (no words after the heading at all: the last mark that is not a line end, to its line's end)
+            k = max((p for p in range(j, n) if text[p] != "\n"), default=n)
+            if k == n:
+                continue
+        end = text.find("\n", k)
+        end = n if end < 0 else end
+        found.append(text[k:end])
+        done = end
+    return found
+
+
+def one_score(part: str):
+    """("Rook", 3.0) from "Rook 3/10", "Rook: 3" or "Rook=3.5"; None when the part has no name and score."""
+    text = part.strip()
+    head, slash, tail = text.rpartition("/")
+    if slash and tail.strip() == "10":
+        text = head.rstrip()
+    i = len(text)
+    while i and (text[i - 1].isdigit() or text[i - 1] == "."):
+        i -= 1
+    # (The longest number at the end, after a name of at least one character: "Rook.3" is Rook's 3.)
+    q = next((q for q in range(max(i, 1), len(text)) if NUMBER.fullmatch(text[q:])), None)
+    if q is None:
+        return None
+    name = text[:q].rstrip()
+    if name[-1:] in (":", "="):
+        name = name[:-1].rstrip()
+    return name, float(text[q:])
 
 HEAD = """# Reviewer brief: which of these Max Payne 3 players are human?
 
@@ -110,7 +158,13 @@ def compare_brief(brief: str, players) -> str:
         section(brief, "How Max Payne 3 multiplayer is played") + "\n" + TAIL
 
 
+def file_word(text: str) -> str:
+    """A name from the film's log made safe for a file name: letters, digits, '-' and '_' only (never a folder)."""
+    return re.sub(r"[^A-Za-z0-9_-]", "_", text) or "_"
+
+
 def build(film: str, out: str, brief_path: str, run_folder: str) -> dict:
+    film = os.path.abspath(film)  # (never taken for an option of the sheet maker's commands: it starts with a "/")
     kit = os.path.join(out, "kit")
     os.makedirs(kit, exist_ok=True)
     turns = segments(os.path.join(film, "match.txt"))
@@ -126,7 +180,7 @@ def build(film: str, out: str, brief_path: str, run_folder: str) -> dict:
                            env=dict(os.environ, NOVIDEO="1"), stdout=subprocess.DEVNULL)
             made = sorted(p for p in os.listdir(tmp) if p.startswith("sheet_"))
             for p in made:
-                shutil.move(os.path.join(tmp, p), os.path.join(kit, f"p{n}_{player}_{p}"))
+                shutil.move(os.path.join(tmp, p), os.path.join(kit, f"p{n}_{file_word(player)}_{p}"))
         key["turns"].append({"player": player, "from": first, "to": last, "sheets": len(made)})
         sheet += len(made)
     shutil.copy(os.path.join(film, "match.txt"), os.path.join(kit, "match.txt"))
@@ -143,12 +197,12 @@ def read_reply(text: str, players) -> tuple[dict, list]:
     """The reviewer's last SCORES and RANKING lines: ({player: score}, [players, most human first])."""
     known = {p.lower(): p for p in players}
     scores, ranking = {}, []
-    found = SCORES.findall(text)
+    found = headed_lines(text, "SCORES")
     for part in found[-1].split(",") if found else []:
-        m = ONE_SCORE.match(part)
-        if m and (player := known.get(m.group(1).strip(" *`'\".").lower())):
-            scores[player] = float(m.group(2))
-    found = RANKING.findall(text)
+        got = one_score(part)
+        if got and (player := known.get(got[0].strip(" *`'\".").lower())):
+            scores[player] = got[1]
+    found = headed_lines(text, "RANKING")
     for part in found[-1].split(">") if found else []:
         if player := known.get(part.strip(" *`'\".").lower()):
             ranking.append(player)

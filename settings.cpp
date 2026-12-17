@@ -231,8 +231,8 @@ const char* SkillWord(SkillChoice skill) {
     return i >= 0 && i < kSkillChoices ? kSkillWords[i] : "?";
 }
 
-void SettingsInit(void* module) {
-    DWORD len = GetModuleFileNameW((HMODULE)module, g_path, MAX_PATH);
+void SettingsInit(void* library) {
+    DWORD len = GetModuleFileNameW((HMODULE)library, g_path, MAX_PATH);
     while (len > 0 && g_path[len - 1] != L'\\') --len;
     swprintf(g_path + len, MAX_PATH - len, L"MP3Kex.ini");
     g_looked = false;

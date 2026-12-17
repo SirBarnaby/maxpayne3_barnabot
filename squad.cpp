@@ -1740,8 +1740,11 @@ void Arm(void* thread, Member& member, uint32_t handle, const Spot& here) {
     const Weapon* wanted = member.wanted ? member.wanted : WeaponWanted(member);  // (a body taken over has none chosen)
     const bool loaded = Call(thread, kHasWeaponLoaded, wanted->hash).Bool();
     member.weapon = loaded ? wanted : &kWeapons[0];
-    if (!loaded && wanted != &kWeapons[0] && ++g.tk.notLoaded[wanted - kWeapons] == kNotLoadedGivesUp) {
-        Log("squad: the game has not loaded %s for a bot %d times; bots leave it alone in this match", wanted->name, kNotLoadedGivesUp);
+    if (!loaded && wanted != &kWeapons[0]) {
+        int& misses = g.tk.notLoaded[wanted - kWeapons];
+        ++misses;
+        if (misses == kNotLoadedGivesUp)
+            Log("squad: the game has not loaded %s for a bot %d times; bots leave it alone in this match", wanted->name, kNotLoadedGivesUp);
     }
     Call(thread, kSetPedCombatRangeMax, handle, member.weapon->range);
     Call(thread, kSetPedSeeingRange, handle, kSeeingRange);
@@ -4876,9 +4879,11 @@ bool Hides(void* thread, Member& member, uint32_t handle, const Spot& here, uint
     if (other || now >= member.hideUntil || healed || near || meets || found) {
         const HideWhy why = healed ? HideWhy::Healed : found ? HideWhy::Seen : near || meets ? HideWhy::Near : other ? HideWhy::Other : HideWhy::TimeUp;
         ++g.hideWhy[(int)why];
-        if (meets && !healed && !found && ++g.hideMeets <= kHideMeetsLogged) {
-            Log("squad: %s comes out to meet the player in slot %u closing in on its hiding place (%.0f m, %.0f m when it hid)", member.name,
-                (unsigned)target, member.lastDistance, member.hideTargetAt);
+        if (meets && !healed && !found) {
+            ++g.hideMeets;
+            if (g.hideMeets <= kHideMeetsLogged)
+                Log("squad: %s comes out to meet the player in slot %u closing in on its hiding place (%.0f m, %.0f m when it hid)", member.name,
+                    (unsigned)target, member.lastDistance, member.hideTargetAt);
         }
         // Out again to fire, the way it came, when the opponent is still where they were; else it fights from here.
         const bool out = target == member.hideTarget && !member.lastClear && member.lastDistance >= kHideBreak && member.hideStraight &&
@@ -5011,9 +5016,11 @@ const int kEngagesLogged = 12;
 bool Engages(Member& member, uint32_t target, float firesWithin, unsigned long now) {
     const bool engages = target != kSlots && MindOn() && !member.special && !g.runAndStun && !LabOption("oldorder") && member.lastClear &&
                          member.lastDistance <= firesWithin && now >= member.mi.reloadUntil && Well(member.health) >= kEngageWell;
-    if (engages && !member.engaged && (++g.engages <= kEngagesLogged || LabOption("coverlog"))) {
-        Log("squad: %s takes on the player in slot %u it sees, %.0f m off (health %d), before hiding, cover or holding", member.name, (unsigned)target,
-            member.lastDistance, member.health);
+    if (engages && !member.engaged) {
+        ++g.engages;
+        if (g.engages <= kEngagesLogged || LabOption("coverlog"))
+            Log("squad: %s takes on the player in slot %u it sees, %.0f m off (health %d), before hiding, cover or holding", member.name,
+                (unsigned)target, member.lastDistance, member.health);
     }
     member.engaged = engages;
     return engages;
@@ -5425,9 +5432,12 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     if (!fights && !styled && !g.runAndStun && member.lastClear && member.lastDistance > firesWithin && member.lastDistance >= kCoverFightFrom &&
         now - member.openRunAt >= (outgunned ? kOutgunnedGapMs : kOpenRunGapMs) && !member.hideUntil && !LabOption("openrun") &&
         (outgunned || Call(thread, kHasPedClearLosToPed, targetHandle, handle).Bool())) {
-        if (outgunned && ++g.outgunned <= kOpenRunsLogged)
-            Log("squad: %s is hit by the player in slot %u from %.0f m, beyond its gun's reach: out of their sight at once", member.name, (unsigned)target,
-                member.lastDistance);
+        if (outgunned) {
+            ++g.outgunned;
+            if (g.outgunned <= kOpenRunsLogged)
+                Log("squad: %s is hit by the player in slot %u from %.0f m, beyond its gun's reach: out of their sight at once", member.name,
+                    (unsigned)target, member.lastDistance);
+        }
         member.openRunAt = now;
         member.mi.coverOwedUntil = now + kHitCoverWithinMs;
         member.mi.coverForReload = false;

@@ -244,7 +244,9 @@ bool Place(void* thread) {
         g_career.startXp = game;
         g_career.online = game;
         const time_t now = time(nullptr);
-        strftime(g_career.started, sizeof g_career.started, "%Y-%m-%d %H:%M", localtime(&now));
+        struct tm local {};
+        localtime_s(&local, &now);
+        strftime(g_career.started, sizeof g_career.started, "%Y-%m-%d %H:%M", &local);
         Save();
         Log("career: your LAN career starts from the experience the game shows now, %d (rank %d); MP3Kex.career keeps it", game, Rank(thread));
     } else if (game != g_career.xp) {

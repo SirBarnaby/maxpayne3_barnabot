@@ -314,7 +314,8 @@ const uint32_t kGetPlayerId = 0x1CC648EA, kGetPlayerPed = 0x6E31E993, kGetPedCoo
 // text, command.h; "f1.5": a float; anything else: a whole number). Gives how many arguments, -1 when there is no hash.
 int CommandWords(char* text, uint32_t* hash, uint32_t* slots) {
     int count = -1;
-    for (char* word = strtok(text, " "); word && count < kMostArguments; word = strtok(nullptr, " ")) {
+    char* rest = nullptr;
+    for (char* word = strtok_r(text, " ", &rest); word && count < kMostArguments; word = strtok_r(nullptr, " ", &rest)) {
         if (count < 0) *hash = (uint32_t)strtoul(word, nullptr, 16);
         else if (word[0] == 's') slots[count] = BridgeSlotHandle((uint32_t)strtoul(word + 1, nullptr, 10));
         else if (word[0] == 't') slots[count] = ScriptText(word + 1);
@@ -394,7 +395,8 @@ void Line(void* thread, char* line) {
         return;
     }
     if (!strncmp(line, "has ", 4)) {  // "has <command name or 0x hash>...": whether the game has these script commands
-        for (char* word = strtok(line + 4, " "); word; word = strtok(nullptr, " ")) {
+        char* rest = nullptr;
+        for (char* word = strtok_r(line + 4, " ", &rest); word; word = strtok_r(nullptr, " ", &rest)) {
             const bool hex = word[0] == '0' && (word[1] == 'x' || word[1] == 'X');
             const uint32_t hash = hex ? (uint32_t)strtoul(word + 2, nullptr, 16) : PieceNameHash(word);
             const auto handler = reinterpret_cast<uintptr_t>(NativeHandler(hash)), exe = reinterpret_cast<uintptr_t>(GetModuleHandleW(nullptr));
@@ -462,7 +464,8 @@ void Line(void* thread, char* line) {
         uint32_t slots[8] = {};
         int count = -1;
         uint32_t eventId = 0;
-        for (char* word = strtok(line + 6, " "); word && count < 8; word = strtok(nullptr, " ")) {
+        char* rest = nullptr;
+        for (char* word = strtok_r(line + 6, " ", &rest); word && count < 8; word = strtok_r(nullptr, " ", &rest)) {
             if (count < 0) eventId = (uint32_t)strtoul(word, nullptr, 16);
             else slots[count] = word[0] == 'f' ? CommandSlot((float)atof(word + 1)) : (uint32_t)strtoul(word, nullptr, 0);
             ++count;

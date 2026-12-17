@@ -426,7 +426,7 @@ def selftest() -> int:
     checks = [
         (run.build == "Dec 12 2026 12:11:19", "build"),
         (run.level == "40" and run.film == "L40_55853", "film and level"),
-        (len(rook.stops) == 1 and rook.stops[0][3] == 4.8, "one stop of 4.8 s"),
+        (len(rook.stops) == 1 and math.isclose(rook.stops[0][3], 4.8), "one stop of 4.8 s"),
         (rook.deaths == 1 and abs(rook.dead_s - 10.0) < 0.01, "a death of 10 s"),
         (rook.hits == 1 and rook.hits_quiet == 1 and vega.hits == 1 and vega.hits_quiet == 0, "hits"),
         (vega.answers == 1 and vega.answers_firing == 1 and rook.answers == 1 and rook.answers_firing == 0, "answers"),
@@ -459,8 +459,8 @@ def selftest() -> int:
         return out
     both = {1: walk(1, 180.0, 2, -1.0), 2: walk(2, 180.0, 1, 2.5)}
     one, two = trace_numbers(both[1], both), trace_numbers(both[2], both)
-    checks.append((one["coldreply"] == 0.0 and one["coldoff"] == 180.0, "a cold hit facing away, no reply"))
-    checks.append((two["coldreply"] == 1.0 and two["coldoff"] == 0.0, "a cold hit facing them, a reply"))
+    checks.append((math.isclose(one["coldreply"], 0.0, abs_tol=1e-9) and math.isclose(one["coldoff"], 180.0), "a cold hit facing away, no reply"))
+    checks.append((math.isclose(two["coldreply"], 1.0) and math.isclose(two["coldoff"], 0.0, abs_tol=1e-9), "a cold hit facing them, a reply"))
     failed = [what for ok, what in checks if not ok]
     if failed:
         print("scorecard selftest FAILED: " + ", ".join(failed))

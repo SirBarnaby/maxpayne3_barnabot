@@ -543,7 +543,7 @@ def selftest() -> None:
     assert a["first_shot_when_both_see"]["bot"] == 1, a
     assert result["fighters"][1]["kills"] == 1 and result["fighters"][0]["deaths"] == 1
     assert 13.5 <= a["fight_distance_median_m"] <= 14.5, a
-    assert 3.6 <= a["danger_s"] <= 4.1 and a["still_in_danger_share"] == 1.0 and 0.8 <= a["still_meant_s"] <= 1.1, a
+    assert 3.6 <= a["danger_s"] <= 4.1 and math.isclose(a["still_in_danger_share"], 1.0) and 0.8 <= a["still_meant_s"] <= 1.1, a
     b = result["fighters"][1]["against_all"]  # (its opponent is the human here, and its line to them is clear)
     assert abs(b["closing_without_firing_s"] - a["closing_without_firing_s"]) <= 0.2 and abs(b["reaction_median_s"] - 3.2) < 0.15, b
     # From trace version 2 on, the bot's own sense of being aimed at counts (here for 2 s), not the human's shots.

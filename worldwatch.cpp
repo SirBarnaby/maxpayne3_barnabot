@@ -522,7 +522,8 @@ const uint8_t* g_lastFirst = nullptr;
 
 void LookNow(const char* moment, unsigned long now) {
     g_lastLook = now;
-    if (!g_tables && !(g_tables = (Thing(*)[kTableSize])calloc(2, sizeof g_tables[0]))) return;
+    if (!g_tables) g_tables = (Thing(*)[kTableSize])calloc(2, sizeof g_tables[0]);
+    if (!g_tables) return;
     const uint8_t* first = TreeFirstPlace();
     if (first != g_lastFirst) {
         Log("world watch: the world's list %s", first ? "is there: the watch looks through it four times a second" : "is gone (no match)");

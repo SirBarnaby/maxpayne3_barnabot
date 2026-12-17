@@ -135,6 +135,8 @@ void MakeDeadMenWalking(uint8_t* record, const uint8_t* coopMatch, const Target&
     ReadMemory(record + kListMatches, &matches);
     ReadMemory(coopMatch + kMatchValueCount, &valueCount);
     ReadMemory(coopMatch + kMatchMode, &mode);
+    // (Read again from the game's memory: the caller's checks no longer hold if the game changed it in between.)
+    if (!matches || valueCount > (uint32_t)kMaxValues) return;
     // The two matches first, while the list is still hidden.
     for (int i = 0; i < 2; ++i) {
         uint8_t* match = (uint8_t*)(uintptr_t)(matches + i * kMatchBytes);

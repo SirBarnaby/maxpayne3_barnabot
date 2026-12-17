@@ -3,6 +3,7 @@
 #include <windows.h>
 
 #include <atomic>
+#include <cstdarg>
 #include <cstdio>
 #include <cstring>
 #include <mutex>
@@ -380,6 +381,16 @@ void OpenList(uint32_t list, bool hostLobby) {
     }
 }
 
+// Adds to the text in `out` (`size` bytes with its closing zero), cut short at the end of it.
+__attribute__((format(printf, 3, 4))) void Add(char* out, size_t size, const char* format, ...) {
+    const size_t used = strnlen(out, size);
+    if (used + 1 >= size) return;
+    va_list args;
+    va_start(args, format);
+    vsnprintf(out + used, size - used, format, args);
+    va_end(args);
+}
+
 bool TextIs(const uint8_t* at, const char* text) {
     const size_t size = strlen(text) + 1;
     return at && IsReadableMemory(at, size) && memcmp(at, text, size) == 0;
@@ -556,9 +567,9 @@ void Heading() {
     const int bots = SquadLobbyBots();  // (one in Dead Men Walking)
     if (bots > 0) snprintf(wanted, sizeof wanted, "%s%d BOT%s", kOurs, bots, bots == 1 ? "" : "S");
     const int blocked = OfflineHeld();
-    if (blocked == 0) snprintf(wanted + strlen(wanted), sizeof wanted - strlen(wanted), "%sOFFLINE", wanted[0] ? " - " : kOurs);
-    if (blocked > 0) snprintf(wanted + strlen(wanted), sizeof wanted - strlen(wanted), "%sOFFLINE, %d BLOCKED", wanted[0] ? " - " : kOurs, blocked);
-    if (UnlockIsOn()) snprintf(wanted + strlen(wanted), sizeof wanted - strlen(wanted), "%sALL UNLOCKED, NOT SAVED", wanted[0] ? " - " : kOurs);
+    if (blocked == 0) Add(wanted, sizeof wanted, "%sOFFLINE", wanted[0] ? " - " : kOurs);
+    if (blocked > 0) Add(wanted, sizeof wanted, "%sOFFLINE, %d BLOCKED", wanted[0] ? " - " : kOurs, blocked);
+    if (UnlockIsOn()) Add(wanted, sizeof wanted, "%sALL UNLOCKED, NOT SAVED", wanted[0] ? " - " : kOurs);
     if (wanted[0]) {
         if (written && TextIs(heading + kTextKey, wanted)) return;
         heading[kTextRaw] = 1;

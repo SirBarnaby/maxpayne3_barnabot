@@ -66,9 +66,9 @@ uint8_t* Tree() {
 // Whether a thing with this method table has been destroyed: the game's destructors leave rage's datBase table in it,
 // and a freed thing's first word may be anything (a table outside the game whose method +0x10 lies in no module).
 bool InSomeModule(uint32_t address) {
-    HMODULE module = nullptr;
+    HMODULE owner = nullptr;
     return address && GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT,
-                                         (LPCWSTR)(uintptr_t)address, &module) && module;
+                                         (LPCWSTR)(uintptr_t)address, &owner) && owner;
 }
 
 bool Destroyed(uint32_t thing, uint32_t* table) {

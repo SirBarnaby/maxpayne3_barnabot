@@ -34,7 +34,7 @@ if [[ -n "$zero" && -f "$FILM/frames.txt" ]]; then
   done < "$FILM/frames.txt"
 fi
 (( first_n && last_n > first_n )) && step=$(( (last_ms - first_ms) / (last_n - first_n) ))
-mapfile -t frames < <(ls "$FILM" | grep -E '^f[0-9]{5}\.jpg$' | sort)
+mapfile -t frames < <(ls -- "$FILM" | grep -E '^f[0-9]{5}\.jpg$' | sort)
 picked=()
 for f in "${frames[@]}"; do
   n=$((10#${f:1:5}))

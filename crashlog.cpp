@@ -27,14 +27,14 @@ LONG CALLBACK OnFault(EXCEPTION_POINTERS* info) {
     uintptr_t target = code == EXCEPTION_ACCESS_VIOLATION && record->NumberParameters >= 2 ? record->ExceptionInformation[1] : 0;
     Log("FAULT %d: code 0x%08lX at exe+0x%lX (address 0x%lX), touching 0x%lX, thread %lu", (int)g_reports, code,
         (unsigned long)(at - base), (unsigned long)at, (unsigned long)target, GetCurrentThreadId());
-    HMODULE module = nullptr;
+    HMODULE owner = nullptr;
     char path[MAX_PATH] = "";
-    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)at, &module) && module) {
-        GetModuleFileNameA(module, path, sizeof path);
+    if (GetModuleHandleExA(GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS | GET_MODULE_HANDLE_EX_FLAG_UNCHANGED_REFCOUNT, (LPCSTR)at, &owner) && owner) {
+        GetModuleFileNameA(owner, path, sizeof path);
         const char* name = path;
         for (const char* c = path; *c; ++c)
             if (*c == '\\') name = c + 1;
-        Log("FAULT is in %s+0x%lX", name, (unsigned long)(at - (uintptr_t)module));
+        Log("FAULT is in %s+0x%lX", name, (unsigned long)(at - (uintptr_t)owner));
     } else {
         Log("FAULT is in no loaded library");
     }

@@ -52,7 +52,8 @@ Tour g_tour;
 
 void ProgressPath(wchar_t* path) {
     LogicFolder(L"traces", path);
-    wcscat(path, L"tour.txt");
+    const size_t length = wcsnlen(path, MAX_PATH);
+    if (length < MAX_PATH) swprintf(path + length, MAX_PATH - length, L"tour.txt");
 }
 
 // Reads MP3Kex.tour and traces\tour.txt again (no tour without the first), and the lab's MP3Kex.goto: a map's place

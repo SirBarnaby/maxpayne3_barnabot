@@ -10,6 +10,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <string>
 #include <vector>
 
@@ -43,9 +44,12 @@ int main(int argc, char** argv) {
         else if (!strcmp(argv[i], "--tick-ms") && i + 1 < argc) tickArg = std::max(0, atoi(argv[++i]));
         else words.emplace_back(argv[i]);
     }
-    srand((unsigned)seed);
-    std::string make = "mkdir -p '" + sim::g_folder + "nav' '" + sim::g_folder + "walk'";
-    if (system(make.c_str()) != 0) return 2;
+    sim::g_random.seed((unsigned)seed);
+    // (Folders and files by the library, not the shell: a folder name is never read as a command.)
+    std::error_code failed;
+    std::filesystem::create_directories(sim::g_folder + "nav", failed);
+    if (!failed) std::filesystem::create_directories(sim::g_folder + "walk", failed);
+    if (failed) return 2;
     // The settings file is read from the working folder (the stand-in's module name has no folder), so work in DIR.
     char whole[PATH_MAX];
     if (!realpath(sim::g_folder.c_str(), whole) || chdir(whole) != 0) return 2;
@@ -58,8 +62,9 @@ int main(int argc, char** argv) {
     }
     // The level's nav data, from the repository's nav folder (the lab ships the same files).
     const std::string nav = std::string(KEXSIM_ROOT) + "/nav/level" + std::to_string(level) + ".nav";
-    make = "cp '" + nav + "' '" + sim::g_folder + "nav/'";
-    if (system(make.c_str()) != 0) fprintf(stderr, "kexsim: no nav data %s\n", nav.c_str());
+    std::filesystem::copy_file(nav, sim::g_folder + "nav/" + std::filesystem::path(nav).filename().string(),
+                               std::filesystem::copy_options::overwrite_existing, failed);
+    if (failed) fprintf(stderr, "kexsim: no nav data %s\n", nav.c_str());
     {
         FILE* quiet = fopen((sim::g_folder + "MP3Kex.quiet").c_str(), "wb");
         std::string line = "hands-off run";

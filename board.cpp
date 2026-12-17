@@ -164,7 +164,9 @@ void AddBotRows(uint8_t* board) {
     bool perTeam = false;
     for (int i = 0; i < count; ++i) {
         const int place = (int8_t)shown[i].row[kRowPlace];
-        if (place >= 0 && place < (int)kBoardRows && ++claims[place] > 1) perTeam = true;
+        if (place < 0 || place >= (int)kBoardRows) continue;
+        ++claims[place];
+        if (claims[place] > 1) perTeam = true;
     }
     const uint32_t kind = Word(board + kKind);
     const int pageTeam = perTeam ? (kind <= 1 ? (int)kind : -1) : -2;  // -2: one list for everybody

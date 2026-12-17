@@ -26,7 +26,7 @@ struct Line {
 };
 Line g_lines[2];
 std::atomic<int> g_live{0};
-const Line& Live() { return g_lines[g_live.load(std::memory_order_acquire)]; }
+const Line& Live() { return g_lines[g_live.load()]; }
 
 // The timers answered, with the real ones from the system's own export tables (never from a table this file changes).
 // The game gets QueryPerformanceCounter answered; the plugin and this library keep theirs real (perf.cpp's lines and
@@ -95,9 +95,9 @@ bool WriteEntry(void** entry, void* value) {
 }
 
 // Answers the module's imports of the timers (found by the address they were bound to).
-int AnswerIn(HMODULE module, bool game) {
-    if (!module) return 0;
-    auto* base = (unsigned char*)module;
+int AnswerIn(HMODULE image, bool game) {
+    if (!image) return 0;
+    auto* base = (unsigned char*)image;
     auto* nt = (IMAGE_NT_HEADERS*)(base + ((IMAGE_DOS_HEADER*)base)->e_lfanew);
     const IMAGE_DATA_DIRECTORY dir = nt->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_IMPORT];
     if (!dir.VirtualAddress) return 0;
@@ -160,9 +160,9 @@ bool FastClockRate(int times) {
     next.gameMs = was.gameMs + (next.realMs - was.realMs) * was.times;
     next.gameTgt = was.gameTgt + (next.realTgt - was.realTgt) * was.times;
     next.times = times;
-    const int other = 1 - g_live.load(std::memory_order_relaxed);
+    const int other = 1 - g_live.load();
     g_lines[other] = next;
-    g_live.store(other, std::memory_order_release);
+    g_live.store(other);
     return true;
 }
 

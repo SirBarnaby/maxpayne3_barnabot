@@ -101,16 +101,16 @@ double PerfMs(uint64_t ticks) { return (double)ticks / TicksPerMs(); }
 
 void PerfAdd(PerfPart part, uint64_t ticks) {
     Part& p = g_parts[(int)part];
-    p.total.fetch_add(ticks, std::memory_order_relaxed);
-    p.count.fetch_add(1, std::memory_order_relaxed);
-    uint64_t was = p.longest.load(std::memory_order_relaxed);
-    while (ticks > was && !p.longest.compare_exchange_weak(was, ticks, std::memory_order_relaxed)) {
+    p.total.fetch_add(ticks);
+    p.count.fetch_add(1);
+    uint64_t was = p.longest.load();
+    while (ticks > was && !p.longest.compare_exchange_weak(was, ticks)) {
     }
 }
 
 bool PerfFrameThread(const void* scriptThread) { return scriptThread == g_frameThread; }
 
-void PerfCommand() { g_commands.fetch_add(1, std::memory_order_relaxed); }
+void PerfCommand() { g_commands.fetch_add(1); }
 
 void PerfCommandTook(uint32_t hash, uint64_t ticks) {
     if (g_slow.open) {
@@ -133,7 +133,7 @@ void PerfSlowStart() {
     g_slow.open = true;
     g_slow.calls = 0, g_slow.ticks = 0;
     for (CommandTime& c : g_slow.commands) c = CommandTime{};
-    for (int i = 0; i < (int)PerfPart::Count; ++i) g_slow.parts[i] = g_parts[i].total.load(std::memory_order_relaxed);
+    for (int i = 0; i < (int)PerfPart::Count; ++i) g_slow.parts[i] = g_parts[i].total.load();
     g_slow.marks[0] = {"the start", PerfNow()};
     g_slow.markCount = 1;
 }
@@ -162,7 +162,7 @@ void PerfSlowEnd(double slowMs, const char* what, const char* who) {
     used += snprintf(line + used, sizeof line - used, " most of it from %s to %s (%.1f ms);", marks[longest - 1].label, marks[longest].label,
                      (double)(marks[longest].at - marks[longest - 1].at) / perMs);
     for (int i = 0; i < (int)PerfPart::Count; ++i) {
-        const uint64_t total = g_parts[i].total.load(std::memory_order_relaxed);
+        const uint64_t total = g_parts[i].total.load();
         if (total < g_slow.parts[i]) continue;  // (a report has emptied the totals since)
         const double ms = (double)(total - g_slow.parts[i]) / perMs;
         if (ms >= 0.1 && used < (int)sizeof line - 60) used += snprintf(line + used, sizeof line - used, " %s %.1f ms;", kParts[i].name, ms);

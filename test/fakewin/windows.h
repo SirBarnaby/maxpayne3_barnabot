@@ -40,10 +40,10 @@ inline void FakeNarrow(const wchar_t* in, char* out) { wcstombs(out, in, 400); }
 inline HANDLE CreateFileW(const wchar_t* path, DWORD access, DWORD, void*, DWORD how, DWORD, HANDLE) {
     char p[400];
     FakeNarrow(path, p);
-    struct stat st;
-    const bool there = stat(p, &st) == 0;
-    if ((how == CREATE_NEW && there) || (how == OPEN_EXISTING && !there)) return INVALID_HANDLE_VALUE;
-    FILE* f = fopen(p, (access & GENERIC_WRITE) ? "wb" : "rb");
+    // (The open itself says whether the file is there: "wbx" fails on a file that is, "rb" and "r+b" on one that is not.)
+    const bool write = access & GENERIC_WRITE;
+    const char* mode = how == CREATE_NEW ? "wbx" : how == OPEN_EXISTING ? (write ? "r+b" : "rb") : (write ? "wb" : "rb");
+    FILE* f = fopen(p, mode);
     return f ? (HANDLE)f : INVALID_HANDLE_VALUE;
 }
 inline BOOL WriteFile(HANDLE h, const void* data, DWORD n, DWORD* put, void*) {

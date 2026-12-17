@@ -31,7 +31,10 @@ PatternResult FindPattern(const uint8_t* begin, const uint8_t* end, const char* 
         if (!at) break;
         size_t i = 1;
         while (i < n && (wild[i] || at[i] == bytes[i])) ++i;
-        if (i == n && result.count++ == 0) result.first = at;
+        if (i == n) {
+            if (result.count == 0) result.first = at;
+            ++result.count;
+        }
     }
     return result;
 }
