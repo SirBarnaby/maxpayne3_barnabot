@@ -7,6 +7,8 @@
 <p align="center"><em>Max Payne 3 multiplayer with bots: full matches, any time, no internet needed.</em></p>
 
 <p align="center">
+  <a href="https://github.com/SirBarnaby/maxpayne3_barnabot/releases/latest"><img src="https://img.shields.io/badge/download-v1.2.0-24292f?style=flat" alt="Download version 1.2.0" /></a>
+  &nbsp;
   <img src="https://img.shields.io/badge/bots-up%20to%2015-24292f?style=flat" alt="Up to 15 bots" />
   &nbsp;
   <img src="https://img.shields.io/badge/maps-all%2018%20LAN%20maps-24292f?style=flat" alt="All 18 LAN maps" />
@@ -40,7 +42,7 @@ Max Payne 3 has one of the best-feeling multiplayer modes of its time, but good 
 
 There are thirty named regulars. Half of them have a play style of their own, such as rusher, marksman, flanker or scavenger.
 
-- **They fight in style.** Shootdodges, rolls, blind fire from cover, grenades and Bursts, all with the players' own animations.
+- **They fight in style.** Shootdodges, rolls, grenades and Bursts, all with the players' own animations. The 2.0 test version adds blind fire from cover.
 - **They play fair.** Bots react to what they see and hear, not to what the game knows. Sneak up on one and it will be surprised.
 - **They work as a team.** Pairs stick together, pin and flank, and go after whoever killed their partner.
 - **They remember you.** Keep killing the same bot and it may declare a Vendetta. Old rivals greet you in the next match.
@@ -58,7 +60,18 @@ The clips follow bots through a real match and are sped up to about twice normal
 
 You need Max Payne 3 on PC (tested with the Steam version, latest patch).
 
-There is no ready-made download yet, so the mod has to be built once. On Linux, or in [WSL](https://learn.microsoft.com/windows/wsl/install) on Windows:
+Download **MaxPayne3-KEX-1.2.0.zip** from the [latest release](https://github.com/SirBarnaby/maxpayne3_barnabot/releases/latest). Then:
+
+1. Extract the ZIP into the game folder, next to `MaxPayne3.exe`. You should now have a `plugins` folder there.
+2. Download the **Win32** `dinput8.dll` of [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases) and put it in the same folder.
+3. Start the game as usual, go to **Multiplayer → LAN** and host a match. The lobby's heading should end in **OFFLINE**.
+
+**To remove it**, delete `dinput8.dll` and the `plugins` folder.
+
+<details>
+<summary><b>Build the 2.0 test version yourself</b></summary>
+
+The code in this repository is newer than the download. On Linux, or in [WSL](https://learn.microsoft.com/windows/wsl/install) on Windows:
 
 ```bash
 sudo apt install git zip g++-mingw-w64-i686-posix
@@ -67,13 +80,9 @@ cd maxpayne3_barnabot
 bash package.sh
 ```
 
-This makes `build/MaxPayne3-KEX-dev.zip`. Then:
+This makes `build/MaxPayne3-KEX-dev.zip`, which installs the same way.
 
-1. Extract the ZIP into the game folder, next to `MaxPayne3.exe`. You should now have a `plugins` folder there.
-2. Download the **Win32** `dinput8.dll` of [Ultimate ASI Loader](https://github.com/ThirteenAG/Ultimate-ASI-Loader/releases) and put it in the same folder.
-3. Start the game as usual, go to **Multiplayer → LAN** and host a match. The lobby's heading should end in **OFFLINE**.
-
-**To remove it**, delete `dinput8.dll` and the `plugins` folder.
+</details>
 
 ## Settings
 
@@ -99,7 +108,7 @@ The mod is made for hosting a LAN match on your own.
 No, only in multiplayer.
 
 **How finished is it?**  
-Very playable, and still improving. The code here is the 2.0 test version. If you prefer how the bots fought in 1.2, set `brain = classic` in `MP3Kex.ini`.
+Very playable, and still improving. The download is 1.2.0. The code here, and the clips above, are from the 2.0 test version, where the bots fight differently.
 
 **Is this an official mod?**  
 No. It isn't affiliated with Rockstar Games or Remedy, and it contains no game files.
