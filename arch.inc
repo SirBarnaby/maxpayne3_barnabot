@@ -23,7 +23,7 @@
 // (Think's prelude: falls, vaults, stuck bodies, painkillers), the walk to an opponent out of sight (Think's closing
 // in: the skill "hunt") and the walk with nobody about (Explore: "roam").
 
-const float kArchNear = 10.0f, kArchFarBy = 6.0f, kArchCrowdWithin = 25.0f;
+const float kArchFarBy = 6.0f, kArchCrowdWithin = 25.0f;
 const int kArchLoggedMost = 40;              // decision lines per architecture in the log (all for the filmed bot)
 const unsigned long kArchGaveMs = 3000;      // the planner: what a step gave that the senses cannot see lasts this long
 const unsigned long kArchBarredMs = 5000;    // ... an action that failed is left out of plans this long
@@ -60,7 +60,6 @@ ArchSense ArchSenses(void* thread, Member& member, uint32_t handle, const Spot& 
     const Kit& kit = member.tk;
     s.health = Well(member.health);
     const int size = MagSize(member), left = mi.magLeft > 0 ? mi.magLeft : size;  // (0: not fired yet, a full magazine)
-    s.mag = size > 0 ? std::min(1.0f, (float)left / (float)size) : 1.0f;
     s.hitAgo = member.dm.hitAt ? (float)(now - member.dm.hitAt) : 1e9f;
     s.ideal = StyleIdeal(member);
     uint32_t f = 0;
@@ -78,14 +77,11 @@ ArchSense ArchSenses(void* thread, Member& member, uint32_t handle, const Spot& 
         if (member.lastClear) f |= kAfSee;
         if (StyleFights(member, target, now)) f |= kAfEngaged;
         if (member.lastClear || Knows(member, target, now)) f |= kAfKnown;
-        if (d < kArchNear) f |= kAfNear;
+        if (d < kPlanNear) f |= kAfNear;
         if (d > s.ideal + kArchFarBy) f |= kAfFar;
         if (d <= member.weapon->range * kit.rangeTimes) f |= kAfInRange;
-        if (member.lastClear && d <= member.traits->strikes && now - member.lastMelee >= kMeleeEveryMs &&
-            FacingOff(thread, handle, here, Where(thread, targetHandle)) <= kStrikeFaces)
-            f |= kAfStrike;
-        if (!member.lastClear && member.grenades > 0 && (f & kAfKnown) && s.seenAgo >= (float)kThrowHiddenMs && s.seenAgo <= (float)kThrowSeenWithinMs &&
-            d >= kThrowFrom && d <= kThrowTo)
+        if (StyleStrikeNear(thread, member, handle, here, targetHandle, now)) f |= kAfStrike;
+        if (!member.lastClear && (f & kAfKnown) && s.seenAgo >= (float)kThrowHiddenMs && s.seenAgo <= (float)kThrowSeenWithinMs && GrenadeReady(member, now))
             f |= kAfGren;
         if (member.lastClear && d >= kDiveFrom && d <= kDiveTo && kit.diveStep == kDiveNone && (!kit.lastDiveAt || now - kit.lastDiveAt >= kDiveEveryMs)) f |= kAfDive;
         if (mi.whoHit == target && now < mi.whoHitUntil && kit.drop >= 5 && d >= kRollFrom && d <= kRollTo && (!kit.rollAt || now - kit.rollAt >= kRollEveryMs))
@@ -96,8 +92,7 @@ ArchSense ArchSenses(void* thread, Member& member, uint32_t handle, const Spot& 
             if (BetweenFlat(foes[i], here) <= kArchCrowdWithin) ++s.others;
         }
         if (s.others) f |= kAfCrowd;
-        const int point = NavReady() ? NavPointAt(here, 2.0f) : -1;
-        if (point >= 0 && !NavSeenFrom(point, there, true)) f |= kAfHidden;
+        if (StyleHidden(here, there)) f |= kAfHidden;
     }
     s.facts = f;
     return s;
@@ -128,7 +123,7 @@ bool ArchStart(ArchCtx& c, int skill) {
     const uint32_t f = c.s.facts;
     const unsigned long now = c.now;
     const bool engaged = (f & kAfEngaged) != 0;
-    ar.place = -1, ar.atSince = 0, ar.until = now;
+    ar.atSince = 0, ar.until = now;
     switch (skill) {
         case kSkStrafe:
             if (!engaged) return false;
@@ -178,7 +173,6 @@ bool ArchStart(ArchCtx& c, int skill) {
             int place = PlanPlace(m, skill == kSkFlank ? kActFlank : kActCover, c.here, c.there, c.target, now);
             if (place < 0 && skill == kSkCover) place = PlanPlace(m, kActRetreat, c.here, c.there, c.target, now);
             if (place < 0) return false;
-            ar.place = place;
             PadPoint(st, place, skill == kSkFlank ? "flanks" : "takes cover");
             st.arrivedAt = 0;
             ar.until = now + 2000 + (unsigned long)(BetweenFlat(c.here, NavSpot(place)) * 450.0f);
@@ -273,17 +267,17 @@ ArchRun ArchDo(ArchCtx& c, int skill) {
         if (!ar.over && ar.skill != kSkNone) ++g.ar.cut[k];
         ar.skill = skill, ar.over = true;
         if (!ArchStart(c, skill)) {
-            ar.lastSkill = skill, ar.lastEndAt = c.now, ar.lastFailed = true, ar.failedAt[skill] = c.now ? c.now : 1;
-            ++g.ar.failed[k], ++g.ar.refused[k][skill];
+            ar.failedAt[skill] = c.now ? c.now : 1;
+            ++g.ar.refused[k][skill];
             return kRunFailed;
         }
-        ar.over = false, ar.skillAt = c.now;
+        ar.over = false;
         ++g.ar.begun[k][skill];
     }
     const ArchRun run = ArchTick(c, skill);
     if (run != kRunRunning) {
-        ar.over = true, ar.lastSkill = skill, ar.lastEndAt = c.now, ar.lastFailed = run == kRunFailed;
-        if (run == kRunFailed) ar.failedAt[skill] = c.now ? c.now : 1, ++g.ar.failed[k], ++g.ar.broke[k][skill];
+        ar.over = true;
+        if (run == kRunFailed) ar.failedAt[skill] = c.now ? c.now : 1, ++g.ar.broke[k][skill];
         else ar.doneAt[skill] = c.now ? c.now : 1, ++g.ar.done[k];
     }
     return run;
@@ -322,7 +316,7 @@ struct TreeNode {
     int skill = kSkNone;         // Do: the skill
     unsigned long ms = 0;        // Timer: it passes once this often
     int parent = -1;
-    int kids[10] = {};
+    int kids[kTreeKidsMost] = {};
     int count = 0;
 };
 struct Tree {
@@ -332,7 +326,7 @@ struct Tree {
 } g_tree;
 
 int TreeAdd(TreeKind kind, const char* name, std::initializer_list<int> kids, uint32_t all = 0, uint32_t none = 0, int skill = kSkNone, unsigned long ms = 0) {
-    if (g_tree.count >= kTreeNodesMost || kids.size() > 10) {
+    if (g_tree.count >= kTreeNodesMost || kids.size() > (size_t)kTreeKidsMost) {
         g_tree.bad = true;
         return 0;
     }
@@ -457,7 +451,7 @@ void TreeThink(ArchCtx& c) {
     for (int n = ar.leaf; n >= 0 && depth < 12; n = g_tree.nodes[n].parent) {
         if (g_tree.nodes[n].parent == g_tree.root) {
             const TreeNode& root = g_tree.nodes[g_tree.root];
-            for (int i = 0; i < root.count && i < 16; ++i) {
+            for (int i = 0; i < root.count; ++i) {
                 if (root.kids[i] == n && !c.dry) ++g.ar.treeBranch[i];
             }
         }
@@ -748,8 +742,8 @@ int PlanSearch(uint32_t start, uint32_t goal, const float* cost, const bool* bar
     return 0;
 }
 
-// A plan for the goal now: its steps into the bot's plan; how many.
-int PlanMake(ArchCtx& c, int goal, int why) {
+// A plan for the goal now: its steps into the bot's plan.
+void PlanMake(ArchCtx& c, int goal, int why) {
     ArchState& ar = *c.ar;
     const unsigned long now = c.now;
     float cost[kPlanStepCount];
@@ -761,14 +755,10 @@ int PlanMake(ArchCtx& c, int goal, int why) {
     int states = 0;
     const int count = PlanSearch(PlanWorld(c.s, ar, now), kGoalBits[goal], cost, barred, ar.plan, &states);
     ar.goal = goal, ar.planCount = count, ar.planStep = 0, ar.planAt = now ? now : 1;
-    if (c.dry) return count;
+    if (c.dry) return;
     ++g.ar.replans[why];
-    if (!count) {
-        ++g.ar.noPlan;
-        return 0;
-    }
-    ++g.ar.plans[goal], g.ar.planSteps += count, g.ar.planStates += states;
-    return count;
+    if (!count) ++g.ar.noPlan;
+    else ++g.ar.plans[goal], g.ar.planSteps += count, g.ar.planStates += states;
 }
 
 // The plan in words, the step under way in brackets: "kill: arc > [dance]".
@@ -854,10 +844,10 @@ const ArchPercept* PlayerLate(const ArchState& ar, unsigned long now, unsigned l
 
 // A crosshair moved by a hand: a damped spring toward where it wants to aim, turning at most kPlayerTurnMost.
 void PlayerSpring(float& view, float& rate, float want, float dt) {
-    const float err = std::fmod(want - view + 540.0f, 360.0f) - 180.0f;
+    const float err = ShortTurn(want - view);
     const float accel = kPlayerSpringW * kPlayerSpringW * err - 2.0f * kPlayerSpringDamp * kPlayerSpringW * rate;
     rate = std::max(-kPlayerTurnMost, std::min(kPlayerTurnMost, rate + accel * dt));
-    view = std::fmod(view + rate * dt + 540.0f, 360.0f) - 180.0f;
+    view = ShortTurn(view + rate * dt);
 }
 
 // Its trigger: pressed in bursts (longer up close) while `ready` (the crosshair on them, its eyes on them), rests between.
@@ -914,10 +904,7 @@ void PlayerFrame(void* thread, Member& member, uint32_t handle, unsigned long no
     ar.viewAt = now ? now : 1;
     st.holdFire = true;
     const uint32_t whom = st.aimWhom;
-    if (!whom || !Living(thread, whom)) {
-        st.keysView = ar.view;
-        return;
-    }
+    if (!whom || !Living(thread, whom)) return;
     if (whom != ar.trackWhom) ar.trackWhom = whom, ar.trackCount = 0;
     const Spot here = Where(thread, handle), there = Where(thread, whom);
     ar.track[ar.trackNext] = {now, there.x, there.y};
@@ -926,10 +913,9 @@ void PlayerFrame(void* thread, Member& member, uint32_t handle, unsigned long no
     Spot aim = there;
     PlayerAimAt(ar, now, &aim);
     PlayerSpring(ar.view, ar.viewRate, HeadingTo(here, aim), (float)ms / 1000.0f);
-    st.keysView = ar.view;
     const float d = BetweenFlat(here, there);
     const bool onAim = AngleOff(ar.view, HeadingTo(here, there)) <= 4.0f + 30.0f / std::max(d, 1.0f);
-    const bool sees = member.lastClear && ar.hasLate && (ar.late.s.facts & kAfSee);
+    const bool sees = member.lastClear && ar.lateSees;
     PlayerTrigger(ar, onAim && sees, d, now);
     st.holdFire = !ar.trigger;
     if (member.lastClear) {
@@ -1005,17 +991,17 @@ void PlayerThink(ArchCtx& c) {
     ArchState& ar = *c.ar;
     const unsigned long now = c.now;
     ArchPercept seen;
-    seen.at = now, seen.s = c.s, seen.target = c.target, seen.there = c.there;
+    seen.at = now, seen.s = c.s;
     PlayerSee(ar, seen);
     ar.lagMs = c.dry ? 220 : ToolkitReactMs(*c.member, false, now);
     const ArchPercept& late = *PlayerLate(ar, now, ar.lagMs);
-    ar.late = late, ar.hasLate = true;
+    ar.lateSees = (late.s.facts & kAfSee) != 0;
     if (!c.dry) g.ar.lagSum += now - late.at, ++g.ar.lagCount;
     int habit = PlayerHabitNow(ar, late.s.facts, now);
     bool pick = habit != ar.habit || ar.over || ar.skill == kSkNone || (habit == kHabitReload && ar.skill != PlayerSkillFor(habit, late.s));
     for (int attempt = 0; attempt < 4; ++attempt) {
         if (habit != ar.habit) {
-            ar.habit = habit, ar.habitAt = now;
+            ar.habit = habit;
             if (!c.dry) ++g.ar.habits[habit];
         }
         const int skill = pick ? PlayerSkillFor(habit, late.s) : ar.skill;
@@ -1046,10 +1032,7 @@ bool ArchThink(void* thread, Member& member, uint32_t handle, const Spot& here, 
     ArchCtx c;
     c.thread = thread, c.member = &member, c.ar = &ar, c.handle = handle, c.here = here, c.now = now, c.kind = st.style;
     c.target = targetHandle ? target : kSlots, c.targetHandle = targetHandle;
-    if (targetHandle) {
-        const Spot real = Where(thread, targetHandle);
-        c.there = member.lastClear || !HonestSenses() || !Knows(member, target, now) ? real : member.mi.know[target];
-    }
+    if (targetHandle) c.there = StyleThere(member, target, Where(thread, targetHandle), now);
     c.s = ArchSenses(thread, member, handle, here, c.there, c.target, targetHandle, now);
     if (c.s.facts & kAfEngaged) {
         c.there = StyleEngage(thread, member, handle, here, target, targetHandle, now);
@@ -1075,10 +1058,7 @@ bool ArchThink(void* thread, Member& member, uint32_t handle, const Spot& here, 
             return false;
         case kBodyRoam:
             st.fight = false, st.aimWhom = 0;
-            StyleReload(thread, member, handle, now);
-            ToolkitStand(thread, member, handle);
-            member.target = kSlots;
-            Explore(thread, member, handle, here, now);
+            StyleExplore(thread, member, handle, here, now);
             return true;
         default:
             st.fight = true;
@@ -1109,34 +1089,33 @@ void ArchSelfTest() {
         const char* what;
         uint32_t facts;
         float d, health, hitAgo;
-        uint32_t tree, scores;  // the skills each may give (bits by ArchSkill)
+        uint32_t want;          // the skills either may give (bits by ArchSkill)
     };
     const auto B = [](int skill) { return 1u << skill; };
     const uint32_t combos = B(kSkDance) | B(kSkArc) | B(kSkSwing) | B(kSkPeek) | B(kSkStrafe);
     const Case cases[] = {
-        {"strike", fight | kAfStrike | kAfNear, 2.0f, 1.0f, 1e9f, B(kSkStrike), B(kSkStrike)},
-        {"nobody", kAfWell, 0.0f, 1.0f, 1e9f, B(kSkRoam), B(kSkRoam)},
-        {"unseen", kAfTarget | kAfKnown | kAfWell, 30.0f, 1.0f, 1e9f, B(kSkFlank), B(kSkFlank)},
-        {"dry", fight | kAfDry | kAfLow, 14.0f, 1.0f, 1e9f, B(kSkBackoff), B(kSkBackoff)},
-        {"far", fight | kAfFar, 36.0f, 1.0f, 1e9f, B(kSkPush), B(kSkPush)},
-        {"fight", fight, 14.0f, 1.0f, 1e9f, combos, combos},
-        {"lost", kAfTarget | kAfEngaged | kAfKnown | kAfGren | kAfWell, 18.0f, 1.0f, 1e9f, B(kSkGrenade), B(kSkGrenade)},
-        {"hurt", kAfTarget | kAfSee | kAfEngaged | kAfKnown | kAfInRange | kAfHurt | kAfHit, 14.0f, 0.25f, 300.0f, B(kSkCover), B(kSkCover)},
-        {"hit", fight | kAfHit | kAfHitNew | kAfRoll, 14.0f, 0.8f, 100.0f, B(kSkRoll), B(kSkRoll)},
+        {"strike", fight | kAfStrike | kAfNear, 2.0f, 1.0f, 1e9f, B(kSkStrike)},
+        {"nobody", kAfWell, 0.0f, 1.0f, 1e9f, B(kSkRoam)},
+        {"unseen", kAfTarget | kAfKnown | kAfWell, 30.0f, 1.0f, 1e9f, B(kSkFlank)},
+        {"dry", fight | kAfDry | kAfLow, 14.0f, 1.0f, 1e9f, B(kSkBackoff)},
+        {"far", fight | kAfFar, 36.0f, 1.0f, 1e9f, B(kSkPush)},
+        {"fight", fight, 14.0f, 1.0f, 1e9f, combos},
+        {"lost", kAfTarget | kAfEngaged | kAfKnown | kAfGren | kAfWell, 18.0f, 1.0f, 1e9f, B(kSkGrenade)},
+        {"hurt", kAfTarget | kAfSee | kAfEngaged | kAfKnown | kAfInRange | kAfHurt | kAfHit, 14.0f, 0.25f, 300.0f, B(kSkCover)},
+        {"hit", fight | kAfHit | kAfHitNew | kAfRoll, 14.0f, 0.8f, 100.0f, B(kSkRoll)},
     };
     ArchCtx c;
     c.dry = true, c.ar = &ar, c.now = 100000;
     for (const Case& one : cases) {
         c.s = ArchSense{};
         c.s.facts = one.facts, c.s.d = one.d, c.s.health = one.health, c.s.hitAgo = one.hitAgo, c.s.seenAgo = (one.facts & kAfSee) ? 0.0f : 3000.0f;
-        ar = ArchState{}, c.did = kSkNone, c.kind = kArchTree;
-        TreeThink(c);
-        ++checks;
-        if (!(one.tree & (1u << c.did))) fail("tree", one.what, c.did);
-        ar = ArchState{}, c.did = kSkNone, c.kind = kArchScores;
-        ScoresThink(c);
-        ++checks;
-        if (!(one.scores & (1u << c.did))) fail("scores", one.what, c.did);
+        for (const int kind : {kArchTree, kArchScores}) {
+            ar = ArchState{}, c.did = kSkNone, c.kind = kind;
+            if (kind == kArchTree) TreeThink(c);
+            else ScoresThink(c);
+            ++checks;
+            if (!(one.want & (1u << c.did))) fail(kStyleNames[kind], one.what, c.did);
+        }
     }
     // (The planner: an opponent known but unseen takes two steps or more to their fall; hurt and hit with a roll at hand,
     // a roll then cover; a reload under way while hit, cover then the reload; nobody, a roam.)
@@ -1206,17 +1185,19 @@ void ArchSummary() {
             if (g.ar.begun[k][skill]) used += snprintf(text + used, sizeof text - used, "%s%s %d", used ? ", " : "", kSkillNames[skill], g.ar.begun[k][skill]);
         }
         char why[320] = "";
+        int failed = 0;
+        for (int skill = kSkStrafe; skill < kSkCount; ++skill) failed += g.ar.refused[k][skill] + g.ar.broke[k][skill];
         for (int skill = kSkStrafe, used = 0; skill < kSkCount && used < (int)sizeof why - 32; ++skill) {
             if (g.ar.refused[k][skill] || g.ar.broke[k][skill])
                 used += snprintf(why + used, sizeof why - used, "%s%s %d/%d", used ? ", " : "", kSkillNames[skill], g.ar.refused[k][skill], g.ar.broke[k][skill]);
         }
         Log("arch: summary %s: skills begun: %s; %d done, %d failed, %d cut short; %d decision(s); failed (could not begin/broke off): %s", kStyleNames[s],
-            text, g.ar.done[k], g.ar.failed[k], g.ar.cut[k], g.ar.decisions[k], why);
+            text, g.ar.done[k], failed, g.ar.cut[k], g.ar.decisions[k], why);
     }
     if (g.st.bots[kArchTree] && g_tree.root >= 0) {
         char text[320] = "";
         const TreeNode& root = g_tree.nodes[g_tree.root];
-        for (int i = 0, used = 0; i < root.count && i < 16 && used < (int)sizeof text - 32; ++i) {
+        for (int i = 0, used = 0; i < root.count && used < (int)sizeof text - 32; ++i) {
             used += snprintf(text + used, sizeof text - used, "%s%s %d", i ? ", " : "", g_tree.nodes[root.kids[i]].name, g.ar.treeBranch[i]);
         }
         Log("arch: summary tree: thoughts per branch: %s", text);

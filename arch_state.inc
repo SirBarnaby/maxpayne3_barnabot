@@ -10,7 +10,7 @@ enum ArchFact : uint32_t {
     kAfSee = 1u << 1,       // ... in its line of fire now
     kAfEngaged = 1u << 2,   // ... a fight it has: seen within its reach, lost from sight a moment ago, or its hitter
     kAfKnown = 1u << 3,     // ... it knows where they are (seen or heard lately)
-    kAfNear = 1u << 4,      // ... within kArchNear
+    kAfNear = 1u << 4,      // ... within kPlanNear (style.inc)
     kAfFar = 1u << 5,       // ... farther than the range it likes plus kArchFarBy
     kAfInRange = 1u << 6,   // ... within its gun's reach
     kAfStrike = 1u << 7,    // ... at arm's length in front of it, a strike ready
@@ -27,7 +27,6 @@ enum ArchFact : uint32_t {
     kAfCrowd = 1u << 18,    // another opponent known within kArchCrowdWithin
     kAfHidden = 1u << 19,   // where it stands, its opponent does not see it crouched
 };
-const int kArchFacts = 20;
 
 // The body's skills: Stick's steering and Moves' playbook, with the rest a whole bot needs.
 enum ArchSkill : int {
@@ -43,14 +42,14 @@ enum ArchBody : int { kBodyPad, kBodyHunt, kBodyRoam };
 struct ArchSense {
     uint32_t facts = 0;
     float d = 0;               // the opponent's distance (m)
-    float health = 1, mag = 1; // 0..1
+    float health = 1;          // 0..1
     float hitAgo = 1e9f;       // ms since it was last hit
     float seenAgo = 1e9f;      // ms since it last saw its opponent
     int others = 0;            // other opponents known within kArchCrowdWithin
     float ideal = 15;          // the range it likes (StyleIdeal)
 };
 
-const int kTreeNodesMost = 80;
+const int kTreeNodesMost = 80, kTreeKidsMost = 10;
 const int kPlanStepsMost = 4;
 const int kPlayerSeenMost = 8, kPlayerTrackMost = 24;
 
@@ -64,26 +63,20 @@ struct TreeMem {
 struct ArchPercept {
     unsigned long at = 0;
     ArchSense s;
-    uint32_t target = 0;       // the slot (kSlots: none)
-    Spot there;
 };
 
 struct ArchState {
-    // The skill under way, and since when; its end, side and place (cover, flank), and what it left to move the body.
+    // The skill under way; its end, when it got there and how long it waits (cover), and what it left to move the body.
     int skill = kSkNone;
     bool over = true;          // it ended (done or failed): asked again, it begins anew
-    unsigned long skillAt = 0, until = 0, atSince = 0, wait = 0;
-    int place = -1;
+    unsigned long until = 0, atSince = 0, wait = 0;
     int body = kBodyPad;
-    int lastSkill = kSkNone;   // the last that ended, when, and how
-    unsigned long lastEndAt = 0;
-    bool lastFailed = false;
     unsigned long failedAt[kSkCount] = {}, doneAt[kSkCount] = {};
     char text[96] = "";        // the mind's decision in words (the film's thought column), and the last logged
     char told[96] = "";
     // 1 The tree: each node's memory, the thought count, the leaf that ran last.
     TreeMem mem[kTreeNodesMost];
-    int ticks = 0, leaf = -1, branch = -1;
+    int ticks = 0, leaf = -1;
     // 2 Scores: the option that won last.
     int option = -1;
     // 3 The planner: its goal, plan and step; when planned; what its steps gave that the senses cannot see (until when);
@@ -97,10 +90,9 @@ struct ArchState {
     // last frame) and the opponent's places for it (a ring), its trigger (pressed, until), its last evade.
     ArchPercept seen[kPlayerSeenMost];
     int seenNext = 0, seenCount = 0;
-    ArchPercept late;          // the percept its mind acts on (a reaction old)
-    bool hasLate = false;
+    bool lateSees = false;     // the percept its mind acts on (a reaction old) had its opponent in its line of fire
     int habit = 0, trades = 0;
-    unsigned long habitAt = 0, evadeAt = 0, throwAt = 0;
+    unsigned long evadeAt = 0, throwAt = 0;
     float view = 0, viewRate = 0;
     unsigned long viewAt = 0;
     struct Track { unsigned long at; float x, y; } track[kPlayerTrackMost] = {};
@@ -115,9 +107,9 @@ struct ArchState {
 struct ArchMatch {
     bool tested = false;       // the self test ran (once a match)
     bool noon = false;         // lab word noon was looked at
-    int begun[4][kSkCount] = {}, done[4] = {}, failed[4] = {}, cut[4] = {}, decisions[4] = {}, logged[4] = {};
+    int begun[4][kSkCount] = {}, done[4] = {}, cut[4] = {}, decisions[4] = {}, logged[4] = {};
     int refused[4][kSkCount] = {}, broke[4][kSkCount] = {};  // failures by skill: it could not begin, it broke off
-    int treeBranch[16] = {};                     // 1: thoughts per branch of the root
+    int treeBranch[kTreeKidsMost] = {};          // 1: thoughts per branch of the root
     int choices = 0;                             // 2: choices made
     float sumBest = 0, sumMargin = 0;
     int plans[4] = {}, planSteps = 0, planStates = 0, replans[7] = {}, noPlan = 0;  // 3

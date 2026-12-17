@@ -101,7 +101,6 @@ struct StyleState {
     // a way to the eight ways of a keyboard round its view, kept at least kKeysHoldMs).
     bool holdFire = false;
     bool keys = false;
-    float keysView = 0;           // its view's heading (degrees), set every frame by PlayerFrame
     float keysAngle = 0;          // the key held, degrees off its view (a multiple of 45)
     unsigned long keysAt = 0;     // ... since then
 };

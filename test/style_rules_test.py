@@ -57,7 +57,7 @@ def check() -> list[str]:
     stand_most = number(style, "kPadStandMostMs")
     if stand_most is None or stand_most > 3000:
         problems.append(f"style.inc: kPadStandMostMs is {stand_most} (a stand of at most 3 s)")
-    if "StyleReload(" not in body_of(style, "bool StyleThink("):
+    if "StyleExplore(" not in body_of(style, "bool StyleThink(") or "StyleReload(" not in body_of(style, "void StyleExplore("):
         problems.append("style.inc: a styled bot no longer reloads once its fight is over (H5)")
     if "Explore(" not in body_of(style, "bool StyleThink("):
         problems.append("style.inc: a styled bot with nobody about no longer explores (H4: never parks)")
@@ -66,7 +66,7 @@ def check() -> list[str]:
     hook = think.find("if (StyleThink(thread, member, handle, here, target, now)) return;")
     if senses < 0 or hook < 0 or hook < senses:
         problems.append("squad.cpp: Think's style hook is gone or comes before the senses")
-    for guarded in ["!styled && BackOff(", "!styled && !fights && BrainFight(", "!styled && (Hides(", "!styled && !nativeFirst && !fights && TakeCover(",
+    for guarded in ["!styled && BackOff(", "!styled && !fights && BrainFight(", "!styled && (Hides(", "!styled && !nativeFirst && !fights && TakeCover(", "!styled && nativeFirst && !fights && TakeCover(",
                     "if (styled) shoot = false;"]:
         if guarded not in think:
             problems.append(f"squad.cpp: Think gives a styled bot's fight to its old way again (missing: {guarded})")

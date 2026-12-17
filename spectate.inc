@@ -57,7 +57,7 @@ bool SpecFollows(const Member& member) { return g_spec.index >= 0 && g_spec.inde
 
 // An event of a bot, for the followed bot's next line of the match log (game words only).
 void SpecEvent(const Member& member, const char* text) {
-    if (!g_spec.log || g_spec.index < 0 || g_spec.index >= g.count || &g.members[g_spec.index] != &member) return;
+    if (!g_spec.log || !SpecFollows(member)) return;
     const size_t used = strlen(g_spec.events);
     if (used + strlen(text) + 3 < sizeof g_spec.events) snprintf(g_spec.events + used, sizeof g_spec.events - used, "%s%s", used ? "; " : "", text);
 }

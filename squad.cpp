@@ -1844,10 +1844,15 @@ bool ThrowCanGetThere(uint32_t handle, const Spot& to) {
 // A grenade of another kind than the frag (toolkit.inc) is thrown the same way: a flash grenade is followed by a push
 // (Think), and gas and fire are also for a player who camps in one place. Smoke is not thrown at anybody: a bot drops
 // it when it backs off (ToolkitSmoke).
-bool ThrowGrenade(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t target, uint32_t targetHandle, unsigned long now) {
+// Its first asks (also arch.inc's grenade fact): a grenade to throw at anybody, the body old enough, the range.
+bool GrenadeReady(const Member& member, unsigned long now) {
     if (member.grenades <= 0 || member.special || g.runAndStun || !SettingsNow().grenades || LabOption("nogrenades")) return false;
     if (member.tk.grenade == kSmokeGrenade) return false;
-    if (now - member.bodySince < kThrowAfterBodyMs || member.lastDistance < kThrowFrom || member.lastDistance > kThrowTo) return false;
+    return now - member.bodySince >= kThrowAfterBodyMs && member.lastDistance >= kThrowFrom && member.lastDistance <= kThrowTo;
+}
+
+bool ThrowGrenade(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t target, uint32_t targetHandle, unsigned long now) {
+    if (!GrenadeReady(member, now)) return false;
     SlotInfo mine;
     const int team = BridgeSlot(member.slot, &mine) ? mine.team : -1;
     unsigned long& threwAt = g.threwAt[team == 0 || team == 1 ? team : 2];
@@ -5419,7 +5424,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     ThinkMark(member, "the grenade");
     // (The native cover trial hands hurt bots to the game's cover task before their own hiding.)
     const bool nativeFirst = LabOption("nativecover") && !g.runAndStun;
-    if (nativeFirst && !fights && TakeCover(thread, member, handle, here, targetHandle, now)) {
+    if (!styled && nativeFirst && !fights && TakeCover(thread, member, handle, here, targetHandle, now)) {
         ToolkitStand(thread, member, handle);
         member.doing = Doing::Shooting;
         member.target = target;

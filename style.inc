@@ -216,18 +216,19 @@ bool PadAcross(void* thread, const StyleState& st, const Spot& here, int side, f
     return MoveWay(there.x - here.x, there.y - here.y, side, 0.0f, x, y);
 }
 
-// The virtual player's keys (arch4): a way snapped to the nearest of the eight ways of a keyboard round its view; a
+// A turn of `off` degrees the short way round (-180 to 180).
+float ShortTurn(float off) { return std::fmod(off + 540.0f, 360.0f) - 180.0f; }
+
+// The virtual player's keys (arch4): a way snapped to the nearest of the eight ways of a keyboard round its `view`; a
 // new key only once the last was held kKeysHoldMs.
-void PadKeys(StyleState& st, float* x, float* y, unsigned long now) {
-    float off = HeadingTo(Spot{0, 0, 0}, Spot{*x, *y, 0}) - st.keysView;
-    off = std::fmod(off + 540.0f, 360.0f) - 180.0f;
+void PadKeys(StyleState& st, float view, float* x, float* y, unsigned long now) {
+    const float off = ShortTurn(HeadingTo(Spot{0, 0, 0}, Spot{*x, *y, 0}) - view);
     const float key = std::round(off / 45.0f) * 45.0f;
     if (!st.keysAt || (key != st.keysAngle && now - st.keysAt >= kKeysHoldMs)) {
         if (st.keysAt) ++g.ar.keyChanges;
         st.keysAngle = key, st.keysAt = now ? now : 1;
     }
-    const float h = (st.keysView + st.keysAngle) / 57.29578f;
-    *x = -std::sin(h), *y = std::cos(h);
+    LookPoint(view + st.keysAngle, 0, 0, x, y, 1.0f);
 }
 
 // The legs, every kPadEveryMs: the body kept on the style's way, or standing as it wants; a stall is gone round; a body
@@ -303,7 +304,7 @@ void PadLegs(void* thread, Member& member, uint32_t handle, unsigned long now) {
         if (length <= kPadAhead + 0.5f) far = length, to = next, exact = st.pathNext < st.pathCount;
     } else {
         x = st.wantX, y = st.wantY;
-        if (st.keys) PadKeys(st, &x, &y, now);
+        if (st.keys) PadKeys(st, member.ar.view, &x, &y, now);
     }
     if (x == 0.0f && y == 0.0f) return;
     // (A new order only when the body stalled, the way turned, the point is near or the order is old.)
@@ -384,10 +385,15 @@ void StyleReload(void* thread, Member& member, uint32_t handle, unsigned long no
     StyleReloadNow(thread, member, handle, now);
 }
 
+// A strike would go: one in its line of fire at arm's length, in front of it, the last strike long enough ago.
+bool StyleStrikeNear(void* thread, const Member& member, uint32_t handle, const Spot& here, uint32_t targetHandle, unsigned long now) {
+    if (!member.lastClear || member.lastDistance > member.traits->strikes || now - member.lastMelee < kMeleeEveryMs) return false;
+    return FacingOff(thread, handle, here, Where(thread, targetHandle)) <= kStrikeFaces;
+}
+
 // A strike at arm's length, at one in front of it.
 bool StyleStrike(void* thread, Member& member, uint32_t handle, const Spot& here, uint32_t target, uint32_t targetHandle, unsigned long now) {
-    if (!member.lastClear || member.lastDistance > member.traits->strikes || now - member.lastMelee < kMeleeEveryMs) return false;
-    if (FacingOff(thread, handle, here, Where(thread, targetHandle)) > kStrikeFaces) return false;
+    if (!StyleStrikeNear(thread, member, handle, here, targetHandle, now)) return false;
     ToolkitStand(thread, member, handle);
     Call(thread, kTaskMeleeLite, handle, targetHandle, 1);
     member.lastMelee = member.lastOrder = now;
@@ -641,6 +647,12 @@ void PlanBar(StyleState& st, int act, unsigned long now) {
     st.barred = (now < st.barredUntil ? st.barred : 0) | 1u << act, st.barredUntil = now + kActBarredMs;
 }
 
+// Where it stands (the nav point under it), its opponent at `there` does not see it crouched.
+bool StyleHidden(const Spot& here, const Spot& there) {
+    const int point = NavReady() ? NavPointAt(here, 2.0f) : -1;
+    return point >= 0 && !NavSeenFrom(point, there, true);
+}
+
 uint32_t PlanFacts(const Member& member, uint32_t target, const Spot& here, const Spot& there, unsigned long now) {
     uint32_t facts = 0;
     const float d = member.lastDistance;
@@ -651,8 +663,7 @@ uint32_t PlanFacts(const Member& member, uint32_t target, const Spot& here, cons
     if (member.grenades > 0) facts |= kFactGren;
     if (Knows(member, target, now) || member.lastClear) facts |= kFactKnown;
     if (member.st.lastDistance > 0.0f && d < member.st.lastDistance - 1.0f && d < 25.0f) facts |= kFactCloser;
-    const int point = NavReady() ? NavPointAt(here, 2.0f) : -1;
-    if (point >= 0 && !NavSeenFrom(point, there, true)) facts |= kFactCovered;
+    if (StyleHidden(here, there)) facts |= kFactCovered;
     return facts;
 }
 
@@ -949,6 +960,19 @@ void StyleTell(void* thread, Member& member, int s) {
     }
 }
 
+// Where the opponent at `real` is for it: there when seen (or with the old senses), else where it knows them to be.
+Spot StyleThere(const Member& member, uint32_t target, const Spot& real, unsigned long now) {
+    return member.lastClear || !HonestSenses() || !Knows(member, target, now) ? real : member.mi.know[target];
+}
+
+// With nobody about (H4): its gun loaded, standing, it explores.
+void StyleExplore(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
+    StyleReload(thread, member, handle, now);
+    ToolkitStand(thread, member, handle);
+    member.target = kSlots;
+    Explore(thread, member, handle, here, now);
+}
+
 // The pad takes the fight with `target`: its body told of the target, its own walks off, its reaction (ToolkitReactMs,
 // longer when it faced away) before the first shot at one that comes into sight, its gun on them. Where they are for it
 // (seen, else where it knows them to be).
@@ -958,7 +982,7 @@ Spot StyleEngage(void* thread, Member& member, uint32_t handle, const Spot& here
     member.exploringSince = 0;
     member.moveUntil = 0;
     const Spot real = Where(thread, targetHandle);
-    const Spot there = member.lastClear || !HonestSenses() || !Knows(member, target, now) ? real : member.mi.know[target];
+    const Spot there = StyleThere(member, target, real, now);
     if (member.lastClear && st.reactWhom != targetHandle) {
         const bool surprised = FacingOff(thread, handle, here, real) > kSurpriseOff;
         st.reactWhom = targetHandle, st.fireFrom = now + ToolkitReactMs(member, surprised, now);
@@ -993,10 +1017,7 @@ bool StyleThink(void* thread, Member& member, uint32_t handle, const Spot& here,
     if (!fights) {
         st.fight = false, st.aimWhom = 0;
         if (target != kSlots) return false;  // (closing in: Think's own way there)
-        StyleReload(thread, member, handle, now);
-        ToolkitStand(thread, member, handle);
-        member.target = kSlots;
-        Explore(thread, member, handle, here, now);
+        StyleExplore(thread, member, handle, here, now);
         ThinkMark(member, "style: explores");
         return true;
     }
