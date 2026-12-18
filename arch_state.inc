@@ -107,6 +107,7 @@ struct ArchState {
     int hcStage = 0, hcPose = 0, hcSteps = 0, hcPeeks = 0;
     Spot hcSpot;
     unsigned long hcSince = 0, hcStageAt = 0, hcPeekAt = 0, hcSeenSince = 0;
+    float hcHeading = 0;            // the way its place's wall was found, when it chose it
     uint32_t hcTarget = 0;
     int hcBadCount = 0;
     Spot hcBad[kHcBadKept];         // places it found no pose at lately (not chosen again for kHcBadMs)
@@ -130,7 +131,7 @@ struct ArchMatch {
     // (no wall, dead wall), peeks out to fire, vaults over the cover, leaves by reason; vaults on the pad's ways.
     int hcSought = 0, hcNone = 0, hcArrived = 0, hcSteps = 0, hcPoses = 0, hcNoWall = 0, hcDead = 0, hcNoClips = 0, hcPeeks = 0, hcVaults = 0;
     int hcLeft[8] = {};
-    int hcKept = 0;  // a mind asked for another skill while hard cover ran: it went on
+    int hcKept = 0, hcStalls = 0;  // a mind asked for another skill while hard cover ran: it went on
     int padVaults = 0;
     unsigned long hcInMs = 0;
 };

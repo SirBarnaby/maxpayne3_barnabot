@@ -15,7 +15,8 @@ that vault. This reads the code and fails when:
   - the pad's way runs past a vault link without vaulting (PadLegs: PadVault before the next point is passed, the
     while loop stops at a vault link);
   - BulletTimeOnFilm acts without its lab word, or slow motion on film is not ended with the Burst;
-  - dive2's flight is not the push's own (the crash clip waits for the flight, kDive2AirMs between 500 and 1000 ms).
+  - dive2's flight is pushed by velocity (the game's run takes the body over: h005) instead of carried (CarryFrame), or
+    the crash clip does not wait for the flight (kDive2AirMs between 500 and 1000 ms).
 
 Usage:  hard_rules_test.py   (from anywhere; exit status 0 when all is well)
 """
@@ -85,6 +86,9 @@ def check() -> list[str]:
     air = number(dive, "kDive2AirMs")
     if air is None or not 500 <= air <= 1000:
         problems.append(f"dive.inc: kDive2AirMs is {air} (500 to 1000 ms: a player's shootdodge flight)")
+    tool = body_of(dive, "bool ToolkitDive(")
+    if "kit.divePushed = !v2 &&" not in tool or "member.carryUntil = now + kDive2AirMs" not in tool:
+        problems.append("dive.inc: dive2 pushes the body by velocity instead of carrying it (CarryFrame)")
     if "if (in < air ||" not in body_of(dive, "void ToolkitDiveTick("):
         problems.append("dive.inc: the crash clip no longer waits for the flight (in < air)")
     return problems

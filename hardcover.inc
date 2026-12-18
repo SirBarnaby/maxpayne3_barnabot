@@ -34,6 +34,8 @@ const unsigned long kHcSeenMostMs = 700;    // seen crouched behind its cover th
 const unsigned long kHcLostMs = 6000;       // the opponent not seen for this long: it leaves to look for them
 const float kHcVaultPast = 1.6f;            // a vault over its cover lands this far past the wall
 const float kHcWallFar = 2.6f;              // a place's wall at most this far toward the opponent
+const float kHcNearEnough = 2.5f;          // held up this near its place: it looks for the wall from there
+const unsigned long kHcStepMs = 2500;       // a step up to the wall may take this long
 const int kHcWallLooks = 8;                 // places looked at with the probe, best first            // a vault over its cover lands this far past the wall
 const int kHcLogged = 30;
 // The peek's length and the wait between peeks, by skill (Fugitive .. New York Minute).
@@ -159,6 +161,7 @@ bool HardStart(void* thread, Member& member, uint32_t handle, const Spot& here, 
     }
     ar.hcStage = kHcGo, ar.hcSpot = NavSpot(place), ar.hcSteps = 0, ar.hcPeeks = 0, ar.hcTarget = targetHandle;
     ar.hcStageAt = now ? now : 1, ar.hcSince = 0, ar.hcSeenSince = 0;
+    ar.hcHeading = HeadingTo(ar.hcSpot, there);
     PadPoint(member.st, place, "runs for cover");
     const float way = BetweenFlat(here, ar.hcSpot);
     *until = now + kHcGoExtraMs + (unsigned long)(way / 1.6f * 1000.0f);
@@ -190,9 +193,15 @@ bool HardSnap(void* thread, Member& member, uint32_t handle, const Spot& here, c
         HardSay(member, ++g.ar.hcNoClips, "has no cover clips ready (%s)", gun);
         return false;
     }
-    const float heading = HeadingTo(here, there);
-    float hidden = 0.0f;
-    const float wall = WallAhead(here, heading, &hidden);
+    // (Toward the opponent now; else the way the place's wall was found when it was chosen: h005 gave up 7 places
+    // with "no wall" once the opponent had moved.)
+    float heading = HeadingTo(here, there), hidden = 0.0f;
+    float wall = WallAhead(here, heading, &hidden);
+    if (wall > kHcWallFar) {
+        float hiddenThen = 0.0f;
+        const float wallThen = WallAhead(here, ar.hcHeading, &hiddenThen);
+        if (wallThen <= kHcWallFar) heading = ar.hcHeading, wall = wallThen, hidden = hiddenThen;
+    }
     if (wall >= kWallNone) {
         ++g.ar.hcNoWall;
         HardSay(member, g.ar.hcNoWall, "finds no wall within %.1f m toward the player it hides from", kWallLook);
@@ -204,6 +213,7 @@ bool HardSnap(void* thread, Member& member, uint32_t handle, const Spot& here, c
         ++ar.hcSteps, ++g.ar.hcSteps;
         PadPlace(member.st, to, "steps up to its cover's wall");
         ar.hcSpot = to;
+        ar.until = std::max(ar.until, now + kHcStepMs);
         return true;
     }
     const CoverKind kind = CoverProbe(here, heading);
@@ -290,9 +300,16 @@ ArchRun HardTick(void* thread, Member& member, uint32_t handle, const Spot& here
     switch (ar.hcStage) {
         case kHcGo:
             if (!st.arrivedAt) {
-                if (now < until) return kRunRunning;
-                HardEnd(thread, member, handle, kHcStalled, now);
-                return kRunFailed;
+                // (Near enough and held up, or out of time: the wall is looked at from where it stands. h005: 21 of 67
+                // ways to cover ran out of time, stalled a few metres short; the pad strafed the body instead.)
+                const float left = BetweenFlat(here, ar.hcSpot);
+                const bool held = st.stillSince != 0 || now < st.forcedUntil;  // (still, or the pad strafes it for that)
+                if (left > kHcNearEnough || (now < until && !held)) {
+                    if (now < until) return kRunRunning;
+                    HardSay(member, ++g.ar.hcStalls, "does not reach its cover: %.1f m short, its way's point %d of %d", left, st.pathNext, st.pathCount);
+                    HardEnd(thread, member, handle, kHcStalled, now);
+                    return kRunFailed;
+                }
             }
             if (!HardSnap(thread, member, handle, here, there, target, now)) {
                 HardEnd(thread, member, handle, kHcNoPose, now);

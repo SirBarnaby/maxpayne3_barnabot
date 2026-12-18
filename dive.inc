@@ -50,10 +50,9 @@ const unsigned long kDiveEveryMs = 15000, kDiveSpacingMs = 1500, kDiveAfterRollM
 const unsigned long kLaunchLeastMs = 450, kLaunchMostMs = 1100, kCrashLeastMs = 350, kCrashMostMs = 1000, kGetupLeastMs = 450, kGetupMostMs = 1400;
 // Lab word dive2 (owner 2026-12-18: "shoot dodges are broken by the animations"; film a003 108.9 s: the body drops to
 // the ground in 0.5 s, 0.34 m up at most, while the launch clip plays its flight): the push carries the body through the
-// air as long as the launch clip flies it, a player's shootdodge of about 4 m and 0.6 m up, the crash clip only once
-// it comes down.
-const float kDive2Speed = 5.2f, kDive2Lift = 3.4f;
-const unsigned long kDive2AirMs = 700;
+// air as long as the launch clip flies it, a player's shootdodge of kDiveRoom (3.5 m) and 0.6 m up (CarryFrame's arc),
+// the crash clip only once it comes down.
+const unsigned long kDive2AirMs = 700, kDive2CarryFromMs = 60;
 bool Dive2() { return LabOption("dive2"); }
 const unsigned long kGetupQuickMs = 850;  // up from the ground at the latest after this (lab word slowdive: kGetupMostMs)
 const unsigned long kDiveHoldMost = 5000;  // the bot takes no orders for at most this long
@@ -172,6 +171,7 @@ void JudgeDive(void* thread, Member& member, uint32_t handle) {
 void EndDive(void* thread, Member& member, uint32_t handle, unsigned long now, bool judge) {
     Kit& kit = member.tk;
     if (judge) JudgeDive(thread, member, handle);
+    member.carryUntil = 0;  // (dive2's carry ends with the dive: knocked over in the air, it falls where it is)
     const unsigned long took = now - kit.lastDiveAt;
     ++g.tk.divesTimed, g.tk.diveTookMs += took;
     if (LabOption("divelog")) {
@@ -242,13 +242,18 @@ bool ToolkitDive(void* thread, Member& member, uint32_t handle, const Spot& here
     float flyX = -towardY * (float)w.side + towardX * w.along, flyY = towardX * (float)w.side + towardY * w.along;
     const float flyLength = std::sqrt(flyX * flyX + flyY * flyY);
     kit.diveX = flyX / flyLength, kit.diveY = flyY / flyLength;
-    // (dive2: always pushed: the launch clip's own movement carried no body in a001-h001, 0.0 to 1.2 m.)
-    kit.divePushed = tk.divePush || LabOption("divepush") || Dive2();
+    // dive2: the body carried through the air along an arc to the place the room was found at, frame by frame, while
+    // the launch clip plays (CarryFrame, as a vault's carry: the clip keeps its pose). A velocity push hands the body to
+    // the game's run instead (h005 pictures: a running body pushed 9 m), and the clip alone moves it 0 to 1.9 m.
+    const bool v2 = Dive2();
+    kit.divePushed = !v2 && (tk.divePush || LabOption("divepush"));
+    if (v2) {
+        member.carryFrom = here, member.carryTo = to, member.carryPoint = -1;
+        member.carryAt = now + kDive2CarryFromMs, member.carryUntil = now + kDive2AirMs;
+    }
     if (kit.divePushed) {
         Call(thread, kSetUseAnimatedVelocity, handle, 0);
-        const bool v2 = Dive2();
-        const float speed = v2 ? kDive2Speed : kDivePushSpeed, lift = v2 ? kDive2Lift : kDivePushLift;
-        Call(thread, kSetPedVelocity, handle, kit.diveX * speed, kit.diveY * speed, lift);
+        Call(thread, kSetPedVelocity, handle, kit.diveX * kDivePushSpeed, kit.diveY * kDivePushSpeed, kDivePushLift);
     }
     kit.diveStep = kDiveLaunch;
     kit.diveWay = way;
@@ -313,8 +318,7 @@ void ToolkitDiveTick(void* thread, unsigned long now) {
                 if (kit.divePushed && in < air) {
                     // (Pushed: the velocity is given again each tick, falling as a thrown body falls.)
                     const float t = (float)in / 1000.0f;
-                    const float speed = v2 ? kDive2Speed : kDivePushSpeed, lift = v2 ? kDive2Lift : kDivePushLift;
-                    Call(thread, kSetPedVelocity, handle, kit.diveX * speed, kit.diveY * speed, lift - 9.8f * t);
+                    Call(thread, kSetPedVelocity, handle, kit.diveX * kDivePushSpeed, kit.diveY * kDivePushSpeed, kDivePushLift - 9.8f * t);
                 }
                 // (dive2: down when the flight is over, whether or not the clip still plays.)
                 if (in < air || (!v2 && in < kLaunchMostMs && !DiveClipDone(thread, handle, core, kit.diveClip))) break;
