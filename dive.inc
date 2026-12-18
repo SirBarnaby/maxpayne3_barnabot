@@ -242,7 +242,8 @@ bool ToolkitDive(void* thread, Member& member, uint32_t handle, const Spot& here
     float flyX = -towardY * (float)w.side + towardX * w.along, flyY = towardX * (float)w.side + towardY * w.along;
     const float flyLength = std::sqrt(flyX * flyX + flyY * flyY);
     kit.diveX = flyX / flyLength, kit.diveY = flyY / flyLength;
-    kit.divePushed = tk.divePush || LabOption("divepush");
+    // (dive2: always pushed: the launch clip's own movement carried no body in a001-h001, 0.0 to 1.2 m.)
+    kit.divePushed = tk.divePush || LabOption("divepush") || Dive2();
     if (kit.divePushed) {
         Call(thread, kSetUseAnimatedVelocity, handle, 0);
         const bool v2 = Dive2();

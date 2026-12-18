@@ -9,7 +9,8 @@ that vault. This reads the code and fails when:
     CoverLeave out of it, VaultCarry over the wall): no clips, bullets, headings or teleports of its own;
   - the pad's gun fires while the body is in a cover pose (PadGun returns while member.tk.coverPose is set: a hide clip
     never shoots, only CoverHold's blindfire does);
-  - a skill cut short leaves the body in its pose (ArchDo ends hard cover, HardEnd, when the skill changes);
+  - a skill cut short leaves the body in its pose (ArchDo ends hard cover, HardEnd, when the skill changes), or a
+    mind's change of heart pulls it out halfway (only a grenade or a strike may), or places are chosen with no wall;
   - the planner's "fight from cover" step can be chosen without the lab word hard (PlanStep.hard, barred in PlanMake);
   - the pad's way runs past a vault link without vaulting (PadLegs: PadVault before the next point is passed, the
     while loop stops at a vault link);
@@ -62,6 +63,10 @@ def check() -> list[str]:
     if len(lines) < 3 or "member.tk.coverPose" not in lines[2] or "return;" not in lines[2]:
         problems.append("style.inc: PadGun fires while the body is in a cover pose (its first check must return on member.tk.coverPose)")
     do = body_of(arch, "ArchRun ArchDo(")
+    if "ar.hcStage != kHcNone && skill != kSkGrenade" not in do or "skill = ar.skill;" not in do:
+        problems.append("arch.inc: ArchDo lets a mind pull the body out of hard cover halfway (h001: 33 of 128 cut short)")
+    if "WallAhead(" not in body_of(hard, "int HardPlace(") or "CoverProbe(" not in body_of(hard, "int HardPlace("):
+        problems.append("hardcover.inc: HardPlace chooses places without looking for the wall (h001: 45 of 128 gave up at arrival)")
     if "if (ar.hcStage != kHcNone) HardEnd(" not in do:
         problems.append("arch.inc: ArchDo no longer ends hard cover when the skill changes")
     if "return HardTick(" not in body_of(arch, "ArchRun ArchTick(") or "HardStart(" not in body_of(arch, "bool ArchStart("):

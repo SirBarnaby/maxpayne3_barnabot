@@ -27,12 +27,14 @@ const float kHcWithin = 14.0f;              // way to a cover place, metres
 const float kHcNearest = 6.0f;              // never a cover place this near the opponent
 const float kHcLeaveNear = 5.0f;            // the opponent this near: out to fight
 const int kHcStepsMost = 2;
-const unsigned long kHcGoExtraMs = 2500;    // a way to cover takes at most its length at 2.2 m/s plus this
+const unsigned long kHcGoExtraMs = 3000;    // a way to cover takes at most its length at 1.6 m/s plus this
 const unsigned long kHcSettleMostMs = 3000; // no pose this long after it got there: given up
 const unsigned long kHcBadMs = 30000;       // a place with no pose is not chosen again for this long
 const unsigned long kHcSeenMostMs = 700;    // seen crouched behind its cover this long: flanked, it leaves
 const unsigned long kHcLostMs = 6000;       // the opponent not seen for this long: it leaves to look for them
 const float kHcVaultPast = 1.6f;            // a vault over its cover lands this far past the wall
+const float kHcWallFar = 2.6f;              // a place's wall at most this far toward the opponent
+const int kHcWallLooks = 8;                 // places looked at with the probe, best first            // a vault over its cover lands this far past the wall
 const int kHcLogged = 30;
 // The peek's length and the wait between peeks, by skill (Fugitive .. New York Minute).
 const unsigned long kHcPeekMs[] = {800, 900, 1000, 1150, 1300, 1450};
@@ -76,8 +78,9 @@ int HardPlace(const Member& member, const Spot& here, const Spot& there, uint32_
     const float ideal = StyleIdeal(member), range = member.weapon->range * member.tk.rangeTimes, dNow = BetweenFlat(here, there);
     Spot foes[kSlots];
     const int foeCount = StyleOtherFoes(member, target, now, foes);
-    int best = -1;
-    float bestScore = -1e9f;
+    int pick[kSpotLook];
+    float score[kSpotLook];
+    int picks = 0;
     for (int i = 0; i < count; ++i) {
         const int p = out[i];
         const Spot at = NavSpot(p);
@@ -87,19 +90,36 @@ int HardPlace(const Member& member, const Spot& here, const Spot& there, uint32_
         const bool low = NavSeenFrom(p, there, false);  // (crouched it is hidden, standing it fires over the top)
         const bool marked = (NavFlags(p) & kNavCover) != 0;
         if (!low && !marked && way[i] > 0.5f) continue;  // (high cover only where the nav data marks a wall)
-        float score = (low ? 4.0f : 2.5f) + (marked ? 1.5f : 0.0f);
-        score -= std::fabs(d - ideal) / 6.0f;
-        score -= 0.15f * way[i];
-        score -= 2.0f * NavOpenness(p);
-        score -= 1.5f * (float)StyleSeenBy(p, at, foes, foeCount, 35.0f);
-        if (push) score += 0.2f * (dNow - d);
+        float s = (low ? 4.0f : 2.5f) + (marked ? 1.5f : 0.0f);
+        s -= std::fabs(d - ideal) / 6.0f;
+        s -= 0.15f * way[i];
+        s -= 2.0f * NavOpenness(p);
+        s -= 1.5f * (float)StyleSeenBy(p, at, foes, foeCount, 35.0f);
+        if (push) s += 0.2f * (dNow - d);
         for (int k = 0; k < member.st.lastSpotCount && k < kStylePath; ++k) {
-            if (BetweenFlat(at, member.st.lastSpots[k]) < 2.5f) score -= 3.0f;
+            if (BetweenFlat(at, member.st.lastSpots[k]) < 2.5f) s -= 3.0f;
         }
-        score += (float)Dice(40) / 100.0f;
-        if (score > bestScore) best = p, bestScore = score;
+        pick[picks] = p, score[picks] = s + (float)Dice(40) / 100.0f, ++picks;
     }
-    return best;
+    // (Best first, the wall looked at with the game's probe: h001 gave up 45 of 128 places at arrival, "no wall" or
+    // "no pose there": hidden by the ground's lie or a wall off to the side. A place counts only with a wall the pose
+    // can be taken at, within the steps up to it.)
+    for (int looks = 0; looks < kHcWallLooks && picks > 0; ++looks) {
+        int top = 0;
+        for (int i = 1; i < picks; ++i) top = score[i] > score[top] ? i : top;
+        const int p = pick[top];
+        pick[top] = pick[--picks], score[top] = score[picks];
+        const Spot at = NavSpot(p);
+        const float heading = HeadingTo(at, there);
+        float hidden = 0.0f;
+        const float wall = WallAhead(at, heading, &hidden);
+        if (wall > kHcWallFar) continue;
+        Spot snug = at;
+        LookPoint(heading, at.x, at.y, &snug.x, &snug.y, hidden);
+        const CoverKind kind = CoverProbe(snug, heading);
+        if (kind != CoverKind::None && CoverMapFiresFrom(kind)) return p;
+    }
+    return -1;
 }
 
 // Out of cover: the pose let go, the body up, the place remembered (not the same one again at once).
@@ -141,7 +161,7 @@ bool HardStart(void* thread, Member& member, uint32_t handle, const Spot& here, 
     ar.hcStageAt = now ? now : 1, ar.hcSince = 0, ar.hcSeenSince = 0;
     PadPoint(member.st, place, "runs for cover");
     const float way = BetweenFlat(here, ar.hcSpot);
-    *until = now + kHcGoExtraMs + (unsigned long)(way / 2.2f * 1000.0f);
+    *until = now + kHcGoExtraMs + (unsigned long)(way / 1.6f * 1000.0f);
     HardSay(member, g.ar.hcSought, "runs for cover %.1f m off, %.0f m from the player in slot %u%s", way, BetweenFlat(ar.hcSpot, there), (unsigned)target,
             push ? " (forward)" : "");
     return true;
@@ -369,7 +389,7 @@ void HardSummary() {
         if (m.hcLeft[i] && used < sizeof left) used += (size_t)snprintf(left + used, sizeof left - used, "%s%s %d", used ? ", " : "", kHcWhyNames[i], m.hcLeft[i]);
     }
     Log("hard: summary: cover sought %d (none found %d), places reached %d (steps up to the wall %d), poses taken %d (no wall %d, dead wall %d, no clips %d), "
-        "%.1f s in cover in all, %d peek(s) to fire, %d vault(s) over cover, %d vault(s) on the pad's ways; left: %s",
-        m.hcSought, m.hcNone, m.hcArrived, m.hcSteps, m.hcPoses, m.hcNoWall, m.hcDead, m.hcNoClips, (float)m.hcInMs / 1000.0f, m.hcPeeks, m.hcVaults, m.padVaults,
+        "%.1f s in cover in all, %d peek(s) to fire, %d vault(s) over cover, %d vault(s) on the pad's ways, %d other skill(s) held off; left: %s",
+        m.hcSought, m.hcNone, m.hcArrived, m.hcSteps, m.hcPoses, m.hcNoWall, m.hcDead, m.hcNoClips, (float)m.hcInMs / 1000.0f, m.hcPeeks, m.hcVaults, m.padVaults, m.hcKept,
         used ? left : "none");
 }

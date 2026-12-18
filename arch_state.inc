@@ -130,6 +130,7 @@ struct ArchMatch {
     // (no wall, dead wall), peeks out to fire, vaults over the cover, leaves by reason; vaults on the pad's ways.
     int hcSought = 0, hcNone = 0, hcArrived = 0, hcSteps = 0, hcPoses = 0, hcNoWall = 0, hcDead = 0, hcNoClips = 0, hcPeeks = 0, hcVaults = 0;
     int hcLeft[8] = {};
+    int hcKept = 0;  // a mind asked for another skill while hard cover ran: it went on
     int padVaults = 0;
     unsigned long hcInMs = 0;
 };

@@ -272,6 +272,13 @@ ArchRun ArchDo(ArchCtx& c, int skill) {
     }
     ArchState& ar = *c.ar;
     const int k = ArchIndex(c.kind);
+    // (Hard cover is seen through, as a player's: a mind's change of heart does not pull the body out of it halfway;
+    // it leaves for its own reasons, HardTick's. h001: 33 of 128 cut short, one 0.75 s after its pose. A grenade or a
+    // strike still goes.)
+    if (skill != ar.skill && !ar.over && ar.hcStage != kHcNone && skill != kSkGrenade && skill != kSkStrike) {
+        ++g.ar.hcKept;
+        skill = ar.skill;
+    }
     if (skill != ar.skill || ar.over) {
         if (!ar.over && ar.skill != kSkNone) ++g.ar.cut[k];
         if (ar.hcStage != kHcNone) HardEnd(c.thread, *c.member, c.handle, kHcCut, c.now);
