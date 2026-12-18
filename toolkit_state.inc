@@ -169,6 +169,8 @@ struct KitMatch {
     bool humanSlow = false;        // the human's bullet time was on at the last look
     unsigned long slowMotionUntil = 0;  // a bot's Bullet Time slows the human's game until then (0: it does not)
     int slowMotions = 0;
+    bool filmSlow = false;         // ... for the lab's film (lab word btfilm: BulletTimeOnFilm)
+    int filmSlows = 0;
     bool nativeSlow = false;       // the slow motion is the game's own bullet time on the human (ACTIVATE_BULLET_TIME)
     int nativeSlows = 0;
     bool probesSet = false;        // the lab's probes were set up for this match

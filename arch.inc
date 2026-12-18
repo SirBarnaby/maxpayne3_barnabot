@@ -170,6 +170,14 @@ bool ArchStart(ArchCtx& c, int skill) {
         case kSkCover:
         case kSkFlank: {
             if (!c.targetHandle) return false;
+            if (skill == kSkCover && HardOn()) {
+                // (Hard cover, hardcover.inc: a wall to hide behind, the players' pose, peeks and blindfire.)
+                const bool push = (f & kAfWell) && !(f & kAfHit) && c.s.d > c.s.ideal;
+                if (HardStart(c.thread, m, c.handle, c.here, c.there, c.target, c.targetHandle, push, now, &ar.until)) {
+                    ar.wait = MindSpan(4500, 8000);
+                    return true;
+                }
+            }
             int place = PlanPlace(m, skill == kSkFlank ? kActFlank : kActCover, c.here, c.there, c.target, now);
             if (place < 0 && skill == kSkCover) place = PlanPlace(m, kActRetreat, c.here, c.there, c.target, now);
             if (place < 0) return false;
@@ -226,6 +234,7 @@ ArchRun ArchTick(ArchCtx& c, int skill) {
         case kSkStrike:
         case kSkGrenade: return over ? kRunDone : kRunRunning;
         case kSkCover:
+            if (ar.hcStage != kHcNone) return HardTick(c.thread, m, c.handle, c.here, c.there, c.target, c.targetHandle, f, now, ar.until, ar.wait);
             if (!st.arrivedAt) return over ? kRunFailed : kRunRunning;  // (the pad takes it there, gun on them if in a fight)
             if (!ar.atSince) {
                 ar.atSince = now ? now : 1;
@@ -265,6 +274,7 @@ ArchRun ArchDo(ArchCtx& c, int skill) {
     const int k = ArchIndex(c.kind);
     if (skill != ar.skill || ar.over) {
         if (!ar.over && ar.skill != kSkNone) ++g.ar.cut[k];
+        if (ar.hcStage != kHcNone) HardEnd(c.thread, *c.member, c.handle, kHcCut, c.now);
         ar.skill = skill, ar.over = true;
         if (!ArchStart(c, skill)) {
             ar.failedAt[skill] = c.now ? c.now : 1;
@@ -620,6 +630,7 @@ struct PlanStep {
     int skill;
     uint32_t pre, preNot, add, del;
     float cost;
+    bool hard = false;  // only under the lab word hard (hardcover.inc)
 };
 const PlanStep kPlanSteps[] = {
     {"roam", kSkRoam, 0, kPbTarget, kPbTarget | kPbKnown, 0, 8},
@@ -638,6 +649,7 @@ const PlanStep kPlanSteps[] = {
     {"roll", kSkRoll, kPbRoll, 0, kPbDodged, kPbRoll, 1},
     {"cover", kSkCover, kPbTarget, kPbSafe, kPbSafe, kPbSee, 4},
     {"cover", kSkCover, kPbTarget | kPbDodged, kPbSafe, kPbSafe, kPbSee, 1},
+    {"fight from cover", kSkCover, kPbSee | kPbInRange, kPbNear, kPbDown, 0, 4.5f, true},
     {"back off", kSkBackoff, kPbSee, kPbLoaded, kPbLoaded, 0, 3},
     {"reload", kSkReload, 0, kPbSee | kPbLoaded, kPbLoaded, 0, 1},
 };
@@ -657,6 +669,10 @@ float PlanCost(int a, uint32_t f) {
         case kSkDive: cost -= (f & kAfHit) ? 3.0f : 0.0f; break;
         case kSkStrafe: cost -= kPlanSteps[a].cost > 4.0f && (f & kAfCrowd) ? 2.0f : 0.0f; break;
         case kSkBackoff: cost += (f & kAfHit) ? 3.0f : 0.0f; break;
+        case kSkCover:
+            // (Hard cover peeks and fires from its wall: a way to win a fight, best when it is being hit.)
+            if (kPlanSteps[a].hard) cost = (f & kAfHit) ? 1.5f : (f & (kAfHurt | kAfCrowd)) ? 2.5f : kPlanSteps[a].cost;
+            break;
         default: break;
     }
     return cost < 1.0f ? 1.0f : cost;
@@ -748,9 +764,10 @@ void PlanMake(ArchCtx& c, int goal, int why) {
     const unsigned long now = c.now;
     float cost[kPlanStepCount];
     bool barred[kPlanStepCount];
+    const bool hard = HardOn();
     for (int a = 0; a < kPlanStepCount; ++a) {
         cost[a] = PlanCost(a, c.s.facts) + (c.dry ? 0.0f : (float)Dice(40) / 100.0f);  // (a little chance between equals)
-        barred[a] = now < ar.barredUntil[a];
+        barred[a] = now < ar.barredUntil[a] || (kPlanSteps[a].hard && !hard);
     }
     int states = 0;
     const int count = PlanSearch(PlanWorld(c.s, ar, now), kGoalBits[goal], cost, barred, ar.plan, &states);
@@ -1223,5 +1240,5 @@ void ArchSummary() {
             "change(s); habits: %s",
             g.ar.lagCount ? (float)g.ar.lagSum / (float)g.ar.lagCount : 0.0f, g.ar.bursts, g.ar.bursts ? (float)g.ar.burstMs / (float)g.ar.bursts : 0.0f,
             g.ar.sightMs ? 100.0f * (float)g.ar.triggerMs / (float)g.ar.sightMs : 0.0f, g.ar.keyChanges, text);
-    }
+    }    HardSummary();
 }

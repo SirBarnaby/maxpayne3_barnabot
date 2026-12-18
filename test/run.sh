@@ -4,7 +4,8 @@
 # check that the lab's switch files never act in the owner's own games (lab_gate_test.py), that bots fight the way a
 # player's body can (gun_rules_test.py: bullets from the gun the way the body faces, no turns in no time, no sprint in
 # a fight, rolls only when hit) and that the bots' bodies are out of the physics world before a match the player leaves
-# is cleared (quit_rules_test.py), that the four bot architectures keep to their rules (arch_rules_test.py), and that
+# is cleared (quit_rules_test.py), that the four bot architectures keep to their rules (arch_rules_test.py), that hard
+# cover, the pad's vaults, dive2 and btfilm keep to theirs (hard_rules_test.py), and that
 # the SonarQube findings fixed on 2026-12-17 stay fixed (sonar_rules_test.py);
 # the checks read the code with code_reading.py. The others (solo, body, pattern, gamecode, ghost, profileguard) are built by hand as
 # their first lines say.
@@ -28,7 +29,7 @@ done
 for tool in nav_build nav_room survey_map trace_score scorecard ab review_kit; do
   if out="$(python3 ../tools/$tool.py --selftest 2>&1)"; then echo "$tool: ${out%%$'\n'*}"; else echo "$tool: FAILED"; echo "$out" | tail -5; failed=1; fi
 done
-for check in lab_gate_test gun_rules_test quit_rules_test play_rules_test style_rules_test arch_rules_test sonar_rules_test; do
+for check in lab_gate_test gun_rules_test quit_rules_test play_rules_test style_rules_test arch_rules_test hard_rules_test sonar_rules_test; do
   if out="$(python3 $check.py 2>&1)"; then echo "${out##*$'\n'}"; else echo "$out" | tail -8; failed=1; fi
 done
 # The stand-in game (sim/): the bots' logic runs a 2-minute match in under a second; it must end and see kills.

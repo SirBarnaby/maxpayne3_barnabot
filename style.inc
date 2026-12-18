@@ -193,7 +193,7 @@ void PadOrderStand(void* thread, Member& member, uint32_t handle, unsigned long 
 // magazine, the aim and the line allow (mind.inc MindRunFire), once its reaction is over.
 void PadGun(void* thread, Member& member, uint32_t handle, unsigned long now) {
     StyleState& st = member.st;
-    if (!st.aimWhom || member.tk.diveStep != kDiveNone || now < member.holdUntil || member.carryUntil || !Living(thread, st.aimWhom)) return;
+    if (!st.aimWhom || member.tk.diveStep != kDiveNone || member.tk.coverPose || now < member.holdUntil || member.carryUntil || !Living(thread, st.aimWhom)) return;
     const Spot here = Where(thread, handle), there = Where(thread, st.aimWhom);
     if (!st.slowTurn && FacingOff(thread, handle, here, there) > kGunCone * 0.5f) TurnStep(thread, member, handle, here, there, now);
     if (now < st.fireFrom || !member.lastClear || member.target != st.aimSlot || member.doing == Doing::Melee) return;
@@ -229,6 +229,43 @@ void PadKeys(StyleState& st, float view, float* x, float* y, unsigned long now) 
         st.keysAngle = key, st.keysAt = now ? now : 1;
     }
     LookPoint(view + st.keysAngle, 0, 0, x, y, 1.0f);
+}
+
+// Lab word padvault: the pad's ways (a place to fight from, cover, a flank) may cross waist-high walls by the nav
+// data's vault links, as a player's would, where they were walked round before (vaults came only on hunt and roam routes,
+// a001-a011: the fight's ways never vaulted).
+bool PadVaults() { return LabOption("padvault"); }
+
+// The link to its way's next point is a vault link not yet crossed: where it crosses into `via`.
+bool PadVaultNext(const StyleState& st, Spot* via) {
+    if (st.pathNext < 1 || st.pathNext >= st.pathCount) return false;
+    return NavLinkKind(st.path[st.pathNext - 1], st.path[st.pathNext], via) == kNavVaultLink;
+}
+
+// Over the wall once its body is at the crossing: turned to the far side first (the game's pace), then the players'
+// vault clip and the carry (VaultCarry). True while it turns or vaults. A vault it cannot face is given up
+// (ClimbGivenUp) and the way goes on past the point.
+bool PadVault(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
+    StyleState& st = member.st;
+    Spot via{};
+    if (member.carryUntil || !PadVaults() || !PadVaultNext(st, &via)) return false;
+    const int from = st.path[st.pathNext - 1], into = st.path[st.pathNext];
+    if (BetweenFlat(here, via) > kNavVaultFrom || std::fabs(here.z - NavSpot(from).z) > 1.2f) return false;
+    const Spot to = NavSpot(into);
+    if (ClimbGivenUp(member, here, to, now)) {
+        ++st.pathNext;
+        return false;
+    }
+    if (TurnsToClimb(thread, member, handle, here, to, now)) return true;
+    const bool clip = VaultCarry(thread, member, handle, here, to, into, now);
+    ++st.pathNext;
+    st.padOrderAt = 0;
+    const int vaults = ++g.ar.padVaults;
+    if (vaults <= 12 || LabOption("vaultlog") || SpecFollows(member)) {
+        Log("style: %s vaults a waist-high wall at (%.1f, %.1f, %.1f) on its way while it %s%s", member.name, via.x, via.y, via.z, st.why,
+            clip ? ", the players' vault" : ", the game's climb (no clip)");
+    }
+    return true;
 }
 
 // The legs, every kPadEveryMs: the body kept on the style's way, or standing as it wants; a stall is gone round; a body
@@ -289,7 +326,10 @@ void PadLegs(void* thread, Member& member, uint32_t handle, unsigned long now) {
         }
     } else if (st.wantByPlace) {
         // (Along its way's nav points, the next one not yet reached; then straight to the place.)
-        while (st.pathNext < st.pathCount && BetweenFlat(here, NavSpot(st.path[st.pathNext])) < kPadPathNext) ++st.pathNext;
+        if (PadVault(thread, member, handle, here, now)) return;
+        const bool vaults = PadVaults();
+        Spot via{};
+        while (st.pathNext < st.pathCount && BetweenFlat(here, NavSpot(st.path[st.pathNext])) < kPadPathNext && !(vaults && PadVaultNext(st, &via))) ++st.pathNext;
         const Spot next = st.pathNext < st.pathCount ? NavSpot(st.path[st.pathNext]) : st.wantPlace;
         const float left = BetweenFlat(here, st.wantPlace);
         if (left < kPadArrived) {
@@ -505,7 +545,7 @@ int SpotsChoose(const Member& member, const Spot& here, const Spot& there, uint3
     if (from < 0) return -1;
     int out[kSpotLook];
     float way[kSpotLook];
-    const int count = NavReach(from, kSpotWithin, out, way, kSpotLook, true, now);
+    const int count = NavReach(from, kSpotWithin, out, way, kSpotLook, !PadVaults(), now);
     const float ideal = StyleIdeal(member);
     Spot foes[kSlots];
     const int foeCount = StyleOtherFoes(member, target, now, foes);
@@ -676,7 +716,7 @@ int PlanPlace(const Member& member, int act, const Spot& here, const Spot& there
     int out[kSpotLook];
     float way[kSpotLook];
     const float within = act == kActFlank ? 26.0f : act == kActCover ? 10.0f : 16.0f;
-    const int count = NavReach(from, within, out, way, kSpotLook, true, now);
+    const int count = NavReach(from, within, out, way, kSpotLook, !PadVaults(), now);
     const float awayNow = BetweenFlat(there, here), headingHere = HeadingTo(there, here);
     Spot foes[kSlots];
     const int foeCount = StyleOtherFoes(member, target, now, foes);

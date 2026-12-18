@@ -48,6 +48,13 @@ const float kDiveFrom = 4.0f, kDiveTo = 24.0f, kDiveRoom = 3.5f, kDiveMoved = 1.
 const float kDiveHigh = 2.2f;  // opponent this much above or below: the launch aimed up or down
 const unsigned long kDiveEveryMs = 15000, kDiveSpacingMs = 1500, kDiveAfterRollMs = 3000, kDiveTickMs = 90, kDiveFireFromMs = 150;
 const unsigned long kLaunchLeastMs = 450, kLaunchMostMs = 1100, kCrashLeastMs = 350, kCrashMostMs = 1000, kGetupLeastMs = 450, kGetupMostMs = 1400;
+// Lab word dive2 (owner 2026-12-18: "shoot dodges are broken by the animations"; film a003 108.9 s: the body drops to
+// the ground in 0.5 s, 0.34 m up at most, while the launch clip plays its flight): the push carries the body through the
+// air as long as the launch clip flies it, a player's shootdodge of about 4 m and 0.6 m up, the crash clip only once
+// it comes down.
+const float kDive2Speed = 5.2f, kDive2Lift = 3.4f;
+const unsigned long kDive2AirMs = 700;
+bool Dive2() { return LabOption("dive2"); }
 const unsigned long kGetupQuickMs = 850;  // up from the ground at the latest after this (lab word slowdive: kGetupMostMs)
 const unsigned long kDiveHoldMost = 5000;  // the bot takes no orders for at most this long
 // The launch clips carry the body (proven on the PC 12-01: 2 to 4 m, a dive into a wall stays put), so a body is
@@ -238,7 +245,9 @@ bool ToolkitDive(void* thread, Member& member, uint32_t handle, const Spot& here
     kit.divePushed = tk.divePush || LabOption("divepush");
     if (kit.divePushed) {
         Call(thread, kSetUseAnimatedVelocity, handle, 0);
-        Call(thread, kSetPedVelocity, handle, kit.diveX * kDivePushSpeed, kit.diveY * kDivePushSpeed, kDivePushLift);
+        const bool v2 = Dive2();
+        const float speed = v2 ? kDive2Speed : kDivePushSpeed, lift = v2 ? kDive2Lift : kDivePushLift;
+        Call(thread, kSetPedVelocity, handle, kit.diveX * speed, kit.diveY * speed, lift);
     }
     kit.diveStep = kDiveLaunch;
     kit.diveWay = way;
@@ -298,12 +307,16 @@ void ToolkitDiveTick(void* thread, unsigned long now) {
         char clip[64];
         switch (kit.diveStep) {
             case kDiveLaunch: {
-                if (kit.divePushed && in < kLaunchLeastMs) {
+                const bool v2 = Dive2();
+                const unsigned long air = v2 ? kDive2AirMs : kLaunchLeastMs;
+                if (kit.divePushed && in < air) {
                     // (Pushed: the velocity is given again each tick, falling as a thrown body falls.)
                     const float t = (float)in / 1000.0f;
-                    Call(thread, kSetPedVelocity, handle, kit.diveX * kDivePushSpeed, kit.diveY * kDivePushSpeed, kDivePushLift - 9.8f * t);
+                    const float speed = v2 ? kDive2Speed : kDivePushSpeed, lift = v2 ? kDive2Lift : kDivePushLift;
+                    Call(thread, kSetPedVelocity, handle, kit.diveX * speed, kit.diveY * speed, lift - 9.8f * t);
                 }
-                if (in < kLaunchLeastMs || (in < kLaunchMostMs && !DiveClipDone(thread, handle, core, kit.diveClip))) break;
+                // (dive2: down when the flight is over, whether or not the clip still plays.)
+                if (in < air || (!v2 && in < kLaunchMostMs && !DiveClipDone(thread, handle, core, kit.diveClip))) break;
                 if (LabOption("divelog") && g.tk.dives <= 3) {
                     const uint32_t d = ScriptText(kAnimDicts[core]), c = ScriptText(kit.diveClip);
                     Log("squad: %s's launch clip: total time %.3f, current %.3f, finished %d, after %lu ms", member.name,

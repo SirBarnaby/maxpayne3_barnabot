@@ -611,6 +611,51 @@ bool BulletTimeOnHuman(void* thread, Member& member, uint32_t handle, const Spot
     return true;
 }
 
+// Lab word btfilm: the lab's film shows a Bullet Time the way a player in the match sees one. In the lab the human is
+// the camera, out of play, so a bot's Bullet Time slowed nothing on film (owner 2026-12-18: "I do not see that the
+// bullet times actually slow down time"). Now, once a bot's Bullet Time runs and the camera's bot is that bot or in its
+// sight within kBulletTimeReach, the game runs slow (and the game's own bullet time look on the camera) until the Burst
+// ends, at most kSlowMotionMostMs. Lab games only: the word is a lab word.
+bool SpecFollows(const Member& member);  // (spectate.inc)
+void BulletTimeOnFilm(void* thread, unsigned long now) {
+    if (g.tk.slowMotionUntil) return;
+    bool any = false;  // (a Bullet Time running not yet on film: memory only, before any look at the game)
+    for (int i = 0; i < g.count && !any; ++i) {
+        const Kit& kit = g.members[i].tk;
+        any = kit.active == Burst::BulletTime && !kit.btOnHuman && now < kit.activeUntil;
+    }
+    if (!any || !LabOption("btfilm")) return;
+    int follow = -1;
+    for (int i = 0; i < g.count && follow < 0; ++i) {
+        if (SpecFollows(g.members[i])) follow = i;
+    }
+    if (follow < 0) return;
+    const Member& camera = g.members[follow];
+    const uint32_t cameraBody = BridgeSlotHandle(camera.slot);
+    if (!cameraBody || !Living(thread, cameraBody)) return;
+    for (int i = 0; i < g.count; ++i) {
+        Member& member = g.members[i];
+        Kit& kit = member.tk;
+        if (kit.active != Burst::BulletTime || kit.btOnHuman || member.step != Step::Fighting || member.hurt || now >= kit.activeUntil) continue;
+        const uint32_t body = BridgeSlotHandle(member.slot);
+        const bool own = &member == &camera;
+        if (!own && (!body || Between(member.at, camera.at) > kBulletTimeReach || !Call(thread, kHasPedClearLosToPed, cameraBody, body).Bool())) continue;
+        kit.btOnHuman = true;  // (once a Burst)
+        const bool native = !LabOption("nobtnative") && Call(thread, kActivateBulletTime, 0, 1.0f, 1).ok;
+        Call(thread, kSetTimeScale, kSlowMotionScale);
+        g.tk.nativeSlow = native;
+        g.tk.filmSlow = true;
+        g.tk.slowMotionUntil = std::min(kit.activeUntil, now + kSlowMotionMostMs);
+        if (!g.tk.slowMotionUntil) g.tk.slowMotionUntil = 1;
+        ++g.tk.filmSlows;
+        const CommandResult scale = Call(thread, kGetTimeScale);
+        Log("squad: %s's Bullet Time %s: the game runs at %.2f for %lu ms on film (the game says %.2f, bullet time look %s)", member.name,
+            own ? "is the camera's bot's own" : "has the camera's bot in its sight", kSlowMotionScale, g.tk.slowMotionUntil - now,
+            scale.ok ? scale.Float() : -1.0f, native ? "on" : "off");
+        return;
+    }
+}
+
 // Plays the bot's Burst at this level (1 to 3).
 void StartBurst(void* thread, Member& member, uint32_t handle, const Spot& here, int level, unsigned long now) {
     Kit& kit = member.tk;
@@ -1394,7 +1439,7 @@ void ToolkitSlowMotionOff(void* thread, bool force, const char* why) {
     if (!g.tk.slowMotionUntil && !force) return;
     g.tk.slowMotionUntil = 0;
     if (g.tk.nativeSlow || force) Call(thread, kDeactivateBulletTime, 0, 0);
-    g.tk.nativeSlow = false;
+    g.tk.nativeSlow = g.tk.filmSlow = false;
     Call(thread, kSetTimeScale, 1.0f);
     const CommandResult scale = Call(thread, kGetTimeScale);
     if (LabOption("burstlog") || force) Log("squad: the game's time back to normal (%s; the game says %.2f)", why, scale.ok ? scale.Float() : -1.0f);
@@ -1440,7 +1485,13 @@ void LabFastClock() {
 }
 
 void ToolkitMatchTick(void* thread, uint32_t player, unsigned long now) {
-    if (g.tk.slowMotionUntil && (now >= g.tk.slowMotionUntil || !player || !Living(thread, player))) ToolkitSlowMotionOff(thread, false, "the Bullet Time is over");
+    if (g.tk.slowMotionUntil && (now >= g.tk.slowMotionUntil || (!g.tk.filmSlow && (!player || !Living(thread, player))))) {
+        ToolkitSlowMotionOff(thread, false, "the Bullet Time is over");
+    }
+    // (The game sets its time scale back every other frame in a match (t003/t004): the film's slow motion is set again
+    // each frame while it runs.)
+    if (g.tk.filmSlow && g.tk.slowMotionUntil) Call(thread, kSetTimeScale, kSlowMotionScale);
+    BulletTimeOnFilm(thread, now);
     if (now - g.tk.lastLook < kToolkitLookMs) return;
     g.tk.lastLook = now;
     if (!g.tk.probesSet) {
@@ -1505,9 +1556,9 @@ void ToolkitSummary() {
     for (int i = 0; i < kBurstKinds; ++i) {
         if (tk.bursts[i]) used += (size_t)snprintf(bursts + used, sizeof bursts - used, "%s%s %d", used ? ", " : "", kBursts[i].name, tk.bursts[i]);
     }
-    Log("squad: toolkit in that match (aiming option %d): attachments %d asked, %d shown by the game; Bursts used: %s (%d played by the game too; the human in a bot's Bullet Time %d time(s), %d with the game's bullet time); rolls by the game's command %d (%d of %d looked at moved the bot); "
+    Log("squad: toolkit in that match (aiming option %d): attachments %d asked, %d shown by the game; Bursts used: %s (%d played by the game too; the human in a bot's Bullet Time %d time(s), %d with the game's bullet time, the film %d time(s)); rolls by the game's command %d (%d of %d looked at moved the bot); "
         "grabs %d (%d hurt, %d did nothing)%s; crouched to fire %d time(s) (%d seen)%s; lines %d (%d heard playing)%s; smoke %d, duck taunts %d",
-        tk.aim, tk.attachAsked, tk.attachTaken, bursts, tk.gameBursts, tk.slowMotions, tk.nativeSlows, tk.rolls - tk.animRolls, tk.rollsMoved[0], tk.rollsJudged[0], tk.grapples,
+        tk.aim, tk.attachAsked, tk.attachTaken, bursts, tk.gameBursts, tk.slowMotions, tk.nativeSlows, tk.filmSlows, tk.rolls - tk.animRolls, tk.rollsMoved[0], tk.rollsJudged[0], tk.grapples,
         tk.grapplesHurt, tk.grapplesMissed, tk.grappleOff ? ", given up" : "", tk.crouches, tk.crouchesSeen, tk.crouchOff ? ", given up" : "", tk.voices,
         tk.voicesPlayed, tk.speechOff ? ", given up" : "", tk.smokes, tk.duckTaunts);
     int ready = 0;

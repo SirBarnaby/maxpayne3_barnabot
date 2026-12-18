@@ -1061,7 +1061,7 @@ struct Squad {
 Squad g;
 
 // Lab word showcase (cover.inc): pictures of the first of each of what a player can do, as bots do it in a match.
-enum ShowWhat { kShowCover, kShowBlind, kShowVault, kShowClimb, kShowDodge, kShowRoll, kShowMelee, kShowGrenade, kShowKinds };
+enum ShowWhat { kShowCover, kShowBlind, kShowVault, kShowClimb, kShowDodge, kShowRoll, kShowMelee, kShowGrenade, kShowPeek, kShowKinds };
 // A bot's move a player can see (cover pose, blindfire, vault, climb, shootdodge, roll, strike, throw), from where it
 // starts: for the lab's showcase pictures and the spectate film's match log (cover.inc, spectate.inc).
 void LabShowcase(const Member& member, ShowWhat what, unsigned long now);
@@ -2891,6 +2891,7 @@ bool Vault(void* thread, Member& member, uint32_t handle, const Spot& here, unsi
 const float kNavVaultFrom = 1.4f;   // it vaults once its body is this near the place the link crosses
 const float kNavVaultLift = 0.6f;   // ... lifted this much at the top of the carry
 const unsigned long kNavVaultCarryFromMs = 120, kNavVaultCarryMs = 520, kNavVaultTakesMs = 900;
+bool VaultCarry(void* thread, Member& member, uint32_t handle, const Spot& here, const Spot& to, int point, unsigned long now);
 bool NavVault(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
     if (!member.routeNav || member.routeNext < 1 || member.routeNext >= member.routeCount || member.carryUntil) return false;
     const int i = member.routeNext;
@@ -2900,7 +2901,21 @@ bool NavVault(void* thread, Member& member, uint32_t handle, const Spot& here, u
     const Spot to = member.routeAt[i];
     if (ClimbGivenUp(member, here, to, now)) return false;
     if (TurnsToClimb(thread, member, handle, here, to, now)) return true;
-    member.climbTurnSince = 0;
+    member.routeLeg = i;
+    member.orderedCount = 0;
+    const bool clip = VaultCarry(thread, member, handle, here, to, member.route[i], now);
+    const int vaults = ++(clip ? g.navVaults : g.navVaultsJumped);
+    if (vaults <= 6 || LabOption("vaultlog")) {
+        Log("squad: %s vaults over a waist-high wall at (%.1f, %.1f, %.1f) on its way to (%.1f, %.1f, %.1f)%s", member.name, via.x, via.y, via.z, to.x, to.y,
+            to.z, clip ? ", the players' vault" : ", the game's climb (no clip)");
+    }
+    return true;
+}
+
+// The vault itself, once the body faces the far side (NavVault, the pad's ways and hard cover, style.inc and
+// hardcover.inc): the players' vault clip (else the game's jump), and the body carried from `here` to `to` over the top
+// while it plays (CarryFrame). `point`: the nav point it lands at (-1 none). True when the players' clip plays.
+bool VaultCarry(void* thread, Member& member, uint32_t handle, const Spot& here, const Spot& to, int point, unsigned long now) {
     Call(thread, kClearPedTasksImmediately, handle);
     const bool sidearm = Sidearm(member);
     const AnimDict dict = sidearm ? kAnimDefaultCore : kAnimRifleCore;
@@ -2908,21 +2923,14 @@ bool NavVault(void* thread, Member& member, uint32_t handle, const Spot& here, u
     if (!clip) Call(thread, kTaskJump, handle, true);
     member.carryFrom = here;
     member.carryTo = to;
-    member.carryPoint = member.route[i];
+    member.carryPoint = point;
     member.carryAt = now + kNavVaultCarryFromMs;
     member.carryUntil = member.carryAt + kNavVaultCarryMs;
-    member.routeLeg = i;
-    member.orderedCount = 0;
     member.lastOrder = now;
     member.holdUntil = now + kNavVaultTakesMs, member.holdWhy = "kNavVaultTakesMs";
     member.standSince = member.stillSince = member.movedAt = now;
-    const int vaults = ++(clip ? g.navVaults : g.navVaultsJumped);
-    if (vaults <= 6 || LabOption("vaultlog")) {
-        Log("squad: %s vaults over a waist-high wall at (%.1f, %.1f, %.1f) on its way to (%.1f, %.1f, %.1f)%s", member.name, via.x, via.y, via.z, to.x, to.y,
-            to.z, clip ? ", the players' vault" : ", the game's climb (no clip)");
-    }
     LabShowcase(member, kShowVault, now);
-    return true;
+    return clip;
 }
 
 // Every frame: the bodies on their way over a wall (NavVault) are carried along, a little higher in the middle.
@@ -4981,6 +4989,7 @@ bool Hides(void* thread, Member& member, uint32_t handle, const Spot& here, uint
 #include "mind.inc"
 #include "cover.inc"
 #include "style.inc"
+#include "hardcover.inc"
 #include "arch.inc"
 #include "spectate.inc"
 #include "trace.inc"

@@ -65,6 +65,7 @@ struct ArchPercept {
     ArchSense s;
 };
 
+const int kHcBadKept = 4;  // places with no pose remembered (hardcover.inc)
 struct ArchState {
     // The skill under way; its end, when it got there and how long it waits (cover), and what it left to move the body.
     int skill = kSkNone;
@@ -101,6 +102,15 @@ struct ArchState {
     bool trigger = false;
     unsigned long triggerUntil = 0, burstAt = 0;
     unsigned long lagMs = 0;
+    // Hard cover (lab word hard, hardcover.inc): the stage, the place (nav point and spot) and the pose it takes there,
+    // when the stage began, when it peeks next, the steps up to the wall, the opponent it hides from, peeks so far.
+    int hcStage = 0, hcPose = 0, hcSteps = 0, hcPeeks = 0;
+    Spot hcSpot;
+    unsigned long hcSince = 0, hcStageAt = 0, hcPeekAt = 0, hcSeenSince = 0;
+    uint32_t hcTarget = 0;
+    int hcBadCount = 0;
+    Spot hcBad[kHcBadKept];         // places it found no pose at lately (not chosen again for kHcBadMs)
+    unsigned long hcBadAt[kHcBadKept] = {};
 };
 
 // The match's counts per architecture (index = kind - kArchTree).
@@ -116,4 +126,10 @@ struct ArchMatch {
     unsigned long lagSum = 0;                    // 4
     int lagCount = 0, bursts = 0, keyChanges = 0, habits[8] = {};
     unsigned long burstMs = 0, triggerMs = 0, sightMs = 0;
+    // Hard cover (hardcover.inc): places sought and none found, arrivals, steps up to the wall, poses taken, no pose there
+    // (no wall, dead wall), peeks out to fire, vaults over the cover, leaves by reason; vaults on the pad's ways.
+    int hcSought = 0, hcNone = 0, hcArrived = 0, hcSteps = 0, hcPoses = 0, hcNoWall = 0, hcDead = 0, hcNoClips = 0, hcPeeks = 0, hcVaults = 0;
+    int hcLeft[8] = {};
+    int padVaults = 0;
+    unsigned long hcInMs = 0;
 };

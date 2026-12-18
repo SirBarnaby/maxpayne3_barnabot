@@ -324,7 +324,7 @@ void CoverDrillTick(void* thread, uint32_t player, unsigned long now) {
 // (MP3Kex.shot: sc_<kind>NN_a, _b, _c). The last picture of a blindfire is taken from in front, where the one it
 // fires at stands (the gun over the cover). One at a time. (Before 2026-12-06 the human stood behind the bot: the owner
 // could not see a vault or a blindfire in those pictures.)
-const char* const kShowName[kShowKinds] = {"cover", "blind", "vault", "climb", "dodge", "roll", "melee", "grenade"};
+const char* const kShowName[kShowKinds] = {"cover", "blind", "vault", "climb", "dodge", "roll", "melee", "grenade", "peek"};
 static_assert(std::size(kShowName) == kShowKinds, "a picture name per kind");
 const int kShowMost = 4;
 // The pictures' times after the start, per kind: a vault, a climb, a dodge and a roll are over in about a second.
@@ -332,7 +332,7 @@ const int kShowMost = 4;
 // after the last replaces it, r376c. The camera stays kShowCamHoldMs past the last name for the same reason: r376c's
 // last pictures showed the human's own view.)
 constexpr unsigned long kShowShotMs[kShowKinds][3] = {{400, 1000, 1600}, {450, 850, 1300}, {100, 450, 800}, {150, 500, 900},
-                                                  {100, 450, 800},   {100, 450, 800},  {100, 450, 800}, {150, 500, 850}};
+                                                  {100, 450, 800},   {100, 450, 800},  {100, 450, 800}, {150, 500, 850}, {350, 750, 1150}};
 constexpr unsigned long kShowShotApartMs = 340, kShowCamHoldMs = 800;
 static_assert(kShowShotMs[2][1] - kShowShotMs[2][0] >= kShowShotApartMs && kShowShotMs[2][2] - kShowShotMs[2][1] >= kShowShotApartMs, "pictures apart");
 const float kShowSide = 3.6f, kShowFront = 5.5f;
@@ -346,7 +346,7 @@ struct Showcase {
     int shown[kShowKinds] = {};
 } g_show;
 const char* const kShowEvent[kShowKinds] = {"took cover", "blind-fired from cover", "vaulted over a wall", "climbed onto a ledge",
-                                             "shootdodge", "rolled", "melee strike", "threw a grenade"};
+                                             "shootdodge", "rolled", "melee strike", "threw a grenade", "peeked out of cover to fire"};
 static_assert(std::size(kShowEvent) == kShowKinds, "a film event per kind");
 void LabShowcase(const Member& member, ShowWhat what, unsigned long now) {
     SpecEvent(member, kShowEvent[what]);
