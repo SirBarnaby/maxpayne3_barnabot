@@ -57,9 +57,11 @@ bool Dive2() { return LabOption("dive2"); }
 // Lab word divephase (with dive2): the launch clip lasts about 1.27 s and the game had played only half of it after
 // 1.2 s (r432c-r439c "launch clip: total time 1266.667, current 0.53 to 0.93"), so a 0.7 s dive2 flight crashed while
 // the body was still upright in its take-off (h019 film, Quinn 397.6-399.0: upright, then lying). Through the flight
-// the clip's phase is set from kDivePhaseFrom to kDivePhaseTo, so the whole take-off and the flat flight play in it.
+// the clip's phase is set from kDivePhaseFrom to kDivePhaseTo by kDivePhaseAt of the flight, then its last frame held:
+// the flat body in the air is the clip's END (r376c's picture was the held last frame of a launch run to its end; h023
+// and h025 drove the phase only to 0.6 by 500 ms and every picture showed the upright take-off).
 const uint32_t kSetPedAnimCurrentTime = 0xF1C753D6;  // SET_PED_ANIM_CURRENT_TIME (ped, dict, clip, phase 0..1)
-const float kDivePhaseFrom = 0.12f, kDivePhaseTo = 0.9f;
+const float kDivePhaseFrom = 0.3f, kDivePhaseTo = 0.99f, kDivePhaseAt = 0.5f;
 const unsigned long kGetupQuickMs = 850;  // up from the ground at the latest after this (lab word slowdive: kGetupMostMs)
 const unsigned long kDiveHoldMost = 5000;  // the bot takes no orders for at most this long
 // The launch clips carry the body (proven on the PC 12-01: 2 to 4 m, a dive into a wall stays put), so a body is
@@ -336,7 +338,8 @@ void ToolkitDiveTick(void* thread, unsigned long now) {
                 if (v2 && in >= kDive2CarryFromMs && in < air && LabOption("divephase")) {
                     const uint32_t d = ScriptText(kAnimDicts[core]), c = ScriptText(kit.diveClip);
                     kit.divePhase = Call(thread, kGetPedAnimCurrentTime, handle, d, c).Float();
-                    Call(thread, kSetPedAnimCurrentTime, handle, d, c, kDivePhaseFrom + (kDivePhaseTo - kDivePhaseFrom) * (float)in / (float)air);
+                    const float part = std::min(1.0f, (float)in / ((float)air * kDivePhaseAt));
+                    if (kit.divePhase < kDivePhaseTo - 0.02f) Call(thread, kSetPedAnimCurrentTime, handle, d, c, kDivePhaseFrom + (kDivePhaseTo - kDivePhaseFrom) * part);
                 }
                 if (kit.divePushed && in < air) {
                     // (Pushed: the velocity is given again each tick, falling as a thrown body falls.)
