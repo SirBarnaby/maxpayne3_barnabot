@@ -354,6 +354,8 @@ void DrillNote(void* thread, const Member& member, uint32_t handle, const Spot& 
         if (used >= 0 && (size_t)used < size) used += snprintf(out + used, size - used, format, args...);
     };
     if (now < member.holdUntil) more("; held %.1f s more (%s)", (float)(member.holdUntil - now) / 1000.0f, member.holdWhy);
+    more("; its last thought %.1f s ago got past \"%s\"; the stood check counts %.1f s", (float)(now - member.lastThink) / 1000.0f, member.thoughtMark,
+         member.standSince ? (float)(now - member.standSince) / 1000.0f : 0.0f);
     if (Call(thread, kIsPedGettingUp, handle).Bool()) more("; getting up");
     if (Call(thread, kIsPedInAir, handle).Bool()) more("; in the air");
     if (Call(thread, kIsPedRagdoll, handle, 0).Bool()) more("; knocked over");
@@ -474,7 +476,7 @@ void DrillFrame(void* thread, unsigned long now) {
         }
         if (d.stalling && !d.stallNoted && now - d.stillAt >= kDrillStallNoteMs) {
             d.stallNoted = true;
-            char note[400];
+            char note[560];
             DrillNote(thread, member, handle, here, now, note, sizeof note);
             Log("drill: %02d stands %.1f s at (%.1f, %.1f, %.1f) meaning to go: %s", d.number, (float)(now - d.stillAt) / 1000.0f, here.x, here.y, here.z, note);
         }
@@ -490,7 +492,7 @@ void DrillFrame(void* thread, unsigned long now) {
             if (s.pressRun >= kDrillPressCounts && s.pressRun - dt < kDrillPressCounts) {
                 ++s.presses;
                 DrillShot(s.presses == 1 ? "b" : "c");
-                char note[400];
+                char note[560];
                 DrillNote(thread, member, handle, here, now, note, sizeof note);
                 Log("drill: %02d presses at (%.1f, %.1f, %.1f), the way %.0f, a wall %.1f m off at the knee, %.1f m at the chest: %s", d.number, here.x, here.y,
                     here.z, HeadingTo(here, Spot{here.x + x, here.y + y, here.z}), DrillWall(here, x, y, kDrillKnee, 0.0f), DrillWall(here, x, y, kDrillChest, 0.0f), note);
