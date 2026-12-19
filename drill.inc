@@ -1,0 +1,468 @@
+// Max Payne 3 KEX, squad.cpp: the bots' playground (lab word drill, lab games only; included after spectate.inc).
+//
+// The owner, 2026-12-19: bots take bad cover, their moves look broken, they run into walls, and the film reviews catch
+// none of it; "like other games ... a developer map where they can do all sorts of behaviors and get their AI right".
+// Max Payne 3 has no level tools, and the faults live in the real maps' walls and edges, so the playground is a lab match
+// on a real LAN map turned into a row of short drills:
+//   - two bots: the subject and the mark. The mark is set down where the drill wants it and stands there, unhurt, its
+//     gun quiet; the subject is set down at the drill's start and plays as it always plays (Think, the pad, the gun,
+//     cover): only the situation is the drill's, never what the bot does in it;
+//   - a hunt: the mark at the end of a nav route with corners and tight links, out of sight, the subject told where it is
+//     (the minimap's way); the drill watches the walk until the subject has the mark in sight, is there, or runs out of
+//     time; then the fight: kDrillFightMs of the subject fighting the mark where they met;
+//   - every frame the game itself says what the body did (DrillFrame): metres walked, how long it pressed against a wall
+//     (the game's line probe at knee and chest height the way it walks, with no step on), how long it scraped along one,
+//     how long it stood still when it meant to go; the bot code's own words count for nothing;
+//   - each drill ends in one line, PASS or FAIL with its numbers, and pictures from a camera over the subject's shoulder
+//     (dr<NN>_a at the start, _b and _c at its worst moments, _z at the end; plugins\shots);
+//   - the routes come from the level's nav data and a fixed seed: the same drills on the same level every run, so a
+//     change is judged on the very same walks before and after.
+// The lab's own player is out of play (HumanOutOfPlay), kept unseen under the camera so the level stays loaded there.
+
+const unsigned long kDrillFirstMs = 8000;        // both bots in the match this long before the first drill
+const unsigned long kDrillSettleMs = 1500;       // after the set-down, before the clock runs (the body lands, arms)
+const unsigned long kDrillFightMs = 8000;
+const unsigned long kDrillGapMs = 1200;          // between drills (the last picture)
+const unsigned long kDrillHuntExtraMs = 8000;    // a hunt may take its way at kDrillPace plus this
+const float kDrillPace = 2.0f;                   // m/s
+const unsigned long kDrillHuntMostMs = 35000;
+const float kDrillMetWithin = 15.0f;             // the mark in the subject's line of fire this near: met
+const float kDrillThereWithin = 2.5f;
+const float kDrillWayLeast = 12.0f, kDrillWayMost = 40.0f, kDrillApartLeast = 10.0f, kDrillApartMost = 32.0f;
+const int kDrillTries = 120;                     // routes looked at for a drill; the one with most corners and tight links taken
+const float kDrillTight = 0.7f;                  // a link with less room beside it than this (NavLinkRoom) is tight
+const float kDrillTurn = 40.0f;                  // degrees: a corner on the way
+// The wall sensor: level lines of the game's probe from the body the way it goes (or wants to go), at knee and chest
+// height over its floor; a wall nearer than kDrillTouch straight ahead (kDrillTouchSide 40 degrees off) touches it.
+const float kDrillKnee = -0.55f, kDrillChest = 0.25f;  // over the body's place (its floor + kNavBody)
+const float kDrillProbe = 0.8f, kDrillTouch = 0.55f, kDrillTouchSide = 0.45f;
+const float kDrillPressSpeed = 0.6f;             // m/s: slower while touching is a press; faster, a scrape
+const unsigned long kDrillPressCounts = 300;     // a press this long counts (and is pictured)
+const float kDrillStillMoved = 0.35f;            // moved less than this in kDrillStallMs while it meant to go: a stall
+const unsigned long kDrillStallMs = 1000;
+// A drill passes with less than this pressing and no stall; a hunt also by having the mark in sight or being there, on
+// a walk no longer than kDrillLongWay times the route.
+const unsigned long kDrillPressPass = 500;
+const float kDrillLongWay = 1.6f;
+const float kDrillCamBack = 3.4f, kDrillCamRight = 1.1f, kDrillCamUp = 2.3f, kDrillCamFov = 60.0f;
+const unsigned long kDrillShotGapMs = 400;      // pictures this far apart at least (the plugin looks every 300 ms)
+const int kDrillRouteMost = 64;
+
+enum DrillPhase : int { kDrillIdle, kDrillSettle, kDrillHunt, kDrillFight, kDrillJudged };
+enum DrillEnd : int { kDrillLate, kDrillMet, kDrillThere, kDrillLost };
+const char* const kDrillEnds[] = {"out of time", "had the mark in sight", "got there", "lost its body"};
+
+// What the game showed of the subject in one part of a drill (the hunt or the fight).
+struct DrillSense {
+    float walked = 0;
+    unsigned long pressMs = 0, scrapeMs = 0, stallMs = 0, pressRun = 0, ms = 0;
+    int presses = 0, stalls = 0;
+    unsigned long worstPress = 0;
+    Spot worstAt{};
+};
+
+struct Drill {
+    int subject = -1, mark = -1;  // places in g.members
+    int number = 0;               // drills begun
+    DrillPhase phase = kDrillIdle;
+    unsigned long phaseAt = 0, readyAt = 0, frameAt = 0;
+    int route[kDrillRouteMost] = {};
+    int routeCount = 0;
+    Spot from{}, to{};
+    float way = 0;
+    int turns = 0, tight = 0, vaults = 0;
+    DrillEnd end = kDrillLate;
+    unsigned long huntMs = 0;
+    float metAt = 0;
+    DrillSense hunt, fight;
+    DrillSense* now = nullptr;    // the part being watched
+    Spot last{}, stillFrom{};
+    unsigned long stillAt = 0;
+    bool stalling = false;
+    // Pictures: the next one wanted, when the last was asked for.
+    char shotWanted[16] = "";
+    unsigned long shotAt = 0;
+    int shotsOfDrill = 0;
+    // The camera.
+    Spot camAt{};
+    bool camSet = false;
+    unsigned long humanAt = 0;
+    // The run's tally.
+    int huntsPassed = 0, huntsFailed = 0, fightsPassed = 0, fightsFailed = 0;
+    int ends[4] = {};
+    DrillSense huntSum, fightSum;
+    float waySum = 0;
+} g_drill;
+
+bool DrillOn() { return LabGame() && LabOption("drill"); }
+
+// The subject and the mark are the drill's: Think does not run for the mark at all, nor for the subject while it is
+// set down.
+bool DrillOwns(const Member& member) {
+    if (!DrillOn()) return false;
+    const int at = (int)(&member - g.members);
+    return at == g_drill.subject || at == g_drill.mark;
+}
+
+// A small random number of its own, from the level and the drill's number: the same drills on the same level each run.
+uint32_t DrillDice(uint32_t& seed, uint32_t below) {
+    seed ^= seed << 13, seed ^= seed >> 17, seed ^= seed << 5;
+    return below ? seed % below : 0;
+}
+
+// A route for drill `number` on this level: from a nav point to another one 10-32 m off and out of its sight (the nav
+// data's sight table), 12-40 m of way, the one with the most corners, tight links and vaults of kDrillTries looked at.
+// False when the level has no nav data.
+bool DrillPickRoute(int number, unsigned long now) {
+    Drill& d = g_drill;
+    if (!NavReady() || NavPoints() < 50) return false;
+    uint32_t seed = 2463534242u ^ (uint32_t)(g.level * 7919 + number * 104729);
+    int best = -1, route[kDrillRouteMost];
+    for (int t = 0; t < kDrillTries; ++t) {
+        const int a = (int)DrillDice(seed, (uint32_t)NavPoints()), b = (int)DrillDice(seed, (uint32_t)NavPoints());
+        if (!(NavFlags(a) & kNavStand) || !(NavFlags(b) & kNavStand)) continue;
+        const Spot from = NavSpot(a), to = NavSpot(b);
+        const float apart = BetweenFlat(from, to);
+        if (apart < kDrillApartLeast || apart > kDrillApartMost || std::fabs(from.z - to.z) > 6.0f) continue;
+        if (NavSeenFrom(b, from, false)) continue;  // (a hunt: the mark out of sight where the subject starts)
+        NavCosts costs;
+        costs.now = now;
+        const int count = NavRoute(from, to, costs, route, kDrillRouteMost);
+        if (count < 4 || count >= kDrillRouteMost) continue;
+        float way = 0, lastHeading = 0;
+        int turns = 0, tight = 0, vaults = 0;
+        bool headed = false;
+        for (int i = 1; i < count; ++i) {
+            const Spot p = NavSpot(route[i - 1]), q = NavSpot(route[i]);
+            const float step = BetweenFlat(p, q);
+            way += step;
+            Spot via;
+            if (NavLinkKind(route[i - 1], route[i], &via) == kNavVaultLink) ++vaults;
+            const float room = NavLinkRoom(route[i - 1], route[i]);
+            if (room >= 0.0f && room < kDrillTight) ++tight;
+            if (step < 0.5f) continue;
+            const float heading = HeadingTo(p, q);
+            if (headed && MindOff(heading, lastHeading) > kDrillTurn) ++turns;
+            lastHeading = heading, headed = true;
+        }
+        if (way < kDrillWayLeast || way > kDrillWayMost || way > apart * 2.2f) continue;
+        const int score = tight * 2 + turns + vaults * 2;
+        if (score <= best) continue;
+        best = score;
+        std::copy(route, route + count, d.route);
+        d.routeCount = count, d.from = from, d.to = to, d.way = way, d.turns = turns, d.tight = tight, d.vaults = vaults;
+    }
+    return best >= 0;
+}
+
+void DrillShot(const char* suffix) {
+    Drill& d = g_drill;
+    if (d.shotWanted[0] || d.shotsOfDrill >= 6) return;
+    snprintf(d.shotWanted, sizeof d.shotWanted, "dr%02d_%s", d.number % 100, suffix);
+}
+
+// Sets a body down at `at`, its tasks cleared (it turns its own way: no heading is set outright, gun.inc); the subject
+// gets a fresh life there (NewBody), the mark stands frozen.
+void DrillSetDown(void* thread, Member& member, uint32_t handle, const Spot& at, bool fresh, unsigned long now) {
+    Call(thread, kFreezePedPosition, handle, 0);
+    Call(thread, kClearPedTasksImmediately, handle);
+    Call(thread, kRequestCollisionAtCoord, at.x, at.y, at.z);
+    SetBodyAt(thread, handle, at, (int)member.slot);
+    Call(thread, kSetPedHealth, handle, 300, 0);
+    Call(thread, kSetPedInvincible, handle, 1);
+    Call(thread, kSetLoadCollisionForPedFlag, handle, 1);
+    if (fresh) NewBody(thread, member, handle, now);
+    else Call(thread, kFreezePedPosition, handle, 1);
+}
+
+void DrillBegin(void* thread, unsigned long now) {
+    Drill& d = g_drill;
+    Member& subject = g.members[d.subject];
+    Member& mark = g.members[d.mark];
+    const uint32_t s = BridgeSlotHandle(subject.slot), m = BridgeSlotHandle(mark.slot);
+    if (!DrillPickRoute(d.number, now)) {
+        if (d.number == 0) Log("drill: no nav data on level %d: no drills", g.level);
+        d.phase = kDrillJudged, d.phaseAt = now + 60000;  // (looked at again in a minute)
+        return;
+    }
+    DrillSetDown(thread, mark, m, d.to, false, now);
+    DrillSetDown(thread, subject, s, d.from, true, now);
+    d.hunt = DrillSense{}, d.fight = DrillSense{}, d.now = nullptr;
+    d.phase = kDrillSettle, d.phaseAt = now, d.camSet = false, d.shotsOfDrill = 0, d.end = kDrillLate, d.metAt = 0;
+    Log("drill: %02d hunt on level %d: from (%.1f, %.1f, %.1f) to the mark at (%.1f, %.1f, %.1f): %.1f m of way, %d corner(s), %d tight link(s), %d vault(s)",
+        d.number, g.level, d.from.x, d.from.y, d.from.z, d.to.x, d.to.y, d.to.z, d.way, d.turns, d.tight, d.vaults);
+}
+
+void DrillTellPart(const char* part, const DrillSense& sense, bool pass, const char* more) {
+    const Drill& d = g_drill;
+    Log("drill: %02d %s: %s: pressed against a wall %.1f s in %d time(s); scraped along one %.1f s; stood still meaning to go %.1f s in %d time(s); walked %.1f m in %.1f s%s",
+        d.number, part, pass ? "PASS" : "FAIL", sense.pressMs / 1000.0f, sense.presses, sense.scrapeMs / 1000.0f, sense.stallMs / 1000.0f, sense.stalls,
+        sense.walked, sense.ms / 1000.0f, more);
+    if (sense.worstPress >= kDrillPressCounts) {
+        Log("drill: %02d %s: its worst press %.1f s at (%.1f, %.1f, %.1f)", d.number, part, sense.worstPress / 1000.0f, sense.worstAt.x, sense.worstAt.y, sense.worstAt.z);
+    }
+}
+
+void DrillAdd(DrillSense& sum, const DrillSense& part) {
+    sum.walked += part.walked, sum.pressMs += part.pressMs, sum.scrapeMs += part.scrapeMs, sum.stallMs += part.stallMs, sum.ms += part.ms;
+    sum.presses += part.presses, sum.stalls += part.stalls;
+}
+
+void DrillJudgeHunt() {
+    Drill& d = g_drill;
+    const DrillSense& h = d.hunt;
+    const bool reached = d.end == kDrillMet || d.end == kDrillThere;
+    const float ratio = d.way > 0.1f ? h.walked / d.way : 0.0f;
+    // (Met before the end of the route: no long way, it needed only part of it.)
+    const bool longWay = d.end == kDrillThere && ratio > kDrillLongWay;
+    const bool pass = reached && h.pressMs < kDrillPressPass && h.stalls == 0 && !longWay;
+    char more[160];
+    snprintf(more, sizeof more, "; %s after %.1f s; %.2f times the route's %.1f m", kDrillEnds[d.end], d.huntMs / 1000.0f, ratio, d.way);
+    if (d.end == kDrillMet) {
+        const size_t used = strlen(more);
+        snprintf(more + used, sizeof more - used, " (met %.0f m off)", d.metAt);
+    }
+    DrillTellPart("hunt", h, pass, more);
+    ++(pass ? d.huntsPassed : d.huntsFailed);
+    ++d.ends[d.end];
+    DrillAdd(d.huntSum, h);
+    d.waySum += d.way;
+}
+
+void DrillJudgeFight() {
+    Drill& d = g_drill;
+    const DrillSense& f = d.fight;
+    const bool pass = f.pressMs < kDrillPressPass && f.stalls == 0;
+    DrillTellPart("fight", f, pass, "");
+    ++(pass ? d.fightsPassed : d.fightsFailed);
+    DrillAdd(d.fightSum, f);
+}
+
+void DrillSummary() {
+    const Drill& d = g_drill;
+    if (!d.number) return;
+    const int hunts = d.huntsPassed + d.huntsFailed, fights = d.fightsPassed + d.fightsFailed;
+    Log("drill: summary: %d drill(s) on level %d; hunts %d PASS, %d FAIL (%d had the mark in sight, %d got there, %d out of time, %d lost the body); "
+        "fights %d PASS, %d FAIL",
+        d.number, g.level, d.huntsPassed, d.huntsFailed, d.ends[kDrillMet], d.ends[kDrillThere], d.ends[kDrillLate], d.ends[kDrillLost], d.fightsPassed, d.fightsFailed);
+    if (hunts) {
+        Log("drill: summary: hunts: pressed %.1f s a hunt (%d presses), scraped %.1f s, stalls %.2f a hunt, %.2f m walked per m of route", d.huntSum.pressMs / 1000.0f / hunts,
+            d.huntSum.presses, d.huntSum.scrapeMs / 1000.0f / hunts, (float)d.huntSum.stalls / hunts, d.waySum > 0 ? d.huntSum.walked / d.waySum : 0.0f);
+    }
+    if (fights) {
+        Log("drill: summary: fights: pressed %.1f s a fight (%d presses), scraped %.1f s, stalls %.2f a fight, %.1f m walked a fight", d.fightSum.pressMs / 1000.0f / fights,
+            d.fightSum.presses, d.fightSum.scrapeMs / 1000.0f / fights, (float)d.fightSum.stalls / fights, d.fightSum.walked / fights);
+    }
+}
+
+// A pose, a vault, a climb, a dive, a fall: the body is not walking, whatever it touches.
+bool DrillBusy(void* thread, const Member& member, uint32_t handle, unsigned long now) {
+    return member.tk.coverPose || member.tk.diveStep != kDiveNone || member.carryUntil || member.vaultAt || ClimbTurning(member, now) ||
+           Call(thread, kIsPedRagdoll, handle, 0).Bool() || Call(thread, kIsPedGettingUp, handle).Bool();
+}
+
+// Whether the subject means to go now: always in the hunt (nothing in it asks for a stand), in the fight while the
+// pad sends it somewhere.
+bool DrillMeansToGo(const Member& member, unsigned long now) {
+    if (g_drill.phase == kDrillHunt) return now >= member.holdUntil;
+    const StyleState& st = member.st;
+    return st.fight && st.want == kPadMove && !st.padStanding && now >= member.holdUntil;
+}
+
+// The way the body goes, or wants to go when it does not: where it went the last moment, else its order's point.
+bool DrillWay(void* thread, const Member& member, uint32_t handle, const Spot& here, float moved, float dx, float dy, float* x, float* y) {
+    if (moved > 0.02f) {
+        *x = dx / moved, *y = dy / moved;
+        return true;
+    }
+    Spot to{};
+    if (member.st.fight && member.st.padOrderAt) to = member.st.padTo;
+    else if (member.routeCount && member.routeNext < member.routeCount) to = member.routeAt[member.routeNext];
+    else {
+        LookPoint(Call(thread, kGetPedHeading, handle).Float(), here.x, here.y, &to.x, &to.y, 1.0f);
+    }
+    const float wx = to.x - here.x, wy = to.y - here.y, length = std::sqrt(wx * wx + wy * wy);
+    if (!(length > 0.05f)) return false;
+    *x = wx / length, *y = wy / length;
+    return true;
+}
+
+// The nearest wall the game's probe meets on the level line from the body at `up` over its place, turned `turn`
+// degrees off the way (x, y): its distance on the flat, or a large number.
+float DrillWall(const Spot& here, float x, float y, float up, float turn) {
+    const float a = turn / 57.29578f, c = std::cos(a), s = std::sin(a);
+    const float wx = x * c - y * s, wy = x * s + y * c;
+    const float from[3] = {here.x, here.y, here.z + up}, to[3] = {here.x + wx * kDrillProbe, here.y + wy * kDrillProbe, here.z + up};
+    LineHit hit;
+    if (LineProbe(from, to, kProbeLevel, &hit) != 1) return 99.0f;
+    return BetweenFlat(here, Spot{hit.x, hit.y, hit.z});
+}
+
+// Every frame: what the game shows of the subject (the sensor), the camera, the pictures.
+void DrillFrame(void* thread, unsigned long now) {
+    Drill& d = g_drill;
+    if (!DrillOn() || d.subject < 0 || d.subject >= g.count) return;
+    Call(thread, kDisplayHud, 0);
+    const Member& member = g.members[d.subject];
+    const uint32_t handle = BridgeSlotHandle(member.slot);
+    if (!handle || !Living(thread, handle)) return;
+    const Spot here = Where(thread, handle);
+    const unsigned long dt = d.frameAt && now > d.frameAt ? std::min(now - d.frameAt, 200ul) : 0ul;
+    d.frameAt = now;
+    if (d.now && dt) {
+        DrillSense& s = *d.now;
+        const float dx = here.x - d.last.x, dy = here.y - d.last.y, moved = std::sqrt(dx * dx + dy * dy);
+        if (moved < 2.0f) s.walked += moved;
+        s.ms += dt;
+        const float speed = moved / ((float)dt / 1000.0f);
+        const bool busy = DrillBusy(thread, member, handle, now), means = !busy && DrillMeansToGo(member, now);
+        // Stalls: meant to go and went nowhere for kDrillStallMs.
+        if (BetweenFlat(here, d.stillFrom) > kDrillStillMoved || !means) d.stillFrom = here, d.stillAt = now, d.stalling = false;
+        if (means && now - d.stillAt >= kDrillStallMs) {
+            if (!d.stalling) d.stalling = true, ++s.stalls, s.stallMs += kDrillStallMs, DrillShot(s.stalls == 1 ? "s" : "t");
+            else s.stallMs += dt;
+        }
+        // Touches: the game's probe the way it goes, at knee and chest height, and at the knee 40 degrees either side.
+        float x = 0, y = 0;
+        bool touch = false;
+        if (!busy && DrillWay(thread, member, handle, here, moved, dx, dy, &x, &y)) {
+            touch = DrillWall(here, x, y, kDrillKnee, 0.0f) < kDrillTouch || DrillWall(here, x, y, kDrillChest, 0.0f) < kDrillTouch ||
+                    DrillWall(here, x, y, kDrillKnee, 40.0f) < kDrillTouchSide || DrillWall(here, x, y, kDrillKnee, -40.0f) < kDrillTouchSide;
+        }
+        if (touch && means && speed < kDrillPressSpeed) {
+            s.pressMs += dt, s.pressRun += dt;
+            if (s.pressRun >= kDrillPressCounts && s.pressRun - dt < kDrillPressCounts) {
+                ++s.presses;
+                DrillShot(s.presses == 1 ? "b" : "c");
+            }
+            if (s.pressRun > s.worstPress) s.worstPress = s.pressRun, s.worstAt = here;
+        } else {
+            s.pressRun = 0;
+            if (touch && speed >= kDrillPressSpeed) s.scrapeMs += dt;
+        }
+    }
+    d.last = here;
+    // The camera: over the subject's right shoulder, high enough to see the walls round it, pulled in short of a wall.
+    const uint32_t cam = LabCam(thread, "drill");
+    if (cam) {
+        const CommandResult want = Call(thread, kGetOffsetFromPed, handle, kDrillCamRight, -kDrillCamBack, kDrillCamUp);
+        if (want.ok) {
+            Spot to{want.Float(0), want.Float(1), want.Float(2)};
+            const Spot from{here.x, here.y, here.z + 0.8f};
+            const float a[3] = {from.x, from.y, from.z}, b[3] = {to.x, to.y, to.z};
+            LineHit hit;
+            const float whole = Between(from, to);
+            if (LineProbe(a, b, kProbeLevel, &hit) == 1 && whole > 0.01f) to = SpecLerp(from, to, std::max(0.0f, Between(from, Spot{hit.x, hit.y, hit.z}) - 0.3f) / whole);
+            const float k = d.camSet && dt ? std::min(1.0f, (float)dt / 1000.0f * 6.0f) : 1.0f;
+            d.camAt = d.camSet ? SpecLerp(d.camAt, to, k) : to, d.camSet = true;
+            Call(thread, kSetCamCoord, cam, d.camAt.x, d.camAt.y, d.camAt.z);
+            Call(thread, kPointCamAtCoord, cam, here.x, here.y, here.z + 0.2f);
+            LabCamShow(thread, true, kDrillCamFov);
+        }
+    }
+    if (d.shotWanted[0] && now - d.shotAt >= kDrillShotGapMs && d.phase != kDrillSettle) {
+        LabShot(d.shotWanted);
+        Log("drill: %02d picture %s", d.number, d.shotWanted);
+        d.shotWanted[0] = 0, d.shotAt = now, ++d.shotsOfDrill;
+    }
+}
+
+// The lab's own player out of play, under the camera (the game keeps a level loaded round the human).
+void DrillHuman(void* thread, uint32_t player, unsigned long now) {
+    Drill& d = g_drill;
+    if (!player || now - d.humanAt < 1000) return;
+    d.humanAt = now;
+    Call(thread, kSetPedInvincible, player, 1);
+    Call(thread, kSetPedVisible, player, 0);
+    Call(thread, kSetPedCollision, player, 0);
+    Call(thread, kSetPedCanBeTargetted, player, 0);
+    if (d.camSet && Between(Where(thread, player), Spot{d.camAt.x, d.camAt.y, d.camAt.z - 1.2f}) > 4.0f) {
+        Call(thread, kFreezePedPosition, player, 0);
+        MoveLabPlayer(thread, Spot{d.camAt.x, d.camAt.y, d.camAt.z - 1.2f});
+    }
+    Call(thread, kFreezePedPosition, player, 1);
+}
+
+// Once a tick (SquadWork): the drill's clock.
+void DrillTick(void* thread, uint32_t player, unsigned long now) {
+    Drill& d = g_drill;
+    if (!DrillOn()) return;
+    DrillHuman(thread, player, now);
+    if (ShowcaseMenuUp(thread, now)) return;
+    if (d.subject < 0) {
+        if (g.count < 2) return;
+        for (int i = 0; i < 2; ++i) {
+            if (g.members[i].step != Step::Fighting || !g.members[i].bodySince || now - g.members[i].bodySince < kDrillFirstMs) return;
+        }
+        d.subject = 0, d.mark = 1;
+        Log("drill: the subject is %s, the mark %s; %d bot(s) in the match", g.members[0].name, g.members[1].name, g.count);
+    }
+    Member& subject = g.members[d.subject];
+    Member& mark = g.members[d.mark];
+    const uint32_t s = BridgeSlotHandle(subject.slot), m = BridgeSlotHandle(mark.slot);
+    const bool alive = subject.step == Step::Fighting && Living(thread, s);
+    if ((d.phase == kDrillHunt || d.phase == kDrillFight || d.phase == kDrillSettle) && !alive) {
+        d.end = kDrillLost, d.huntMs = now - d.phaseAt;
+        if (d.phase != kDrillFight) DrillJudgeHunt();
+        else DrillJudgeFight();
+        d.phase = kDrillJudged, d.phaseAt = now, d.now = nullptr;
+        return;
+    }
+    if (alive) Call(thread, kSetPedHealth, s, 300, 0);
+    if (m && Living(thread, m)) Call(thread, kSetPedHealth, m, 300, 0), Call(thread, kSetPedInvincible, m, 1);
+    switch (d.phase) {
+        case kDrillIdle:
+            if (alive && mark.step == Step::Fighting && Living(thread, m)) DrillBegin(thread, now);
+            break;
+        case kDrillSettle:
+            if (now - d.phaseAt < kDrillSettleMs) break;
+            d.phase = kDrillHunt, d.phaseAt = now, d.now = &d.hunt, d.last = d.stillFrom = Where(thread, s), d.stillAt = now, d.stalling = false;
+            DrillShot("a");
+            break;
+        case kDrillHunt: {
+            const Spot here = Where(thread, s);
+            const bool met = subject.target == mark.slot && subject.lastClear && subject.lastDistance <= kDrillMetWithin;
+            const bool there = BetweenFlat(here, d.to) <= kDrillThereWithin;
+            const unsigned long most = std::min(kDrillHuntMostMs, (unsigned long)(d.way / kDrillPace * 1000.0f) + kDrillHuntExtraMs);
+            if (!met && !there && now - d.phaseAt < most) break;
+            d.end = met ? kDrillMet : there ? kDrillThere : kDrillLate, d.huntMs = now - d.phaseAt, d.metAt = subject.lastDistance;
+            DrillJudgeHunt();
+            if (d.end == kDrillLate) {
+                DrillShot("z");
+                d.phase = kDrillJudged, d.phaseAt = now, d.now = nullptr;
+                break;
+            }
+            d.phase = kDrillFight, d.phaseAt = now, d.now = &d.fight, d.stillFrom = here, d.stillAt = now, d.stalling = false;
+            break;
+        }
+        case kDrillFight:
+            if (now - d.phaseAt < kDrillFightMs) break;
+            DrillJudgeFight();
+            DrillShot("z");
+            d.phase = kDrillJudged, d.phaseAt = now, d.now = nullptr;
+            break;
+        case kDrillJudged:
+            if ((long)(now - d.phaseAt) < (long)kDrillGapMs || d.shotWanted[0] || now - d.shotAt < kShowCamHoldMs) break;
+            ++d.number;
+            if (d.number % 5 == 0) DrillSummary();
+            d.phase = kDrillIdle;
+            break;
+    }
+}
+
+// In the bots' own work (WorkOn), for a bot of the drill: the mark stands where it was set, unhurt and quiet; the
+// subject knows where the mark is (as the minimap shows a player) and plays on as it would. True: the bot's own
+// thought is skipped this tick.
+bool DrillWork(void* thread, Member& member, uint32_t handle, unsigned long now) {
+    Drill& d = g_drill;
+    const int at = (int)(&member - g.members);
+    if (at == d.mark) {
+        Call(thread, kSetPedInvincible, handle, 1);
+        return true;
+    }
+    if (d.phase != kDrillHunt && d.phase != kDrillFight) return true;
+    const Member& mark = g.members[d.mark];
+    const uint32_t m = BridgeSlotHandle(mark.slot);
+    if (m && Living(thread, m)) Know(member, mark.slot, Where(thread, m), kKnowRadar, now);
+    return false;
+}

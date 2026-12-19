@@ -2385,9 +2385,8 @@ unsigned long PressedMs() { return LabOption("slowpress") ? kPressedOldMs : kPre
 // Not a step on (kVaultStill) for kPressedMs: pressed, not walking slowly toward its point (a careful walk stays within
 // kStandRoom for a second). Not the body's speed: a body that runs on the spot against a wall says 4 to 5 m/s (review 16,
 // r457c: Marlowe 8 s at a crate by a stair, speed 0 / 5.4 / 0.6 / 4.9, never counted as pressed; r449c-r456c with the
-// speed rule). Lab word speedpress: the speed rule.
-bool PressedStill(void* thread, const Member& member, uint32_t handle, unsigned long now) {
-    if (LabOption("speedpress")) return Call(thread, kGetPedSpeed, handle).Float() < kNotMovingSpeed;
+// speed rule).
+bool PressedStill(const Member& member, unsigned long now) {
     return member.stillSince && now - member.stillSince >= PressedMs();
 }
 
@@ -4667,8 +4666,8 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
         mi.coverOwedUntil = 0;
         // (A healthy bot in cover in a fight stays there its fight-cover time, not the hurt bot's wait out of sight: up to
         // 11 s standing still with nobody in view. r467c Rook 11.6 s after "to reload", r469c Quinn 10 and 12 s after
-        // "gets out of their sight first"; review 17 #2, idle with no threat. Lab word longcover: as before.)
-        waits = LabOption("longcover") ? std::max(waits, kCoverFightMs[skillStep]) : kCoverFightMs[skillStep];
+        // "gets out of their sight first"; review 17 #2, idle with no threat.)
+        waits = kCoverFightMs[skillStep];
         if (reloading) ++g.coverReloads;
         if (++g.coverFights <= kCoverFightsLogged || LabOption("coverlog")) {
             Log("squad: %s goes to cover in its fight with the player in slot %u, %.0f m off (%s; health %d)", member.name, (unsigned)target,
@@ -4809,8 +4808,8 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
     }
     // (A healthy bot sent to cover in a fight goes only where a wall hides it: else it fights on. Review 18 (r471c):
     // bots stood 3 to 6 s on open grass "in cover", 31 of 34 such places had no wall within 6 m toward the opponent;
-    // a player crouches behind something or keeps moving. Lab word opencover: as before.)
-    if (fightCover && hidden <= 0.0f && !LabOption("opencover")) {
+    // a player crouches behind something or keeps moving.)
+    if (fightCover && hidden <= 0.0f) {
         if (++g.coverOpenSkipped <= kCoverFightsLogged || LabOption("coverlog"))
             Log("squad: %s finds no wall to take cover at in its fight with the player in slot %u (%s, open ground): it fights on", member.name,
                 (unsigned)target, how);
@@ -5005,6 +5004,7 @@ bool Hides(void* thread, Member& member, uint32_t handle, const Spot& here, uint
 #include "hardcover.inc"
 #include "arch.inc"
 #include "spectate.inc"
+#include "drill.inc"
 #include "trace.inc"
 
 const double kSlowThinkMs = 15.0;  // a think that takes this long is told of in the log (most take 1 to 6 ms)
@@ -5066,7 +5066,7 @@ bool Engages(Member& member, uint32_t target, float firesWithin, unsigned long n
 // (r425c: 16 of 30 such dead ends had the bot stopped at the same place again within 20 s. The links shut were those
 // round the bot itself, so no nav way started where it stood and the walk map, untouched, sent it back into the same
 // crate pillar: Vega 10 s nose to it. Now the links shut are those ahead of it, the way it could not go, in both maps,
-// and it first backs off a couple of steps the way it came, as a player does. Lab word oldtrap: as before.)
+// and it first backs off a couple of steps the way it came, as a player does.)
 const int kTrapStops = 3;
 const float kTrapNear = 4.0f, kTrapShut = 5.0f;
 const float kTrapAhead = 2.0f, kTrapAheadShut = 1.5f, kTrapBack = 2.0f;  // shut round the place this far ahead; back off this far
@@ -5075,11 +5075,10 @@ const unsigned long kTrapMs = 30000, kTrapShutMs = 60000, kTrapLeaveMs = 8000;
 // (Review 17, r462c: a bot closing in on an opponent a few metres off behind a wall, out of sight, pressed into that
 // wall for 5 to 9 s, its route through it: Sable at a graffiti wall with the opponent 4 m off, Marlowe nose to a
 // container with the opponent 5 to 7 m off; the reviewer read it as seeing through walls. A wall between it and an
-// opponent that near ends the way through it at the first stop: it backs off and goes round, the opponent kept.
-// Lab word pressfoe: as before.)
+// opponent that near ends the way through it at the first stop: it backs off and goes round, the opponent kept.)
 const float kTrapFoeNear = 15.0f;  // (10 m missed Vega, r465c: first stop with the opponent 13 m off, 3.9 s more at the wall)
 bool FoeBehindWall(const Member& member) {
-    return !LabOption("pressfoe") && member.target != kSlots && !member.lastClear && member.lastDistance <= kTrapFoeNear;
+    return member.target != kSlots && !member.lastClear && member.lastDistance <= kTrapFoeNear;
 }
 bool Trapped(Member& member, const Spot& here, unsigned long now) {
     if (LabOption("notrap")) return false;
@@ -5217,7 +5216,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     if (!sent || !member.standSince || Between(here, member.standSpot) > kStandRoom || EverybodyHeld(now)) {
         member.standSpot = here;
         member.standSince = now;
-    } else if (now - member.standSince >= kStoodTooLongMs || (now - member.standSince >= PressedMs() && PressedStill(thread, member, handle, now) && Pressing(thread, member, handle, here))) {
+    } else if (now - member.standSince >= kStoodTooLongMs || (now - member.standSince >= PressedMs() && PressedStill(member, now) && Pressing(thread, member, handle, here))) {
         Log("squad: %s has stood at (%.1f, %.1f, %.1f) for %.1f s although sent somewhere", member.name, here.x, here.y, here.z,
             (float)(now - member.standSince) / 1000.0f);
         const bool foeBehind = FoeBehindWall(member);
@@ -5236,7 +5235,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
             member.lastOrder = 0;
             member.standSince = now;
             member.doing = Doing::Nothing;
-            if (LabOption("oldtrap") || !std::isfinite(length) || length < 0.01f) {
+            if (!std::isfinite(length) || length < 0.01f) {
                 const int shut = NavShutNear(here, kTrapShut, now, kTrapShutMs);
                 Log("squad: %s was stopped %d times within %.0f m in %lu s: a dead end; %d nav link(s) within %.0f m are left out for %lu s and it "
                     "looks for another way",
@@ -5377,7 +5376,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         return;
     }
     ThinkMark(member, "its arms and mode");
-    const uint32_t target = g.learn ? kSlots : ArchKeepTarget(thread, member, ChooseTarget(thread, member, handle, here, now), now);
+    const uint32_t target = g.learn ? kSlots : ChooseTarget(thread, member, handle, here, now);
     member.choseAt = now;
     ThinkMark(member, "the target choice");
     // (Lab word hitlog: what a bot hit a moment ago goes for. Review 5, r399c: bots on their way to a strong position
@@ -5892,6 +5891,7 @@ void WorkOn(void* thread, Member& member, unsigned long now) {
                 member.target = kSlots;
                 break;
             }
+            if (DrillOwns(member) && DrillWork(thread, member, handle, now)) break;  // (the playground's bots: drill.inc)
             if (DamageWatch(thread, member, handle, now) && MindOn()) MindHit(thread, member, handle, now);
             MindTick(thread, member, handle, member.at, now);
             if (LabOption("navtrial")) NavTrialStep(thread, member, handle, now);
@@ -6334,6 +6334,7 @@ void Summary() {
     TraceClose("the match was summed up", g.lastWork);
     CareerMatchEnd();
     StyleSummary();
+    DrillSummary();
     if (g.moves) {
         Log("squad: shoot-outs of that match: %d move(s) between bursts, %.0f m in all; %d got the bot nowhere, during %d the opponent lost health, in %d the bot was seen firing, %d time(s) there was no room to move%s",
             g.moves, g.movedMetres, g.movesNowhere, g.movesThatHurt, g.movesFired, g.movesNoRoom, g.movePlain ? "; plain walks were used" : "");
@@ -6413,6 +6414,7 @@ void SquadFrame(void* thread, unsigned long now) {
     MindFrame(thread, now);
     StyleFrame(thread, now);
     SpectateFrame(thread, now);
+    DrillFrame(thread, now);
 }
 
 void SquadWork(void* thread, unsigned long now) {
@@ -6459,7 +6461,7 @@ void SquadWork(void* thread, unsigned long now) {
         g.wanted = SquadWanted();
         g.dice = (uint32_t)now;
         g.parade = LabOption("parade");
-        g.humanOut = LabGame() && (LabOption("showcase") || LabOption("spectate"));
+        g.humanOut = LabGame() && (LabOption("showcase") || LabOption("spectate") || LabOption("drill"));
         g.fireLog = g.humanOut && LabOption("spectate") && LabOption("firelog");
         g.hitLog = LabOption("hitlog");
         g.bulletClock = LabOption("bulletclock");
@@ -6617,9 +6619,9 @@ void SquadWork(void* thread, unsigned long now) {
     LabFastClock();
     ToolkitDiveTick(thread, now);
     ToolkitFlightTick(thread, now);
-    CoverDrillTick(thread, player, now);
     ShowcaseTick(thread, player, now);
     SpectateTick(thread, player, now);
+    DrillTick(thread, player, now);
     if (!g.md.coop) BrainTick(thread, now);  // (no teams of bots and opponents in co-op)
     ModesTick(thread, now);
     LooksWork(thread, now);

@@ -112,10 +112,6 @@ struct ArchState {
     int hcBadCount = 0;
     Spot hcBad[kHcBadKept];         // places it found no pose at lately (not chosen again for kHcBadMs)
     unsigned long hcBadAt[kHcBadKept] = {};
-    // Lab word steady: the opponent it last went for and when it last had them (ArchKeepTarget).
-    uint32_t keptTarget = 0;
-    unsigned long keptAt = 0;
-    bool keeping = false;
 };
 
 // The match's counts per architecture (index = kind - kArchTree).
@@ -141,5 +137,4 @@ struct ArchMatch {
     // Lab word calm (style.inc): side flips and stops to aim, and time in fights, by arm (0 off, 1 calm).
     int calmFlips[2] = {}, calmPlants = 0;
     unsigned long calmFightMs[2] = {}, calmToldAt = 0;
-    int steadyKeeps = 0, steadyKept = 0;  // lab word steady: lost opponents kept after, thoughts they were kept
 };

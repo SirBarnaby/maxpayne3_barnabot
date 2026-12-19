@@ -1024,15 +1024,10 @@ void BulletClockSummary() {
 }
 
 // Hit from off to its side or behind: how far round it has turned toward the shooter 600 ms later (lab word hitlog logs
-// each), the measure of review 11's worst giveaway (Rook hit three times, 113 to 179 degrees off for 2 s). Lab word
-// turndesire: while it is still off, the body is given the shooter's way as the heading it should turn to
-// (SET_PED_DESIRED_HEADING: the game turns it at its own pace; never a heading set outright, gun.inc).
-const uint32_t kSetPedDesiredHeading = 0x961458F9;  // (body, heading)
+// each), the measure of review 11's worst giveaway (Rook hit three times, 113 to 179 degrees off for 2 s). (The game's
+// own turns, SET_PED_DESIRED_HEADING and TASK_TURN_PED_TO_FACE_PED, turned no faster, r425c-r428c: dead end.)
 const float kTurnWatchFrom = 60.0f;
 const unsigned long kTurnLookMs = 600, kTurnWatchMs = 1500;
-const uint32_t kTaskTurnPedToFacePed = 0xDE13490F;  // (body, other body, ms, 0)
-const float kTurnTaskFrom = 75.0f;
-const unsigned long kTurnTaskMs = 500, kTurnTaskHoldMs = 400;
 // A player hit from behind turns with the mouse, fast but never in no time (the owner's "instantly flicking",
 // 2026-12-04, was a turn in no time; on 2026-12-10 the owner allowed this fast, visible turn as the default). Lab word
 // slowturn: as before (the game's own turn pace only). The body is turned toward the shooter at most kFastTurnDegPerS, a
@@ -1069,16 +1064,6 @@ void MindTurnStart(void* thread, Member& member, uint32_t handle, uint32_t who, 
     if (off <= kTurnWatchFrom) return;
     mi.turnWatchAt = now ? now : 1, mi.turnWatchWhom = whom, mi.turnWatchFrom = off, mi.turnWatchSeen = false, mi.turnStepAt = 0;
     mi.turnWatchSteps = 0, mi.turnWatchTurned = 0;
-    // Lab word turntask: the game's own turn on the spot toward the shooter (TASK_TURN_PED_TO_FACE_PED; r425c: bodies
-    // turned 28 degrees on average in 600 ms on their own, r426c with turndesire 44). Not mid-dive, mid-climb or
-    // knocked over; the fight's next leg starts once the turn has had its moment.
-    if (LabOption("turntask") && off > kTurnTaskFrom && member.tk.diveStep == kDiveNone && !member.carryUntil && !Call(thread, kIsPedRagdoll, handle, 0).Bool()) {
-        Call(thread, kTaskTurnPedToFacePed, handle, whom, (int)kTurnTaskMs, 0);
-        member.holdUntil = std::max(member.holdUntil, now + kTurnTaskHoldMs), member.holdWhy = "kTurnTaskHoldMs";
-        member.lastOrder = now;
-        mi.legUntil = 0;
-        ++g.mi.turnTasks;
-    }
 }
 void MindTurnWatch(void* thread, Member& member, uint32_t handle, unsigned long now) {
     Mind& mi = member.mi;
@@ -1099,7 +1084,6 @@ void MindTurnWatch(void* thread, Member& member, uint32_t handle, unsigned long 
                 member.name, mi.turnWatchFrom, off, now - mi.turnWatchAt, DoingText(member), mi.turnWatchSteps, mi.turnWatchTurned);
         }
     }
-    if (off > kGunCone && member.tk.diveStep == kDiveNone && LabOption("turndesire")) Call(thread, kSetPedDesiredHeading, handle, HeadingTo(here, there));
     if (off > kGunCone && !LabOption("slowturn")) TurnStep(thread, member, handle, here, there, now);
 }
 
@@ -1617,8 +1601,7 @@ void MindSummary() {
     }
     if (m.turnHits) {
         Log("squad: mind: %d hit(s) from more than %.0f degrees off its facing: %.0f degrees off on average at the hit, %.0f degrees %lu ms later; "
-            "%d turn task(s), %d fast turn step(s)", m.turnHits, kTurnWatchFrom, m.turnFromSum / (float)m.turnHits, m.turnLaterSum / (float)m.turnHits, kTurnLookMs,
-            m.turnTasks, m.turnSteps);
+            "%d fast turn step(s)", m.turnHits, kTurnWatchFrom, m.turnFromSum / (float)m.turnHits, m.turnLaterSum / (float)m.turnHits, kTurnLookMs, m.turnSteps);
     }
     if (g.tk.rolls || m.rollsNotFacing || m.divesNotFacing || m.throwsNotFacing) {
         Log("squad: mind: %d roll(s) out of the line of fire, %d of them right after a kill, the rest just after a hit; given up because the body did "

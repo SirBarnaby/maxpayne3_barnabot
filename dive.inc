@@ -244,9 +244,6 @@ bool ToolkitDive(void* thread, Member& member, uint32_t handle, const Spot& here
     const float rise = there.z - here.z;
     snprintf(clip, sizeof clip, "mped_%s_sd_launch_%s%s", DiveKit(member), kDiveWays[way].name, rise > kDiveHigh ? "_aimup" : rise < -kDiveHigh ? "_aimdown" : "");
     ToolkitStand(thread, member, handle);
-    // (Lab word diveclear: the body's task cleared first, so the launch clip is its only task. r376c's old brain showed
-    // the flat flight in a picture; under the architectures' pad the body stayed upright in the clip: h001, h013, h023.)
-    if (LabOption("diveclear")) Call(thread, kClearPedTasksImmediately, handle);
     if (!PlayDiveClip(thread, handle, core, clip, ClipWay::Hold)) return false;
     // The way it flies, flat: the clip's direction turned into the world (for pushing and the look at how far).
     const DiveWay& w = kDiveWays[way];
@@ -272,7 +269,7 @@ bool ToolkitDive(void* thread, Member& member, uint32_t handle, const Spot& here
     kit.diveShotAt = now + kDiveFireFromMs;
     kit.diveWhom = targetHandle;
     kit.diveFrom = here;
-    kit.divePeak = 0, kit.divePhase = -1, kit.diveProbed = false;
+    kit.divePeak = 0, kit.divePhase = -1;
     kit.diveShots = 0;
     kit.diveLaunchMs = kit.diveCrashMs = kit.diveLyingMs = 0;
     kit.diveAmmo = Call(thread, kGetAmmoInPedWeapon, handle, member.weapon->hash).Int();
@@ -328,13 +325,6 @@ void ToolkitDiveTick(void* thread, unsigned long now) {
                 const bool v2 = Dive2();
                 const unsigned long air = v2 ? kDive2AirMs : kLaunchLeastMs;
                 if (v2) kit.divePeak = std::max(kit.divePeak, Where(thread, handle).z - kit.diveFrom.z);
-                if (!kit.diveProbed && in >= 300 && LabOption("diveprobe")) {
-                    kit.diveProbed = true;
-                    const uint32_t d = ScriptText(kAnimDicts[core]), c = ScriptText(kit.diveClip);
-                    Log("squad: %s's dive at %lu ms: clip %s playing %d, phase %.2f, in the air %d, %.2f m over its start, on foot %d", member.name, in, kit.diveClip,
-                        Call(thread, kIsPedPlayingAnim, handle, d, c).Bool() ? 1 : 0, Call(thread, kGetPedAnimCurrentTime, handle, d, c).Float(),
-                        Call(thread, kIsPedInAir, handle).Bool() ? 1 : 0, Where(thread, handle).z - kit.diveFrom.z, Call(thread, kIsPedOnFoot, handle).Bool() ? 1 : 0);
-                }
                 if (v2 && in >= kDive2CarryFromMs && in < air && LabOption("divephase")) {
                     const uint32_t d = ScriptText(kAnimDicts[core]), c = ScriptText(kit.diveClip);
                     kit.divePhase = Call(thread, kGetPedAnimCurrentTime, handle, d, c).Float();
