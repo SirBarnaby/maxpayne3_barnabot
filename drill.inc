@@ -14,7 +14,7 @@
 //     (the game's line probe at knee and chest height the way it walks, with no step on), how long it scraped along one,
 //     how long it stood still when it meant to go; the bot code's own words count for nothing;
 //   - each drill ends in one line, PASS or FAIL with its numbers, and pictures from a camera over the subject's shoulder
-//     (dr<NN>_a at the start, _b and _c at its worst moments, _z at the end; plugins\shots);
+//     (l<level>dr<NN>_a at the start, _b and _c at its worst moments, _z at the end; plugins\shots);
 //   - the routes come from the level's nav data and a fixed seed: the same drills on the same level every run, so a
 //     change is judged on the very same walks before and after.
 // The lab's own player is out of play (HumanOutOfPlay), kept unseen over the camera so the level stays loaded there.
@@ -192,7 +192,7 @@ bool DrillPickRoute(int number, unsigned long now) {
 void DrillShot(const char* suffix) {
     Drill& d = g_drill;
     if (d.shotWanted[0] || d.shotsOfDrill >= 6) return;
-    snprintf(d.shotWanted, sizeof d.shotWanted, "dr%02d_%s", d.number % 100, suffix);
+    snprintf(d.shotWanted, sizeof d.shotWanted, "l%02ddr%02d_%s", g.level % 100, d.number % 100, suffix);  // (the level first: runs on other levels keep theirs)
 }
 
 // Sets a body down at `at`, its tasks cleared (it turns its own way: no heading is set outright, gun.inc); the subject
