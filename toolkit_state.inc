@@ -65,6 +65,7 @@ struct Kit {
     unsigned long diveStepAt = 0, diveShotAt = 0, lastDiveAt = 0, diveDownMs = 0, diveLaunchMs = 0, diveCrashMs = 0, diveLyingMs = 0;
     uint32_t diveWhom = 0;
     Spot diveFrom;
+    float divePeak = 0;  // dive2: the highest the body went over its start in the flight (m)
     float diveX = 0, diveY = 0;
     bool divePushed = false;
     char diveClip[64] = "";
@@ -171,6 +172,7 @@ struct KitMatch {
     int slowMotions = 0;
     bool filmSlow = false;         // ... for the lab's film (lab word btfilm: BulletTimeOnFilm)
     int filmSlows = 0;
+    int dive2Logged = 0;
     bool nativeSlow = false;       // the slow motion is the game's own bullet time on the human (ACTIVATE_BULLET_TIME)
     int nativeSlows = 0;
     bool probesSet = false;        // the lab's probes were set up for this match

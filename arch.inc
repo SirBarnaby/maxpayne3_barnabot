@@ -656,7 +656,7 @@ const PlanStep kPlanSteps[] = {
     {"roll", kSkRoll, kPbRoll, 0, kPbDodged, kPbRoll, 1},
     {"cover", kSkCover, kPbTarget, kPbSafe, kPbSafe, kPbSee, 4},
     {"cover", kSkCover, kPbTarget | kPbDodged, kPbSafe, kPbSafe, kPbSee, 1},
-    {"fight from cover", kSkCover, kPbSee | kPbInRange, kPbNear, kPbDown, 0, 4.5f, true},
+    {"fight from cover", kSkCover, kPbSee | kPbInRange, kPbNear, kPbDown, 0, 3.9f, true},  // (about even with the 4.0 two-step fights)
     {"back off", kSkBackoff, kPbSee, kPbLoaded, kPbLoaded, 0, 3},
     {"reload", kSkReload, 0, kPbSee | kPbLoaded, kPbLoaded, 0, 1},
 };

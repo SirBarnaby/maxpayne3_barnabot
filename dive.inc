@@ -261,6 +261,7 @@ bool ToolkitDive(void* thread, Member& member, uint32_t handle, const Spot& here
     kit.diveShotAt = now + kDiveFireFromMs;
     kit.diveWhom = targetHandle;
     kit.diveFrom = here;
+    kit.divePeak = 0;
     kit.diveShots = 0;
     kit.diveLaunchMs = kit.diveCrashMs = kit.diveLyingMs = 0;
     kit.diveAmmo = Call(thread, kGetAmmoInPedWeapon, handle, member.weapon->hash).Int();
@@ -315,6 +316,7 @@ void ToolkitDiveTick(void* thread, unsigned long now) {
             case kDiveLaunch: {
                 const bool v2 = Dive2();
                 const unsigned long air = v2 ? kDive2AirMs : kLaunchLeastMs;
+                if (v2) kit.divePeak = std::max(kit.divePeak, Where(thread, handle).z - kit.diveFrom.z);
                 if (kit.divePushed && in < air) {
                     // (Pushed: the velocity is given again each tick, falling as a thrown body falls.)
                     const float t = (float)in / 1000.0f;
@@ -330,6 +332,10 @@ void ToolkitDiveTick(void* thread, unsigned long now) {
                 }
                 kit.diveLaunchMs = in;
                 const Spot here = Where(thread, handle), at = Where(thread, kit.diveWhom);
+                if (v2 && (++g.tk.dive2Logged <= 12 || LabOption("divelog"))) {
+                    Log("squad: %s's dive2 flight: %.1f m along, %.2f m up at most, %s the players' launch clip", member.name, BetweenFlat(here, kit.diveFrom),
+                        kit.divePeak, Call(thread, kIsPedPlayingAnim, handle, ScriptText(kAnimDicts[core]), ScriptText(kit.diveClip)).Bool() ? "in" : "NOT in");
+                }
                 const float rise = at.z - here.z;
                 snprintf(clip, sizeof clip, "mped_%s_pronebackcrash_aimforward%s", DiveKit(member), rise > kDiveHigh ? "up" : rise < -kDiveHigh ? "down" : "");
                 snprintf(kit.diveClip, sizeof kit.diveClip, "%s", clip);
