@@ -705,6 +705,7 @@ struct Member {
     bool engaged = false;  // its last thought took on the opponent it sees before anything else (Engages)
     const char* thoughtMark = "";
     bool armed = false, hurt = false;
+    unsigned long hurtSince = 0, hurtEndedAt = 0;  // since when it is going down; its last end of a body that would not die
     int lives = 0;
     // What the body was last told to do, and about whom.
     Doing doing = Doing::Nothing;
@@ -3799,6 +3800,7 @@ bool Floored(void* thread, Member& member, uint32_t handle, unsigned long now) {
 // (Nine tries were 22 s: r589cx Rook (film 0:34-0:57, log 221-244) stood arms spread on a post after a vault, 1.5 m
 // up, 24 s in plain view before his body was ended; he was back running 5.5 s after. Five tries are about 10 s.)
 const int kHangTriesMost = 5, kFrozenTriesMost = 3;
+const unsigned long kDyingMostMs = 10000;
 bool EndStuckBody(void* thread, Member& member, uint32_t handle, int tries, const char* how) {
     if (LabOption("keepfrozen")) return false;
     const int health = Call(thread, kGetPedHealth, handle).Int();
@@ -5121,7 +5123,15 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     const bool hurt = Call(thread, kGetPedHealth, handle).Int() <= 0 || Call(thread, kIsPedInjured, handle).Bool();
     if (hurt != member.hurt) {
         member.hurt = hurt;
+        member.hurtSince = hurt ? (now ? now : 1) : 0;
         if (hurt) Log("squad: %s is going down (life %d)", member.name, member.lives);
+    }
+    // A body that goes down and never dies: d003 Quinn stood upright at health 0, "going down", from 275 s to the
+    // match's end (7.4 minutes, one bot out of play; once in 686 lab runs). A death takes well under a second; past
+    // kDyingMostMs the body is ended as a stuck one is, again every kDyingMostMs while it still stands.
+    if (hurt && now - member.hurtSince >= kDyingMostMs && now - member.hurtEndedAt >= kDyingMostMs && Living(thread, handle)) {
+        member.hurtEndedAt = now;
+        EndStuckBody(thread, member, handle, (int)((now - member.hurtSince) / kDyingMostMs), "stands going down at health 0, not dying,");
     }
     if (hurt) return;
     if (g.md.coop && CoopHeld(thread, member, handle, now)) return;  // (Dead Men Walking: held captured, modes.inc)

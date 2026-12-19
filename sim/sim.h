@@ -23,6 +23,7 @@ struct Body {
     int health = 300, armour = 0;
     float speed = 0;               // m/s this frame
     bool ducking = false, frozen = false, invincible = false;
+    bool undying = false;          // word undying: down at health 0 but never dead (d003 Quinn), until the logic ends it
     // The task under way: none, walk to a point (or along the route), stand and aim, stand and shoot.
     enum Task { kNone, kGo, kRoute, kAim, kShoot } task = kNone;
     float tx = 0, ty = 0, tz = 0, pace = 0;

@@ -53,6 +53,12 @@ if echo 'int main(){}' | g++ -m32 -x c++ - -o "$OUT/m32" 2>/dev/null; then
        && grep -q "arch: summary planner" "$log" && grep -q "hard: summary" "$log" && grep -q "calm: so far" "$log" && grep -q "sim: .* is killed by" "$log"; then
       echo "kexsim owngame: the recommended bots play, $(grep -c 'is killed by' "$log") kill(s)"
     else echo "kexsim owngame: FAILED"; grep -m3 "recommended\|arch: summary\|FAULT" "$log" 2>/dev/null; failed=1; fi
+    # (A body down at health 0 that the game never lets die, as d003's Quinn: the logic ends it and the bot comes back.)
+    log="$OUT/sim_undying/MP3Kex.full.log"
+    if "$OUT/kexsim" --seconds 120 --folder "$OUT/sim_undying" bots7 owngame undying >/dev/null 2>&1 && grep -q "sim: .* goes down and does not die" "$log" \
+       && grep -q "stands going down at health 0, not dying" "$log" && grep -q "sim: .* is killed by the damage the logic applies" "$log"; then
+      echo "kexsim undying: the body that would not die is ended"
+    else echo "kexsim undying: FAILED"; grep -m3 "undying\|going down" "$log" 2>/dev/null; failed=1; fi
   else echo "kexsim: FAILED"; echo "$out" | tail -5; failed=1; fi
 else echo "kexsim: skipped (no 32-bit g++: apt install g++-multilib)"; fi
 rm -rf "$OUT"

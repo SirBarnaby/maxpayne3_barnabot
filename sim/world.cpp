@@ -43,7 +43,7 @@ Body* BodyOf(uint32_t handle) {
     return it == g_world.bodies.end() ? nullptr : &it->second;
 }
 
-bool Dead(const Body& b) { return !b.exists || b.health < 100; }
+bool Dead(const Body& b) { return !b.exists || (b.health < 100 && !b.undying); }
 
 // How far the nav sight table sees from a point toward a place: the most of the direction and its two neighbours (the
 // table looks along 16 headings only), or -1 for no point there.
@@ -79,11 +79,19 @@ void Respawn(Body& body) {
 }
 
 void Damage(Body& hit, int damage, uint32_t by) {
-    if (Dead(hit) || hit.invincible) return;
+    if (Dead(hit) || hit.invincible || hit.undying) return;
     const int stopped = std::min(hit.armour, damage);  // (armour takes a bullet's damage first, as the game's does)
     hit.armour -= stopped;
     hit.health -= damage - stopped;
     hit.lastDamagedBy = by;
+    // (Word undying: the first bot body to fall stands at health 0 and does not die, as the game left d003's Quinn.)
+    static bool undyingDone = false;
+    if (hit.health < 100 && !undyingDone && g_words.count("undying") && hit.slot != 0) {
+        undyingDone = true;
+        hit.health = 0, hit.undying = true, hit.task = Body::kNone, hit.speed = 0;
+        kex::Log("sim: %s goes down and does not die (undying)", hit.name.c_str());
+        return;
+    }
     if (hit.health < 100) {
         hit.health = 0, hit.diedAt = g_now ? g_now : 1, hit.task = Body::kNone, hit.speed = 0, ++hit.deaths;
         if (Body* killer = BodyOf(by)) ++killer->kills;
@@ -266,6 +274,14 @@ CommandResult CallCommand(void*, uint32_t hash, const uint32_t* s, int count) {
         case kTaskShootAtPed:
         case kTaskCombatPed:
             if (b) b->task = Body::kAim, b->aimAt = s[1], b->speed = 0;
+            break;
+        case kApplyDamageToPed:
+            if (b && b->undying) {
+                b->undying = false, b->diedAt = g_now ? g_now : 1, ++b->deaths;
+                kex::Log("sim: %s is killed by the damage the logic applies", b->name.c_str());
+            } else if (b) {
+                sim::Damage(*b, (int)s[1], 0);
+            }
             break;
         case kClearPedTasks:
         case kClearPedTasksImmediately:
