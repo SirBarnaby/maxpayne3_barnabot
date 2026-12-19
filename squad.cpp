@@ -5356,7 +5356,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         return;
     }
     ThinkMark(member, "its arms and mode");
-    const uint32_t target = g.learn ? kSlots : ChooseTarget(thread, member, handle, here, now);
+    const uint32_t target = g.learn ? kSlots : ArchKeepTarget(thread, member, ChooseTarget(thread, member, handle, here, now), now);
     member.choseAt = now;
     ThinkMark(member, "the target choice");
     // (Lab word hitlog: what a bot hit a moment ago goes for. Review 5, r399c: bots on their way to a strong position
