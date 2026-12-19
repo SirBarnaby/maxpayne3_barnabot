@@ -17,7 +17,7 @@
 //     (dr<NN>_a at the start, _b and _c at its worst moments, _z at the end; plugins\shots);
 //   - the routes come from the level's nav data and a fixed seed: the same drills on the same level every run, so a
 //     change is judged on the very same walks before and after.
-// The lab's own player is out of play (HumanOutOfPlay), kept unseen under the camera so the level stays loaded there.
+// The lab's own player is out of play (HumanOutOfPlay), kept unseen over the camera so the level stays loaded there.
 
 const unsigned long kDrillFirstMs = 8000;        // both bots in the match this long before the first drill
 const unsigned long kDrillSettleMs = 1500;       // after the set-down, before the clock runs (the body lands, arms)
@@ -45,6 +45,8 @@ const unsigned long kDrillStallMs = 1000;
 const unsigned long kDrillPressPass = 500;
 const float kDrillLongWay = 1.6f;
 const float kDrillCamBack = 3.4f, kDrillCamRight = 1.1f, kDrillCamUp = 2.3f, kDrillCamFov = 60.0f;
+const float kDrillHumanUp = 3.0f;               // the lab's human frozen this far over the camera
+const unsigned long kDrillStallNoteMs = 5000;   // a stall this long is described once (DrillStallNote)
 const unsigned long kDrillShotGapMs = 400;      // pictures this far apart at least (the plugin looks every 300 ms)
 const int kDrillRouteMost = 64;
 
@@ -78,7 +80,7 @@ struct Drill {
     DrillSense* now = nullptr;    // the part being watched
     Spot last{}, stillFrom{};
     unsigned long stillAt = 0;
-    bool stalling = false;
+    bool stalling = false, stallNoted = false;
     // Pictures: the next one wanted, when the last was asked for.
     char shotWanted[16] = "";
     unsigned long shotAt = 0;
@@ -169,10 +171,17 @@ void DrillSetDown(void* thread, Member& member, uint32_t handle, const Spot& at,
     Call(thread, kRequestCollisionAtCoord, at.x, at.y, at.z);
     SetBodyAt(thread, handle, at, (int)member.slot);
     Call(thread, kSetPedHealth, handle, 300, 0);
-    Call(thread, kSetPedInvincible, handle, 1);
     Call(thread, kSetLoadCollisionForPedFlag, handle, 1);
-    if (fresh) NewBody(thread, member, handle, now);
-    else Call(thread, kFreezePedPosition, handle, 1);
+    if (!fresh) {
+        Call(thread, kSetPedInvincible, handle, 1);
+        Call(thread, kFreezePedPosition, handle, 1);
+        return;
+    }
+    // (The subject is kept at full health, not invincible: a body that takes no orders can still be ended by the
+    // bot's own code. What the last drill left is gone: who it left alone, p001.)
+    Call(thread, kSetPedInvincible, handle, 0);
+    NewBody(thread, member, handle, now);
+    std::fill(std::begin(member.leaveAloneUntil), std::end(member.leaveAloneUntil), 0ul);
 }
 
 void DrillBegin(void* thread, unsigned long now) {
@@ -298,6 +307,37 @@ float DrillWall(const Spot& here, float x, float y, float up, float turn) {
     return BetweenFlat(here, Spot{hit.x, hit.y, hit.z});
 }
 
+// What the subject was doing at a press or a long stall, for the log: what it is about, the way it goes (the pad's
+// fight step, or the route point it goes for with the kind of link and the room beside it).
+void DrillNote(void* thread, const Member& member, uint32_t handle, const Spot& here, unsigned long now, char* out, size_t size) {
+    int used = snprintf(out, size, "it is %s, speed %.2f, facing %.0f", DoingText(member), Call(thread, kGetPedSpeed, handle).Float(),
+                        Call(thread, kGetPedHeading, handle).Float());
+    const auto more = [&](const char* format, auto... args) {
+        if (used >= 0 && (size_t)used < size) used += snprintf(out + used, size - used, format, args...);
+    };
+    if (now < member.holdUntil) more("; held %.1f s more (%s)", (float)(member.holdUntil - now) / 1000.0f, member.holdWhy);
+    if (Call(thread, kIsPedGettingUp, handle).Bool()) more("; getting up");
+    if (Call(thread, kIsPedInAir, handle).Bool()) more("; in the air");
+    if (Call(thread, kIsPedRagdoll, handle, 0).Bool()) more("; knocked over");
+    if (member.st.fight && member.st.padOrderAt) {
+        more("; the pad's step to (%.1f, %.1f, %.1f), %.1f m off", member.st.padTo.x, member.st.padTo.y, member.st.padTo.z, BetweenFlat(here, member.st.padTo));
+        return;
+    }
+    if (!member.routeCount || member.routeNext >= member.routeCount) {
+        more("; no route");
+        return;
+    }
+    const int n = member.routeNext;
+    const Spot to = member.routeAt[n];
+    more("; %s route point %d of %d at (%.1f, %.1f, %.1f), %.1f m off, %.1f m up, the way there %.0f", member.routeNav ? "nav" : "walk map", n,
+         member.routeCount, to.x, to.y, to.z, BetweenFlat(here, to), to.z - here.z, HeadingTo(here, to));
+    if (member.routeNav && n > 0) {
+        Spot via;
+        const int kind = NavLinkKind(member.route[n - 1], member.route[n], &via);
+        more(", a %s link with %.1f m of room", kind == kNavVaultLink ? "vault" : kind == kNavSeen ? "seen" : "walk", NavLinkRoom(member.route[n - 1], member.route[n]));
+    }
+}
+
 // Every frame: what the game shows of the subject (the sensor), the camera, the pictures.
 void DrillFrame(void* thread, unsigned long now) {
     Drill& d = g_drill;
@@ -317,10 +357,16 @@ void DrillFrame(void* thread, unsigned long now) {
         const float speed = moved / ((float)dt / 1000.0f);
         const bool busy = DrillBusy(thread, member, handle, now), means = !busy && DrillMeansToGo(member, now);
         // Stalls: meant to go and went nowhere for kDrillStallMs.
-        if (BetweenFlat(here, d.stillFrom) > kDrillStillMoved || !means) d.stillFrom = here, d.stillAt = now, d.stalling = false;
+        if (BetweenFlat(here, d.stillFrom) > kDrillStillMoved || !means) d.stillFrom = here, d.stillAt = now, d.stalling = d.stallNoted = false;
         if (means && now - d.stillAt >= kDrillStallMs) {
             if (!d.stalling) d.stalling = true, ++s.stalls, s.stallMs += kDrillStallMs, DrillShot(s.stalls == 1 ? "s" : "t");
             else s.stallMs += dt;
+        }
+        if (d.stalling && !d.stallNoted && now - d.stillAt >= kDrillStallNoteMs) {
+            d.stallNoted = true;
+            char note[400];
+            DrillNote(thread, member, handle, here, now, note, sizeof note);
+            Log("drill: %02d stands %.1f s at (%.1f, %.1f, %.1f) meaning to go: %s", d.number, (float)(now - d.stillAt) / 1000.0f, here.x, here.y, here.z, note);
         }
         // Touches: the game's probe the way it goes, at knee and chest height, and at the knee 40 degrees either side.
         float x = 0, y = 0;
@@ -334,6 +380,10 @@ void DrillFrame(void* thread, unsigned long now) {
             if (s.pressRun >= kDrillPressCounts && s.pressRun - dt < kDrillPressCounts) {
                 ++s.presses;
                 DrillShot(s.presses == 1 ? "b" : "c");
+                char note[400];
+                DrillNote(thread, member, handle, here, now, note, sizeof note);
+                Log("drill: %02d presses at (%.1f, %.1f, %.1f), the way %.0f, a wall %.1f m off at the knee, %.1f m at the chest: %s", d.number, here.x, here.y,
+                    here.z, HeadingTo(here, Spot{here.x + x, here.y + y, here.z}), DrillWall(here, x, y, kDrillKnee, 0.0f), DrillWall(here, x, y, kDrillChest, 0.0f), note);
             }
             if (s.pressRun > s.worstPress) s.worstPress = s.pressRun, s.worstAt = here;
         } else {
@@ -367,7 +417,7 @@ void DrillFrame(void* thread, unsigned long now) {
     }
 }
 
-// The lab's own player out of play, under the camera (the game keeps a level loaded round the human).
+// The lab's own player out of play, frozen above the camera (the game keeps a level loaded round the human).
 void DrillHuman(void* thread, uint32_t player, unsigned long now) {
     Drill& d = g_drill;
     if (!player || now - d.humanAt < 1000) return;
@@ -376,9 +426,12 @@ void DrillHuman(void* thread, uint32_t player, unsigned long now) {
     Call(thread, kSetPedVisible, player, 0);
     Call(thread, kSetPedCollision, player, 0);
     Call(thread, kSetPedCanBeTargetted, player, 0);
-    if (d.camSet && Between(Where(thread, player), Spot{d.camAt.x, d.camAt.y, d.camAt.z - 1.2f}) > 4.0f) {
+    // (Above the camera, out of every bot's way: under it, p001's subject was set down into the human's body,
+    // knocked over, and took no orders for the rest of the run.)
+    const Spot above{d.camAt.x, d.camAt.y, d.camAt.z + kDrillHumanUp};
+    if (d.camSet && Between(Where(thread, player), above) > 4.0f) {
         Call(thread, kFreezePedPosition, player, 0);
-        MoveLabPlayer(thread, Spot{d.camAt.x, d.camAt.y, d.camAt.z - 1.2f});
+        MoveLabPlayer(thread, above);
     }
     Call(thread, kFreezePedPosition, player, 1);
 }
