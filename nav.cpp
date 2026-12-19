@@ -23,6 +23,12 @@ const float kSeenFloors = 3.0f;     // the sight table holds for threats no more
 const float kSeenSlack = 1.0f;      // ... and a little farther than it says (the table counts in steps)
 const int kShutLonger = 2;          // a link left out again is left out four times as long as the last time, this many times over
 const float kShutScan = 6.0f;       // links that pass a place are looked for from points this near it (the longest walk links are shorter)
+// A link fighters were seen to take (kNavSeen) that rises or drops more than a step: a bot walks it when it is a stair
+// (no steeper than kSeenSlopeMost) or a ledge its climb takes (squad.cpp Vault: up to kSeenRiseMost, from kSeenReachMost
+// off). Else it is a jump, a drop over a rail or a climb no bot makes, and routes leave it out: the playground's p003
+// (level 40) found bots pressed under ledges 1.4-2.5 m up and at a rail above a 1.6 m drop on such links. 58 of
+// level 40's 5296 seen links, 33 of level 41's 4766.
+const float kSeenStep = 0.5f, kSeenSlopeMost = 0.8f, kSeenRiseMost = 1.4f, kSeenReachMost = 1.6f;
 
 struct Point {
     float x = 0, y = 0, z = 0;  // z: the floor
@@ -37,9 +43,16 @@ struct Link {
     uint32_t to = 0;
     uint8_t kind = 0;
     uint8_t room = 0;  // survey steps to the nearest wall along its line (nav_room.py; 0 not known)
+    bool steep = false;  // a link fighters were seen to take that a bot cannot walk or climb (SeenSteep): no route uses it
     float length = 0;  // m
     Spot via{};        // a vault's crossing (NaN otherwise)
 };
+
+bool SeenSteep(const Point& from, const Point& to) {
+    const float rise = to.z - from.z, flat = std::hypot(to.x - from.x, to.y - from.y);
+    if (std::fabs(rise) <= kSeenStep || (flat > 0.01f && std::fabs(rise) / flat <= kSeenSlopeMost)) return false;
+    return !(rise > 0.0f && rise <= kSeenRiseMost && flat <= kSeenReachMost);
+}
 
 struct Data {
     float step = 0.5f;  // the survey's step (m)
@@ -280,6 +293,12 @@ bool NavOpen(const wchar_t* folder, int level, char* why) {
             return false;
         }
     }
+    for (const Point& p : d.points) {
+        for (uint32_t k = p.first; k < p.first + p.count; ++k) {
+            Link& l = d.links[k];
+            l.steep = l.kind == kNavSeen && SeenSteep(p, d.points[l.to]);
+        }
+    }
     BuildGrid();
     d.shut.assign(d.links.size(), Data::Shut{});
     d.part.assign(count, -1);
@@ -294,7 +313,7 @@ bool NavOpen(const wchar_t* folder, int level, char* why) {
             todo.pop_back();
             for (uint32_t k = p.first; k < p.first + p.count; ++k) {
                 const uint32_t b = d.links[k].to;
-                if (d.part[b] < 0) d.part[b] = parts, todo.push_back((int)b);
+                if (!d.links[k].steep && d.part[b] < 0) d.part[b] = parts, todo.push_back((int)b);
             }
         }
         ++parts;
@@ -440,7 +459,7 @@ int NavRoute(const Spot& from, const Spot& to, const NavCosts& costs, int* out, 
         for (uint32_t k = p.first; k < p.first + p.count; ++k) {
             const Link& l = d.links[k];
             const int b = (int)l.to;
-            if ((l.kind == kNavVaultLink && costs.vault < 0) || (!costs.shutToo && LinkShut(k, costs.now))) continue;
+            if (l.steep || (l.kind == kNavVaultLink && costs.vault < 0) || (!costs.shutToo && LinkShut(k, costs.now))) continue;
             float perMetre = 1.0f + costs.open * d.points[(size_t)b].open;
             if (SeenByThreat(b, costs)) perMetre += costs.seen;
             if (l.kind == kNavSeen) perMetre += costs.guessed;
@@ -483,7 +502,7 @@ int NavReach(int from, float within, int* out, float* way, int most, bool walkin
             const Link& l = d.links[k];
             const int b = (int)l.to;
             const float total = top.first + l.length;
-            if (total > within || (walking && (l.kind == kNavVaultLink || LinkShut(k, now)))) continue;
+            if (total > within || (walking && (l.steep || l.kind == kNavVaultLink || LinkShut(k, now)))) continue;
             if (d.stamp[(size_t)b] == d.search && (d.cost[(size_t)b] < 0 || d.cost[(size_t)b] <= total)) continue;
             d.stamp[(size_t)b] = d.search;
             d.cost[(size_t)b] = total;
