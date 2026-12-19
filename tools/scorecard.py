@@ -14,6 +14,11 @@ builds and the two halves of a split match can be compared bot by bot:
     wedged      wedges, put-backs, give-ups and dead ends       (the stuck ladder's lines)
     deaths      deaths a minute alive
     answer      share of "hit N s ago" lines (N <= 1.5) where the bot was shooting back
+    kills       kills a minute alive, from the game's own scoreboard ("bridge: slot N: ... kills K deaths D ...")
+    won         the share of its fights to the death that it won: kills / (kills + deaths) on that scoreboard, over
+                every match of the run; left empty under 4 such fights. This is the ruler for "do they play better":
+                the others count giveaways, and a bot can lose every one of them by keeping out of fights. In a split
+                match one arm's kills are the other arm's deaths, which is what an A/B test of the arms should read.
   from the trace (runs with the lab word "trace"):
     still4      stops of 4 s or more under 0.3 m/s while alive and not down, a minute
     slowaim     seconds a minute at 0.5 to 1.6 m/s with the line to its target not clear (the "metronome walk")
@@ -56,6 +61,7 @@ DOWN = re.compile(r"^squad: (\w[\w' -]*?) is down after (\d+) s \(life (\d+)\)")
 BACK = re.compile(r"^squad: (\w[\w' -]*?) is back after")
 STUCK = re.compile(r"^squad: (\w[\w' -]*?) (?:is wedged at|gives up the|was stopped \d+ times within .*a dead end|is put back)")
 BUILD = re.compile(r"^logic: build of (.*)$")
+BOARD = re.compile(r"^bridge: slot \d+: active 1 .*? kills (\d+) deaths (\d+) .*? name '([^']*)'")
 ARMS = re.compile(r"^lab: split arms of (\w[\w' -]*?) \(slot (\d+)\): (\S+)")
 FILM = re.compile(r"spectate: film (L(\d+)_\d+)")
 ARM_WORD = re.compile(r"(?<![\w-])([a-z0-9]+)-([a-f])(?![\w-])")
@@ -64,6 +70,7 @@ STOP_LONG_S = 4.0
 STOP_JOIN_M = 1.0           # "has stood" lines this close together, in place and in time, are one stop
 STOP_JOIN_S = 3.0
 ANSWER_WITHIN_S = 1.5
+WON_FEWEST = 4              # kills + deaths on the scoreboard below this: too few fights to say who won them
 MATCH_SHORTEST_S = 420.0    # a run whose match lasted less is a dud (front event, session lost)
 
 
@@ -74,6 +81,8 @@ class Bot:
     arm: str = ""               # "<word>=on|off;..." per split word of the run, "" outside a split match
     alive_min: float = 0.0
     deaths: int = 0
+    kills: int = 0              # from the game's scoreboard, every match of the run
+    lost: int = 0               # ... and its deaths there (deaths above counts the log's "is down" lines)
     hits: int = 0
     hits_quiet: int = 0
     answers: int = 0
@@ -99,6 +108,7 @@ class Run:
     dud: str = ""
     bots: dict = field(default_factory=dict)   # name -> Bot
     logged_arms: dict = field(default_factory=dict)  # slot -> "<word>=on|off;..." as the logic library logged it
+    board: dict = field(default_factory=dict)  # bot name -> [kills, deaths of matches over; kills, deaths of the one under way]
 
 
 def split_on(letter: int, slot: int) -> bool:
@@ -147,6 +157,13 @@ def read_log(lines, name: str = "", words: str = "") -> Run:
             arms = ARMS.match(text)
             if arms:
                 run.logged_arms[int(arms.group(2))] = arms.group(3)
+            board = BOARD.match(text)
+            if board:
+                kills, deaths = int(board.group(1)), int(board.group(2))
+                tally = run.board.setdefault(board.group(3), [0, 0, 0, 0])  # (by name: a slot can change hands)
+                if kills < tally[2] or deaths < tally[3]:  # (the scoreboard fell: the next match of the run began)
+                    tally[0], tally[1] = tally[0] + tally[2], tally[1] + tally[3]
+                tally[2], tally[3] = kills, deaths
             continue
         if not run.film:
             f = FILM.search(text)
@@ -208,6 +225,9 @@ def read_log(lines, name: str = "", words: str = "") -> Run:
         bot.alive_min = max(0.01, (run.end - bot.joined_at - bot.dead_s) / 60.0)
         # (The arms the logic library logged win: they are what it applied. The rule is for logs from before that line.)
         bot.arm = run.logged_arms.get(bot.slot) or arms_of(bot.slot, splits)
+        tally = run.board.get(bot.name)
+        if tally:
+            bot.kills, bot.lost = tally[0] + tally[2], tally[1] + tally[3]
     if not run.dud and run.start and run.end - run.start < MATCH_SHORTEST_S:
         run.dud = f"match only {run.end - run.start:.0f} s"
     if not run.start:
@@ -336,9 +356,9 @@ def trace_numbers(samples, others=None) -> dict:
 RULERS = {
     "hits": -1, "hitsquiet": -1, "stops4": -1, "stoods": -1, "wedged": -1, "deaths": -1, "answer": +1,
     "still4": -1, "slowaim": -1, "quiet": -1, "stillhit": -1, "reply": -1, "coldreply": +1, "coldoff": -1, "crouch": 0, "cover": +1, "dives": 0, "rolls": 0,
-    "score": +1,
+    "score": +1, "kills": +1, "won": +1,
 }
-LOG_FIELDS = ["hits", "hitsquiet", "stops4", "stoods", "wedged", "deaths", "answer"]
+LOG_FIELDS = ["hits", "hitsquiet", "stops4", "stoods", "wedged", "deaths", "answer", "kills", "won"]
 TRACE_FIELDS = ["still4", "slowaim", "quiet", "stillhit", "reply", "coldreply", "coldoff", "crouch", "cover", "dives", "rolls"]
 COLUMNS = ["run", "build", "level", "dud", "faults", "bot", "slot", "arm", "alive_min"] + LOG_FIELDS + TRACE_FIELDS
 
@@ -356,6 +376,8 @@ def rows(run: Run):
             "wedged": round(bot.stuck / m, 3),
             "deaths": round(bot.deaths / m, 3),
             "answer": round(bot.answers_firing / bot.answers, 3) if bot.answers else "",
+            "kills": round(bot.kills / m, 3) if bot.kills + bot.lost else "",
+            "won": round(bot.kills / (bot.kills + bot.lost), 3) if bot.kills + bot.lost >= WON_FEWEST else "",
         }
         for k in TRACE_FIELDS:
             row[k] = bot.trace.get(k, "")
@@ -416,6 +438,12 @@ SELFTEST_LOG = """[     0.672] logic: build of Dec 12 2026 12:11:19
 [   204.672] squad: Rook is down after 31 s (life 1)
 [   214.672] squad: Rook is back after 10 s (life 2)
 [   300.000] squad: Rook is wedged at (-7.4, 32.9, 0.4) and is set on the walk map point 1.6 m away
+[   500.000] bridge: slot 1: active 1 alive 1 join-state 0 respawn-state 0 stream-state 0 team -1 kills 3 deaths 1 spawn point 0x4B2 events died 0x2C000018 respawn 0x2C00001D stream 0x2C00001A name 'Rook'
+[   500.000] bridge: slot 2: active 1 alive 1 join-state 0 respawn-state 0 stream-state 0 team -1 kills 1 deaths 3 spawn point 0x4B2 events died 0x2C000018 respawn 0x2C00001D stream 0x2C00001A name 'Vega'
+[   600.000] bridge: slot 1: active 1 alive 1 join-state 0 respawn-state 0 stream-state 0 team -1 kills 6 deaths 2 spawn point 0x4B2 events died 0x2C000018 respawn 0x2C00001D stream 0x2C00001A name 'Rook'
+[   600.000] bridge: slot 2: active 1 alive 1 join-state 0 respawn-state 0 stream-state 0 team -1 kills 2 deaths 6 spawn point 0x4B2 events died 0x2C000018 respawn 0x2C00001D stream 0x2C00001A name 'Vega'
+[   700.000] bridge: slot 1: active 1 alive 1 join-state 0 respawn-state 0 stream-state 0 team -1 kills 1 deaths 0 spawn point 0x4B2 events died 0x2C000018 respawn 0x2C00001D stream 0x2C00001A name 'Rook'
+[   700.000] bridge: slot 2: active 1 alive 1 join-state 0 respawn-state 0 stream-state 0 team -1 kills 0 deaths 1 spawn point 0x4B2 events died 0x2C000018 respawn 0x2C00001D stream 0x2C00001A name 'Vega'
 [   773.641] squad: Vega shoots at the player in slot 4 (26 m away, line of fire clear; seen)
 """
 
@@ -442,6 +470,10 @@ def selftest() -> int:
         (read_log(io.StringIO(SELFTEST_LOG + "[   174.000] lab: split arms of Rook (slot 1): longhold=off\n"), name="r1",
                   words="longhold-a").bots["Rook"].arm == "longhold=off", "the logged arms win"),
         (not run.dud, "a full run is no dud"),
+        ((rook.kills, rook.lost, vega.kills, vega.lost) == (7, 2, 2, 7), "the scoreboard over two matches of one run"),
+        ([r["won"] for r in rows(run)] == [0.778, 0.222], "fights won"),
+        (next(rows(read_log(io.StringIO(SELFTEST_LOG.split("[   600")[0]), name="y")))["won"] == 0.75, "fights won, one match"),
+        (next(rows(read_log(io.StringIO(SELFTEST_LOG.split("[   500")[0]), name="z")))["won"] == "", "no scoreboard: no number"),
         (read_log(io.StringIO(SELFTEST_LOG.split("[   300")[0]), name="x").dud.startswith("match only"), "short run is a dud"),
     ]
     out = io.StringIO()
@@ -487,6 +519,12 @@ def main(argv) -> int:
         runs.append(score(p, args.trace if one else "", args.run if one else ""))
     if args.ledger:
         fresh = not os.path.exists(args.ledger)
+        if not fresh:
+            with open(args.ledger, encoding="utf-8") as f:
+                if f.readline().strip().split(",") != COLUMNS:
+                    print(f"scorecard: {args.ledger} has other columns than this scorecard writes; start a new ledger "
+                          "(every run can be scored again from its folder)", file=sys.stderr)
+                    return 2
         with open(args.ledger, "a", newline="", encoding="utf-8") as f:
             write_rows(runs, f, header=fresh)
     else:
