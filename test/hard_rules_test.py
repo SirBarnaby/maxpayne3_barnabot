@@ -96,6 +96,9 @@ def check() -> list[str]:
         problems.append("style.inc: StickSteer lost the calm variant (long legs, stops to aim) or acts without its word")
     if "StickHit(st, now)" not in body_of(arch, "ArchRun ArchTick(") or "st.planted = false;" not in body_of(style, "void StickHit("):
         problems.append("arch.inc/style.inc: a hit no longer ends a calm stop to aim at once (StickHit)")
+    tick = body_of(dive, "void ToolkitDiveTick(")
+    if 'LabOption("divephase")' not in tick or "in < air && LabOption" not in tick:
+        problems.append("dive.inc: the launch clip's phase is set without its word divephase or after the flight")
     keep = body_of(arch, "uint32_t ArchKeepTarget(")
     if 'LabOption("steady")' not in keep or "kSteadyKeepMs" not in keep or "Living(thread, BridgeSlotHandle(ar.keptTarget))" not in keep:
         problems.append("arch.inc: ArchKeepTarget keeps a lost opponent without its word, without a time limit or after they died")

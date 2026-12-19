@@ -54,6 +54,12 @@ const unsigned long kLaunchLeastMs = 450, kLaunchMostMs = 1100, kCrashLeastMs = 
 // the crash clip only once it comes down.
 const unsigned long kDive2AirMs = 700, kDive2CarryFromMs = 60;
 bool Dive2() { return LabOption("dive2"); }
+// Lab word divephase (with dive2): the launch clip lasts about 1.27 s and the game had played only half of it after
+// 1.2 s (r432c-r439c "launch clip: total time 1266.667, current 0.53 to 0.93"), so a 0.7 s dive2 flight crashed while
+// the body was still upright in its take-off (h019 film, Quinn 397.6-399.0: upright, then lying). Through the flight
+// the clip's phase is set from kDivePhaseFrom to kDivePhaseTo, so the whole take-off and the flat flight play in it.
+const uint32_t kSetPedAnimCurrentTime = 0xF1C753D6;  // SET_PED_ANIM_CURRENT_TIME (ped, dict, clip, phase 0..1)
+const float kDivePhaseFrom = 0.12f, kDivePhaseTo = 0.9f;
 const unsigned long kGetupQuickMs = 850;  // up from the ground at the latest after this (lab word slowdive: kGetupMostMs)
 const unsigned long kDiveHoldMost = 5000;  // the bot takes no orders for at most this long
 // The launch clips carry the body (proven on the PC 12-01: 2 to 4 m, a dive into a wall stays put), so a body is
@@ -261,7 +267,7 @@ bool ToolkitDive(void* thread, Member& member, uint32_t handle, const Spot& here
     kit.diveShotAt = now + kDiveFireFromMs;
     kit.diveWhom = targetHandle;
     kit.diveFrom = here;
-    kit.divePeak = 0;
+    kit.divePeak = 0, kit.divePhase = -1;
     kit.diveShots = 0;
     kit.diveLaunchMs = kit.diveCrashMs = kit.diveLyingMs = 0;
     kit.diveAmmo = Call(thread, kGetAmmoInPedWeapon, handle, member.weapon->hash).Int();
@@ -317,6 +323,11 @@ void ToolkitDiveTick(void* thread, unsigned long now) {
                 const bool v2 = Dive2();
                 const unsigned long air = v2 ? kDive2AirMs : kLaunchLeastMs;
                 if (v2) kit.divePeak = std::max(kit.divePeak, Where(thread, handle).z - kit.diveFrom.z);
+                if (v2 && in >= kDive2CarryFromMs && in < air && LabOption("divephase")) {
+                    const uint32_t d = ScriptText(kAnimDicts[core]), c = ScriptText(kit.diveClip);
+                    kit.divePhase = Call(thread, kGetPedAnimCurrentTime, handle, d, c).Float();
+                    Call(thread, kSetPedAnimCurrentTime, handle, d, c, kDivePhaseFrom + (kDivePhaseTo - kDivePhaseFrom) * (float)in / (float)air);
+                }
                 if (kit.divePushed && in < air) {
                     // (Pushed: the velocity is given again each tick, falling as a thrown body falls.)
                     const float t = (float)in / 1000.0f;
@@ -333,8 +344,9 @@ void ToolkitDiveTick(void* thread, unsigned long now) {
                 kit.diveLaunchMs = in;
                 const Spot here = Where(thread, handle), at = Where(thread, kit.diveWhom);
                 if (v2 && (++g.tk.dive2Logged <= 12 || LabOption("divelog"))) {
-                    Log("squad: %s's dive2 flight: %.1f m along, %.2f m up at most, %s the players' launch clip", member.name, BetweenFlat(here, kit.diveFrom),
-                        kit.divePeak, Call(thread, kIsPedPlayingAnim, handle, ScriptText(kAnimDicts[core]), ScriptText(kit.diveClip)).Bool() ? "in" : "NOT in");
+                    Log("squad: %s's dive2 flight: %.1f m along, %.2f m up at most, %s the players' launch clip, its phase %.2f as read last (-1: not set)", member.name,
+                        BetweenFlat(here, kit.diveFrom), kit.divePeak, Call(thread, kIsPedPlayingAnim, handle, ScriptText(kAnimDicts[core]), ScriptText(kit.diveClip)).Bool() ? "in" : "NOT in",
+                        kit.divePhase);
                 }
                 const float rise = at.z - here.z;
                 snprintf(clip, sizeof clip, "mped_%s_pronebackcrash_aimforward%s", DiveKit(member), rise > kDiveHigh ? "up" : rise < -kDiveHigh ? "down" : "");
