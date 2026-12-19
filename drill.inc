@@ -659,6 +659,9 @@ void DrillCoverTick(void* thread, Member& subject, uint32_t s, uint32_t m, unsig
             Member& markMember = g.members[d.mark];
             DrillSetDown(thread, markMember, m, d.coverMark, false, now);
             DrillSetDown(thread, subject, s, d.coverAt, true, now);
+            // (Facing the mark, as the pad's gun would have turned it on its way in: with nothing turning it here, 8 of
+            // 10 snaps in q01-p014a never settled into the pose.)
+            Call(thread, kSetPedHeading, s, HeadingTo(d.coverAt, d.coverMark));
             d.coverSet = true, d.phaseAt = now, d.camSet = false, d.shotsOfDrill = 0;
             return;
         }
