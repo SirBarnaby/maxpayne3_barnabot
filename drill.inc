@@ -55,6 +55,7 @@ const unsigned long kDrillStallNoteMs = 5000;   // a stall this long is describe
 // it fights while it has them in its line of fire.
 const unsigned long kDrillTurnWindowMs = 50;
 const float kDrillTurnFast = 450.0f, kDrillTwist = 75.0f;
+const float kDrillSpin = 900.0f;                 // deg/s: a spin, told once a part with the orders before it
 // The arm sensor: the gun arm's way on the flat (the right shoulder's bone to the right hand's: GET_PED_BONE_COORDS,
 // numbers found by p003's survey of the bones seen hit) against the way to the one it fights, while it has them in its
 // line of fire: past kDrillArmOff the arm points elsewhere than its aim (the owner's "arms get broken" on fast turns).
@@ -111,6 +112,7 @@ struct Drill {
     float turnRate = 0;            // deg/s over the last window
     unsigned long blindSeen = 0;   // the subject's blindfire last looked at (its blindUntil)
     bool markFree = false;         // the mark unfrozen for the duel
+    bool spinNoted = false;        // a spin (kDrillSpin) of this part told, with the orders before it
     // Pictures: the next one wanted, when the last was asked for.
     char shotWanted[16] = "";
     unsigned long shotAt = 0;
@@ -431,6 +433,14 @@ void DrillTurns(void* thread, const Member& member, uint32_t handle, const Spot&
         d.turnRate = MindOff(heading, d.turnFrom) / ((float)(now - d.turnFromAt) / 1000.0f);
         s.turnMost = std::max(s.turnMost, d.turnRate);
         if (d.turnRate > kDrillTurnFast) s.turnFastMs += now - d.turnFromAt;
+        if (d.turnRate > kDrillSpin && !d.spinNoted) {
+            // (Who turned it: p005 drill 00 spun 280 deg in 80 ms as the planner chose "swing", gun on the mark.)
+            d.spinNoted = true;
+            char note[560];
+            DrillNote(thread, member, handle, here, now, note, sizeof note);
+            Log("drill: %02d spins %.0f deg/s, from %.0f to %.0f: %s", d.number, d.turnRate, d.turnFrom, heading, note);
+            LogOrders(member.slot, now);
+        }
         d.turnFrom = heading, d.turnFromAt = now;
     }
     const uint32_t target = member.target < kSlots ? BridgeSlotHandle(member.target) : 0;
@@ -592,7 +602,7 @@ void DrillTick(void* thread, uint32_t player, unsigned long now) {
             if (now - d.phaseAt < kDrillSettleMs || (!floor && now - d.phaseAt < kDrillFloorMostMs)) break;
             if (!floor) Log("drill: %02d its floor at (%.1f, %.1f, %.1f) did not come in %lu s", d.number, d.from.x, d.from.y, d.from.z, kDrillFloorMostMs / 1000);
             Call(thread, kFreezePedPosition, s, 0);
-            d.phase = kDrillHunt, d.phaseAt = now, d.now = &d.hunt, d.last = d.stillFrom = Where(thread, s), d.stillAt = now, d.stalling = false;
+            d.phase = kDrillHunt, d.phaseAt = now, d.now = &d.hunt, d.last = d.stillFrom = Where(thread, s), d.stillAt = now, d.stalling = d.spinNoted = false;
             DrillShot("a");
             break;
         }
@@ -609,7 +619,7 @@ void DrillTick(void* thread, uint32_t player, unsigned long now) {
                 d.phase = kDrillJudged, d.phaseAt = now, d.now = nullptr;
                 break;
             }
-            d.phase = kDrillFight, d.phaseAt = now, d.now = &d.fight, d.stillFrom = here, d.stillAt = now, d.stalling = false;
+            d.phase = kDrillFight, d.phaseAt = now, d.now = &d.fight, d.stillFrom = here, d.stillAt = now, d.stalling = d.spinNoted = false;
             break;
         }
         case kDrillFight:
