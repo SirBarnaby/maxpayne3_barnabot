@@ -46,7 +46,18 @@ const unsigned long kDrillPressPass = 500;
 const float kDrillLongWay = 1.6f;
 const float kDrillCamBack = 3.4f, kDrillCamRight = 1.1f, kDrillCamUp = 2.3f, kDrillCamFov = 60.0f;
 const float kDrillHumanUp = 3.0f;               // the lab's human frozen this far over the camera
-const unsigned long kDrillStallNoteMs = 5000;   // a stall this long is described once (DrillStallNote)
+const unsigned long kDrillStallNoteMs = 5000;   // a stall this long is described once (DrillNote)
+// The turn sensor: the body's heading measured over kDrillTurnWindowMs; faster than kDrillTurnFast deg/s counts as a
+// fast turn (the players' clips turn the gun with the body; past this the arms are left behind: the owner, 2026-12-19,
+// "when they turn really quickly, their arms get broken"). Aim twist: the body's facing this far off the way to the one
+// it fights while it has them in its line of fire.
+const unsigned long kDrillTurnWindowMs = 50;
+const float kDrillTurnFast = 450.0f, kDrillTwist = 75.0f;
+// The bone survey (to learn which of the game's bone numbers are the hands and arms): the bones seen hit in lab runs
+// (dmglog), their places in the body's own frame, a few times in the first fights.
+const int kDrillBones[] = {3227, 3228, 3229, 65488, 43424, 35232, 41389, 49581, 57704, 15046, 15558, 13502, 25310, 14989, 48898, 42325, 5169, 58528};
+const int kDrillBoneLogs = 12;
+const unsigned long kDrillBoneEveryMs = 700;
 const unsigned long kDrillShotGapMs = 400;      // pictures this far apart at least (the plugin looks every 300 ms)
 const int kDrillRouteMost = 64;
 
@@ -61,6 +72,8 @@ struct DrillSense {
     int presses = 0, stalls = 0;
     unsigned long worstPress = 0;
     Spot worstAt{};
+    unsigned long turnFastMs = 0, twistMs = 0;  // turning faster than kDrillTurnFast; facing past kDrillTwist off its aim
+    float turnMost = 0;                        // deg/s, the fastest over a window
 };
 
 struct Drill {
@@ -81,6 +94,9 @@ struct Drill {
     Spot last{}, stillFrom{};
     unsigned long stillAt = 0;
     bool stalling = false, stallNoted = false;
+    float turnFrom = 0;            // the heading at turnFromAt (the turn sensor's window)
+    unsigned long turnFromAt = 0, boneAt = 0;
+    int boneLogs = 0;
     // Pictures: the next one wanted, when the last was asked for.
     char shotWanted[16] = "";
     unsigned long shotAt = 0;
@@ -207,6 +223,8 @@ void DrillTellPart(const char* part, const DrillSense& sense, bool pass, const c
     Log("drill: %02d %s: %s: pressed against a wall %.1f s in %d time(s); scraped along one %.1f s; stood still meaning to go %.1f s in %d time(s); walked %.1f m in %.1f s%s",
         d.number, part, pass ? "PASS" : "FAIL", sense.pressMs / 1000.0f, sense.presses, sense.scrapeMs / 1000.0f, sense.stallMs / 1000.0f, sense.stalls,
         sense.walked, sense.ms / 1000.0f, more);
+    Log("drill: %02d %s: turns: fastest %.0f deg/s, %.1f s faster than %.0f; facing over %.0f deg off its aim %.1f s", d.number, part, sense.turnMost,
+        sense.turnFastMs / 1000.0f, kDrillTurnFast, kDrillTwist, sense.twistMs / 1000.0f);
     if (sense.worstPress >= kDrillPressCounts) {
         Log("drill: %02d %s: its worst press %.1f s at (%.1f, %.1f, %.1f)", d.number, part, sense.worstPress / 1000.0f, sense.worstAt.x, sense.worstAt.y, sense.worstAt.z);
     }
@@ -215,6 +233,7 @@ void DrillTellPart(const char* part, const DrillSense& sense, bool pass, const c
 void DrillAdd(DrillSense& sum, const DrillSense& part) {
     sum.walked += part.walked, sum.pressMs += part.pressMs, sum.scrapeMs += part.scrapeMs, sum.stallMs += part.stallMs, sum.ms += part.ms;
     sum.presses += part.presses, sum.stalls += part.stalls;
+    sum.turnFastMs += part.turnFastMs, sum.twistMs += part.twistMs, sum.turnMost = std::max(sum.turnMost, part.turnMost);
 }
 
 void DrillJudgeHunt() {
@@ -261,6 +280,8 @@ void DrillSummary() {
     if (fights) {
         Log("drill: summary: fights: pressed %.1f s a fight (%d presses), scraped %.1f s, stalls %.2f a fight, %.1f m walked a fight", d.fightSum.pressMs / 1000.0f / fights,
             d.fightSum.presses, d.fightSum.scrapeMs / 1000.0f / fights, (float)d.fightSum.stalls / fights, d.fightSum.walked / fights);
+        Log("drill: summary: fights: turns faster than %.0f deg/s %.1f s a fight (fastest %.0f), facing over %.0f deg off its aim %.1f s a fight", kDrillTurnFast,
+            d.fightSum.turnFastMs / 1000.0f / fights, d.fightSum.turnMost, kDrillTwist, d.fightSum.twistMs / 1000.0f / fights);
     }
 }
 
@@ -338,6 +359,39 @@ void DrillNote(void* thread, const Member& member, uint32_t handle, const Spot& 
     }
 }
 
+// The turn sensor and the bone survey, every frame of a drill part (see kDrillTurnFast, kDrillBones).
+void DrillTurns(void* thread, const Member& member, uint32_t handle, const Spot& here, DrillSense& s, unsigned long dt, unsigned long now) {
+    Drill& d = g_drill;
+    const float heading = Call(thread, kGetPedHeading, handle).Float();
+    if (!d.turnFromAt || now - d.turnFromAt > 4 * kDrillTurnWindowMs) d.turnFrom = heading, d.turnFromAt = now;
+    if (now - d.turnFromAt >= kDrillTurnWindowMs) {
+        const float rate = MindOff(heading, d.turnFrom) / ((float)(now - d.turnFromAt) / 1000.0f);
+        s.turnMost = std::max(s.turnMost, rate);
+        if (rate > kDrillTurnFast) s.turnFastMs += now - d.turnFromAt;
+        d.turnFrom = heading, d.turnFromAt = now;
+    }
+    const uint32_t target = member.target < kSlots ? BridgeSlotHandle(member.target) : 0;
+    float twist = 0;
+    if (target && member.lastClear && Living(thread, target)) {
+        twist = MindOff(heading, HeadingTo(here, Where(thread, target)));
+        if (twist > kDrillTwist) s.twistMs += dt;
+    }
+    if (d.phase != kDrillFight || d.boneLogs >= kDrillBoneLogs || now - d.boneAt < kDrillBoneEveryMs) return;
+    d.boneAt = now, ++d.boneLogs;
+    // (The body's own frame: ahead is (-sin, cos) of its heading, right is (cos, sin).)
+    const float a = heading / 57.29578f, ax = -std::sin(a), ay = std::cos(a), rx = std::cos(a), ry = std::sin(a);
+    char line[900];
+    int used = snprintf(line, sizeof line, "drill: %02d bones (right, ahead, up from its place), facing %.0f, %.0f deg off its aim, speed %.1f:", d.number, heading, twist,
+                        Call(thread, kGetPedSpeed, handle).Float());
+    for (const int bone : kDrillBones) {
+        const CommandResult at = Call(thread, kGetPedBoneCoords, handle, bone, 0.0f, 0.0f, 0.0f);
+        if (!at.ok || used < 0 || (size_t)used >= sizeof line) continue;
+        const float x = at.Float(0) - here.x, y = at.Float(1) - here.y;
+        used += snprintf(line + used, sizeof line - used, " %d (%+.2f %+.2f %+.2f)", bone, x * rx + y * ry, x * ax + y * ay, at.Float(2) - here.z);
+    }
+    Log("%s", line);
+}
+
 // Every frame: what the game shows of the subject (the sensor), the camera, the pictures.
 void DrillFrame(void* thread, unsigned long now) {
     Drill& d = g_drill;
@@ -390,6 +444,7 @@ void DrillFrame(void* thread, unsigned long now) {
             s.pressRun = 0;
             if (touch && speed >= kDrillPressSpeed) s.scrapeMs += dt;
         }
+        DrillTurns(thread, member, handle, here, s, dt, now);
     }
     d.last = here;
     // The camera: over the subject's right shoulder, high enough to see the walls round it, pulled in short of a wall.
