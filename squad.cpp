@@ -820,6 +820,7 @@ struct Member {
     unsigned long orderedAt = 0, trialAt = 0;
     Spot trialFrom;
     int nearPoint = -1;           // the map point it has been near since `nearSince` while sent to it (see kNearPoint)
+    int gaveUpPoint = -1;         // the last map point it went on past without reaching it (no way back onto its stretch)
     unsigned long nearSince = 0, nearSeen = 0;
     float nearBest = 0;           // ... and the nearest it has been to it (the clock starts again while it still gets nearer)
     unsigned long labSetAt = 0;   // lab ("bombtest"): when it was last set on a bomb site
@@ -1500,6 +1501,7 @@ void NewBody(void* thread, Member& member, uint32_t handle, unsigned long now) {
     member.nowhereSince = member.hideUntil = member.hideNotBefore = member.hidAt = member.carryUntil = 0;
     member.ducked = false;
     member.routeCount = member.orderedCount = 0;
+    member.gaveUpPoint = -1;
     member.trialAt = 0;
     member.exploreOnTrail = false;
     WalkMapLost((int)member.slot);
@@ -2469,7 +2471,9 @@ bool OrderRoute(void* thread, Member& member, uint32_t handle, const Spot& here,
     Spot from = here, first{};
     // Off the stretch it should be on (pushed aside in a fight, or it slid along a wall): back onto it the short
     // way first, and on from there. A straight line to the stretch's end may lead through what the stretch goes round.
-    if (member.routeNext > 0) {
+    // Not from a point it could not reach: that sent it back to the very point it had just gone on past, every 2.5 s
+    // for 16 s against a wall (p005 drills 01 and 09).
+    if (member.routeNext > 0 && member.route[member.routeNext - 1] != member.gaveUpPoint) {
         const Spot a = member.routeAt[member.routeNext - 1], b = member.routeAt[member.routeNext];
         const float bx = b.x - a.x, by = b.y - a.y, length2 = bx * bx + by * by;
         float t = length2 > 0.0001f ? ((here.x - a.x) * bx + (here.y - a.y) * by) / length2 : 0.0f;
@@ -2560,6 +2564,7 @@ bool WalkRoute(void* thread, Member& member, uint32_t handle, const Spot& here, 
                 nextAt.y, nextAt.z, nextFlat);
         }
         member.nearPoint = -1;
+        member.gaveUpPoint = next;
         member.orderedCount = 0;  // (a point route that does not get the body to its point is given again from the next one)
         if (++member.routeNext >= member.routeCount) return false;
     }
@@ -2658,7 +2663,8 @@ int PlanRoute(Member& member, const Spot& here, int goalWalker, const Spot& goal
         --count;
         ++g.badStartsSkipped;
     }
-    if (onNav != member.routeNav) member.orderedCount = 0, member.toward = -1, member.nearPoint = -1;  // (the other kind's point numbers mean nothing here)
+    // (The other kind's point numbers mean nothing here.)
+    if (onNav != member.routeNav) member.orderedCount = 0, member.toward = -1, member.nearPoint = member.gaveUpPoint = -1;
     member.routeNav = onNav;
     return count;
 }

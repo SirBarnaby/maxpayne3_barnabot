@@ -21,6 +21,8 @@
 
 const unsigned long kDrillFirstMs = 8000;        // both bots in the match this long before the first drill
 const unsigned long kDrillSettleMs = 1500;       // after the set-down, before the clock runs (the body lands, arms)
+const unsigned long kDrillFloorMostMs = 8000;    // ... longer while the game has not loaded the floor there
+const float kDrillFloorBelow = 2.0f;             // the floor under a nav point is at most this far below it
 const unsigned long kDrillFightMs = 12000;      // a duel: the mark fights back in it, unhurt (cover and blindfire come of that)
 const unsigned long kDrillGapMs = 1200;          // between drills (the last picture)
 const unsigned long kDrillHuntExtraMs = 8000;    // a hunt may take its way at kDrillPace plus this
@@ -200,9 +202,9 @@ void DrillSetDown(void* thread, Member& member, uint32_t handle, const Spot& at,
     SetBodyAt(thread, handle, at, (int)member.slot);
     Call(thread, kSetPedHealth, handle, 300, 0);
     Call(thread, kSetLoadCollisionForPedFlag, handle, 1);
+    Call(thread, kFreezePedPosition, handle, 1);  // (the subject's is let go once its floor is in, kDrillSettle)
     if (!fresh) {
         Call(thread, kSetPedInvincible, handle, 1);
-        Call(thread, kFreezePedPosition, handle, 1);
         return;
     }
     // (The subject is kept at full health, not invincible: a body that takes no orders can still be ended by the
@@ -581,11 +583,19 @@ void DrillTick(void* thread, uint32_t player, unsigned long now) {
         case kDrillIdle:
             if (alive && mark.step == Step::Fighting && Living(thread, m)) DrillBegin(thread, now);
             break;
-        case kDrillSettle:
-            if (now - d.phaseAt < kDrillSettleMs) break;
+        case kDrillSettle: {
+            // (Set down far from the camera, a body fell through a floor the game had not loaded yet, p005 drill 08.)
+            Call(thread, kRequestCollisionAtCoord, d.from.x, d.from.y, d.from.z);
+            float ground = 0;
+            const bool floor = !Call(thread, kIsPedWaitingForWorldCollision, s).Bool() && GroundUnder(d.from.x, d.from.y, d.from.z + kProbeFrom, &ground) > 0 &&
+                               ground > d.from.z - kDrillFloorBelow;
+            if (now - d.phaseAt < kDrillSettleMs || (!floor && now - d.phaseAt < kDrillFloorMostMs)) break;
+            if (!floor) Log("drill: %02d its floor at (%.1f, %.1f, %.1f) did not come in %lu s", d.number, d.from.x, d.from.y, d.from.z, kDrillFloorMostMs / 1000);
+            Call(thread, kFreezePedPosition, s, 0);
             d.phase = kDrillHunt, d.phaseAt = now, d.now = &d.hunt, d.last = d.stillFrom = Where(thread, s), d.stillAt = now, d.stalling = false;
             DrillShot("a");
             break;
+        }
         case kDrillHunt: {
             const Spot here = Where(thread, s);
             const bool met = subject.target == mark.slot && subject.lastClear && subject.lastDistance <= kDrillMetWithin;
@@ -627,6 +637,9 @@ bool DrillWork(void* thread, Member& member, uint32_t handle, unsigned long now)
         Call(thread, kSetPedInvincible, handle, 1);
         if (d.phase != kDrillFight) {
             d.markFree = false;
+            // (Held by the drill, not stuck: two bots standing reads as the match's start to EverybodyHeld, and the
+            // subject's stood check never fired while it pressed a wall, p003 drill 04, p005 drills 01 and 09.)
+            member.movedAt = now;
             return true;
         }
         // (The duel: the mark fights back where they met, unhurt; it knows where the subject is.)
