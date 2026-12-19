@@ -134,4 +134,7 @@ struct ArchMatch {
     int hcKept = 0, hcStalls = 0;  // a mind asked for another skill while hard cover ran: it went on
     int padVaults = 0;
     unsigned long hcInMs = 0;
+    // Lab word calm (style.inc): side flips and stops to aim, and time in fights, by arm (0 off, 1 calm).
+    int calmFlips[2] = {}, calmPlants = 0;
+    unsigned long calmFightMs[2] = {}, calmToldAt = 0;
 };

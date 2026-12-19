@@ -91,6 +91,11 @@ def check() -> list[str]:
         problems.append("dive.inc: dive2 pushes the body by velocity instead of carrying it (CarryFrame)")
     if "if (in < air ||" not in body_of(dive, "void ToolkitDiveTick("):
         problems.append("dive.inc: the crash clip no longer waits for the flight (in < air)")
+    calm = body_of(style, "void StickSteer(")
+    if "const bool calm = CalmOn();" not in calm or "PadStand(st, st.plantLow" not in calm or "calm ? 1400 : 450" not in calm:
+        problems.append("style.inc: StickSteer lost the calm variant (long legs, stops to aim) or acts without its word")
+    if "StickHit(st, now)" not in body_of(arch, "ArchRun ArchTick(") or "st.planted = false;" not in body_of(style, "void StickHit("):
+        problems.append("arch.inc/style.inc: a hit no longer ends a calm stop to aim at once (StickHit)")
     return problems
 
 

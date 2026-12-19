@@ -75,6 +75,7 @@ struct StyleState {
     // Style 1, Stick: which side it strafes to, until when.
     int side = 1;
     unsigned long sideUntil = 0;
+    bool planted = false, plantLow = false;  // lab word calm: it stopped to aim (crouched) until sideUntil
     // Style 2, Spots: the place it fights from (nav point, -1 none), when it chose it, until when, and its pops there.
     int spot = -1;
     unsigned long spotAt = 0, spotUntil = 0, popUntil = 0;

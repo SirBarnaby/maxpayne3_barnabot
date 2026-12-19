@@ -236,6 +236,21 @@ void PadKeys(StyleState& st, float view, float* x, float* y, unsigned long now) 
 // a001-a011: the fight's ways never vaulted).
 bool PadVaults() { return LabOption("padvault"); }
 
+// Lab word calm, the move layer's variant B (as players move, not a jink every second): strafe legs of 1.4 to 3.2 s;
+// at a leg's end two times in five it stops to aim 0.7 to 1.5 s (crouched past kCalmLowFrom); a hit ends that at once.
+bool CalmOn() { return LabOption("calm"); }
+const float kCalmLowFrom = 18.0f;
+
+// Lab word calm, once a minute of the match (the game is closed at a lab run's end, before match summaries).
+void CalmTell(unsigned long now) {
+    ArchMatch& m = g.ar;
+    if (now - m.calmToldAt < 60000 || !(m.calmFightMs[0] + m.calmFightMs[1])) return;
+    m.calmToldAt = now;
+    const float on = (float)m.calmFightMs[1] / 60000.0f, off = (float)m.calmFightMs[0] / 60000.0f;
+    Log("calm: so far: side flips a fighting minute: calm %.1f (%d in %.1f min), others %.1f (%d in %.1f min); stops to aim %d",
+        on > 0 ? (float)m.calmFlips[1] / on : 0.0f, m.calmFlips[1], on, off > 0 ? (float)m.calmFlips[0] / off : 0.0f, m.calmFlips[0], off, m.calmPlants);
+}
+
 // The link to its way's next point is a vault link not yet crossed: where it crosses into `via`.
 bool PadVaultNext(const StyleState& st, Spot* via) {
     if (st.pathNext < 1 || st.pathNext >= st.pathCount) return false;
@@ -282,6 +297,8 @@ void PadLegs(void* thread, Member& member, uint32_t handle, unsigned long now) {
     }
     st.lastHere = here;
     g.st.fightMs[s] += kPadEveryMs;
+    g.ar.calmFightMs[CalmOn() ? 1 : 0] += kPadEveryMs;
+    CalmTell(now);
     if (speed < kPadStill) g.st.stillMs[s] += kPadEveryMs;
     if (!PadFree(thread, member, handle, now)) {
         st.padOrderAt = 0, st.stillSince = 0;  // (an order at once when it is free again)
@@ -485,7 +502,17 @@ void PadMix(StyleState& st, float tx, float ty, float in, float across, const ch
 float StyleRadial(const Member& member, float d, float most) { return std::max(-most, std::min(most, (d - StyleIdeal(member)) / 6.0f)); }
 
 // A side that flips (a jink), until a time `from` to `to` ms from now.
-void StyleJink(int& side, unsigned long& until, unsigned long now, unsigned long from, unsigned long to) { side = -side, until = now + MindSpan(from, to); }
+void StyleJink(int& side, unsigned long& until, unsigned long now, unsigned long from, unsigned long to) {
+    side = -side, until = now + MindSpan(from, to);
+    ++g.ar.calmFlips[CalmOn() ? 1 : 0];
+}
+
+// Hit while strafing: the other way at once (calm: a longer leg, and no longer stopped to aim).
+void StickHit(StyleState& st, unsigned long now) {
+    const bool calm = CalmOn();
+    st.planted = false;
+    StyleJink(st.side, st.sideUntil, now, calm ? 900 : 450, calm ? 1800 : 1350);
+}
 
 // The places of the other opponents it knows of (not `target`) into `at` (kSlots of room); how many.
 int StyleOtherFoes(const Member& member, uint32_t target, unsigned long now, Spot* at) {
@@ -513,7 +540,20 @@ void StickSteer(Member& member, uint32_t target, const Spot& here, const Spot& t
     StyleState& st = member.st;
     float tx, ty;
     const float d = StyleToward(here, there, &tx, &ty);
-    if (now >= st.sideUntil) StyleJink(st.side, st.sideUntil, now, 450, 1350);
+    const bool calm = CalmOn();
+    if (now >= st.sideUntil) {
+        if (calm && !st.planted && Dice(5) < 2) {
+            st.planted = true, st.plantLow = d > kCalmLowFrom, st.sideUntil = now + MindSpan(700, 1500);
+            ++g.ar.calmPlants;
+        } else {
+            st.planted = false;
+            StyleJink(st.side, st.sideUntil, now, calm ? 1400 : 450, calm ? 3200 : 1350);
+        }
+    }
+    if (st.planted) {
+        PadStand(st, st.plantLow, st.sideUntil - now, now, st.plantLow ? "crouches to aim" : "stops to aim");
+        return;
+    }
     const float radial = StyleRadial(member, d, 0.8f);
     float x = tx * radial - ty * (float)st.side, y = ty * radial + tx * (float)st.side;  // (as PadMix, before the others' push)
     StyleOthers(member, target, here, 20.0f, 0.6f, now, &x, &y);
@@ -523,7 +563,7 @@ void StickSteer(Member& member, uint32_t target, const Spot& here, const Spot& t
 void StickThink(void* thread, Member& member, uint32_t handle, const Spot& here, const Spot& there, uint32_t target, uint32_t targetHandle, unsigned long now) {
     StyleState& st = member.st;
     const bool hit = StyleNewHit(member);
-    if (hit) StyleJink(st.side, st.sideUntil, now, 450, 1350);  // (and at once when hit)
+    if (hit) StickHit(st, now);  // (and at once when hit)
     if (hit && ToolkitRoll(thread, member, handle, here, targetHandle, now)) {
         ++g.st.rolls[st.style];
         return;
@@ -940,7 +980,7 @@ void MovePad(Member& member, int move, float d, float tx, float ty, unsigned lon
     const float radial = StyleRadial(member, d, 0.6f);
     switch (move) {
         case kMoveAdad:
-            if (now >= st.phaseUntil) StyleJink(st.moveSide, st.phaseUntil, now, 280, 520);
+            if (now >= st.phaseUntil) StyleJink(st.moveSide, st.phaseUntil, now, CalmOn() ? 600 : 280, CalmOn() ? 1100 : 520);
             PadMix(st, tx, ty, radial * 0.5f, (float)st.moveSide, "dances side to side");
             break;
         case kMoveCrouchPop:

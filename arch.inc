@@ -213,7 +213,7 @@ ArchRun ArchTick(ArchCtx& c, int skill) {
         case kSkStrafe:
             if (!engaged) return kRunFailed;
             if (over) return kRunDone;
-            if (f & kAfHitNew) StyleJink(st.side, st.sideUntil, now, 450, 1350);
+            if (f & kAfHitNew) StickHit(st, now);
             StickSteer(m, c.target, c.here, c.there, now);
             return kRunRunning;
         case kSkDance:
