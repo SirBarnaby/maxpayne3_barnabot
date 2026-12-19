@@ -4628,7 +4628,9 @@ float CoverGunUp(const Member& member);
 bool CoverArrive(void* thread, Member& member, uint32_t handle, uint32_t targetHandle, const Spot& here, unsigned long now);
 float WallAhead(const Spot& here, float heading, float* hidden);
 const float kWallNone = 99.0f;  // WallAhead: no wall within its looks
-const float kWallSnug = 0.95f;  // a wall this near (or nearer) is the body's own cover: no step
+// A wall this near (or nearer) is the body's own cover: no step. (A player's body in cover touches its wall; at 0.95 m, the
+// first value, q01-p014a pictured a low pose 1.0 m off its wall: a crouch in the open.)
+const float kWallSnug = 0.7f;
 // Whether this bot takes the players' cover poses (cover.inc CoverClipsFor, before its clips are known to be loaded).
 bool CoverClipsWanted(const Member& member) { return !member.special && !LabOption("nocoverclip"); }
 bool CoverHold(void* thread, Member& member, uint32_t handle, uint32_t target, uint32_t targetHandle, const Spot& here, unsigned long now);
