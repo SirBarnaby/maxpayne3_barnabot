@@ -63,6 +63,7 @@ int StyleWord() {
         for (int s = kStyleStick; s < kStyleCount && !g.st.word; ++s) {
             if (LabOption(kStyleWords[s])) g.st.word = s;
         }
+        if (!g.st.word && g.recommended) g.st.word = kArchPlanner;  // (the setting mind = recommended: Recommended)
     }
     return g.st.word;
 }
@@ -234,11 +235,11 @@ void PadKeys(StyleState& st, float view, float* x, float* y, unsigned long now) 
 // Lab word padvault: the pad's ways (a place to fight from, cover, a flank) may cross waist-high walls by the nav
 // data's vault links, as a player's would, where they were walked round before (vaults came only on hunt and roam routes,
 // a001-a011: the fight's ways never vaulted).
-bool PadVaults() { return LabOption("padvault"); }
+bool PadVaults() { return g.recommended || LabOption("padvault"); }
 
 // Lab word calm, the move layer's variant B (as players move, not a jink every second): strafe legs of 1.4 to 3.2 s;
 // at a leg's end two times in five it stops to aim 0.7 to 1.5 s (crouched past kCalmLowFrom); a hit ends that at once.
-bool CalmOn() { return LabOption("calm"); }
+bool CalmOn() { return g.recommended || LabOption("calm"); }
 const float kCalmLowFrom = 18.0f;
 
 // Lab word calm, once a minute of the match (the game is closed at a lab run's end, before match summaries).

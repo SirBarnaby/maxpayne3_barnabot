@@ -48,7 +48,9 @@ void Log(const char* fmt, ...) {
 }
 
 // The lab: every word of the run, and the split words the way logicmain.cpp reads them (sim::ReadSplit).
-bool LabGame() { return true; }
+// (The stand-in's word owngame plays the owner's own game: the settings act, not the lab's words. It is the stand-in's
+// own word, never one the lab or the plugin reads.)
+bool LabGame() { return !LabOption("owngame"); }
 bool LabFileThere(const wchar_t*) { return false; }
 
 void LogicFile(const wchar_t* name, wchar_t* out) { swprintf(out, 260, L"%s%ls", sim::g_folder.c_str(), name); }

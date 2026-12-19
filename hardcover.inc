@@ -49,7 +49,7 @@ enum HcWhy : int { kHcDone, kHcSeen, kHcNear, kHcLost, kHcCut, kHcNoPose, kHcVau
 const char* const kHcWhyNames[kHcWhys] = {"its time up", "flanked", "the opponent near", "the opponent gone", "cut short", "no pose there",
                                           "vaulted over", "no way there"};
 
-bool HardOn() { return LabOption("hard"); }
+bool HardOn() { return g.recommended || LabOption("hard"); }
 bool HardLog() { return LabOption("hardlog"); }
 
 void HardSay(const Member& member, int count, const char* format, ...) __attribute__((format(printf, 3, 4)));
@@ -76,7 +76,7 @@ int HardPlace(const Member& member, const Spot& here, const Spot& there, uint32_
     if (from < 0) return -1;
     int out[kSpotLook];
     float way[kSpotLook];
-    const int count = NavReach(from, kHcWithin, out, way, kSpotLook, false, now);
+    const int count = NavReach(from, kHcWithin, out, way, kSpotLook, !PadVaults(), now);  // (as every pad way: style.inc)
     const float ideal = StyleIdeal(member), range = member.weapon->range * member.tk.rangeTimes, dNow = BetweenFlat(here, there);
     Spot foes[kSlots];
     const int foeCount = StyleOtherFoes(member, target, now, foes);

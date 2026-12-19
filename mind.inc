@@ -1044,7 +1044,7 @@ void TurnStep(void* thread, Member& member, uint32_t handle, const Spot& here, c
     Mind& mi = member.mi;
     const unsigned long since = mi.turnStepAt ? std::min(now - mi.turnStepAt, kFastTurnStepMs) : 0ul;
     mi.turnStepAt = now;
-    if (!since || member.tk.diveStep != kDiveNone || member.carryUntil || Call(thread, kIsPedRagdoll, handle, 0).Bool() ||
+    if (!since || member.tk.diveStep != kDiveNone || member.carryUntil || ClimbTurning(member, now) || Call(thread, kIsPedRagdoll, handle, 0).Bool() ||
         Call(thread, kIsPedGettingUp, handle).Bool()) {
         return;
     }

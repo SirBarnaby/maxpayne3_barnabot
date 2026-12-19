@@ -46,6 +46,13 @@ if echo 'int main(){}' | g++ -m32 -x c++ - -o "$OUT/m32" 2>/dev/null; then
         echo "kexsim $arch: self test ok, $(grep -c 'arch: summary .*: skills begun' "$log") mind(s), $(grep -c 'is killed by' "$log") kill(s)"
       else echo "kexsim $arch: FAILED"; grep -m3 "self test\|FAULT" "$log" 2>/dev/null; failed=1; fi
     done
+    # (The owner's own game, no lab words: the setting mind = recommended gives the planner mind with hard cover, the
+    # pad's vaults and calm strafing.)
+    log="$OUT/sim_own/MP3Kex.full.log"
+    if "$OUT/kexsim" --seconds 120 --folder "$OUT/sim_own" bots7 owngame >/dev/null 2>&1 && grep -q "the recommended bots (mind = recommended): the planner" "$log" \
+       && grep -q "arch: summary planner" "$log" && grep -q "hard: summary" "$log" && grep -q "calm: so far" "$log" && grep -q "sim: .* is killed by" "$log"; then
+      echo "kexsim owngame: the recommended bots play, $(grep -c 'is killed by' "$log") kill(s)"
+    else echo "kexsim owngame: FAILED"; grep -m3 "recommended\|arch: summary\|FAULT" "$log" 2>/dev/null; failed=1; fi
   else echo "kexsim: FAILED"; echo "$out" | tail -5; failed=1; fi
 else echo "kexsim: skipped (no 32-bit g++: apt install g++-multilib)"; fi
 rm -rf "$OUT"

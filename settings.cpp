@@ -90,7 +90,11 @@ const char kFileText[] =
     "\r\n"
     "; How the bots move, see and aim: new, or classic (as in 1.2.0, without the nav data, the newer senses, aim and\r\n"
     "; reactions).\r\n"
-    "brain = %s\r\n";
+    "brain = %s\r\n"
+    "\r\n"
+    "; How the bots fight in Deathmatch: recommended (the planner mind, hard cover with peeks and blindfire, vaults on\r\n"
+    "; their fight ways, calm strafing), or old (the bots of before 2026-12-19).\r\n"
+    "mind = %s\r\n";
 const char* const kSkillWords[kSkillChoices] = {"fugitive", "hardboiled", "deadonarrival", "hardcore", "oldschool", "newyorkminute", "mixed", "matchme"};
 // The words of earlier versions of this file.
 const struct {
@@ -120,7 +124,7 @@ bool Write(const Settings& settings, DWORD how) {
                                 OnOff(settings.crews), OnOff(settings.bursts), OnOff(settings.taunts), OnOff(settings.mood),
                                 kKindsWords[(int)settings.kinds], OnOff(settings.even), kXpWords[(int)settings.xp], OnOff(settings.lobby),
                                 OnOff(settings.vendettas), OnOff(settings.career), settings.networkOnline ? "online" : "offline",
-                                settings.classicBrain ? "classic" : "new");
+                                settings.classicBrain ? "classic" : "new", settings.oldMind ? "old" : "recommended");
     DWORD put = 0;
     WriteFile(file, text, (DWORD)length, &put, nullptr);
     CloseHandle(file);
@@ -214,13 +218,15 @@ void Read() {
     if (Value(text, "career", value, sizeof value)) read.career = strcmp(value, "off") != 0;
     if (Value(text, "network", value, sizeof value)) read.networkOnline = strcmp(value, "online") == 0;
     if (Value(text, "brain", value, sizeof value)) read.classicBrain = strcmp(value, "classic") == 0;
+    if (Value(text, "mind", value, sizeof value)) read.oldMind = strcmp(value, "old") == 0;
     if (!g_looked || !(read == g_now)) {
         Log("settings: MP3Kex.ini asks for %d bot(s), skill %s, chat %s (%s), temper %s, grenades %s, teamwork %s, tricks %s, focus %s, rogue %s, "
-            "regulars %s, crews %s, bursts %s, taunts %s, mood %s, kinds %s, even teams %s, xp %s, lobby %s, vendettas %s, career %s, network %s, brain %s",
+            "regulars %s, crews %s, bursts %s, taunts %s, mood %s, kinds %s, even teams %s, xp %s, lobby %s, vendettas %s, career %s, network %s, brain %s, mind %s",
             read.bots, kSkillWords[(int)read.skill], OnOff(read.chat), kToneWords[(int)read.tone], kTemperWords[(int)read.temper], OnOff(read.grenades),
             OnOff(read.teamwork), OnOff(read.tricks), kFocusWords[(int)read.focus], OnOff(read.rogue), OnOff(read.regulars), OnOff(read.crews),
             OnOff(read.bursts), OnOff(read.taunts), OnOff(read.mood), kKindsWords[(int)read.kinds], OnOff(read.even), kXpWords[(int)read.xp],
-            OnOff(read.lobby), OnOff(read.vendettas), OnOff(read.career), read.networkOnline ? "online" : "offline", read.classicBrain ? "classic" : "new");
+            OnOff(read.lobby), OnOff(read.vendettas), OnOff(read.career), read.networkOnline ? "online" : "offline", read.classicBrain ? "classic" : "new",
+            read.oldMind ? "old" : "recommended");
     }
     g_now = read;
 }

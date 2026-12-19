@@ -29,6 +29,9 @@
 //                     needed (offline.h, read by the plugin at start); online leaves the game as it is
 //   brain = new       new or classic: classic brings back how 1.2.0's bots moved, saw and aimed (no nav data, the
 //                     earlier senses, aim and reactions), for comparing the two
+//   mind = recommended recommended or old: in Deathmatch, recommended bots fight with the planner mind, hard cover
+//                     (snap, peek, blindfire), vaults on their fight ways and calm strafing; old brings back the bots
+//                     of before 2026-12-19. Lab games go by the lab's words instead.
 //
 // The file is written with these lines when it is missing, and read again when it changes, so a change counts from
 // the next match on. The bot rows of the game's MATCH SETTINGS screen (menu.h) write the same file.
@@ -66,6 +69,7 @@ struct Settings {
     bool career = true;
     bool networkOnline = false;
     bool classicBrain = false;
+    bool oldMind = false;  // mind = old
     bool operator==(const Settings&) const = default;
 };
 

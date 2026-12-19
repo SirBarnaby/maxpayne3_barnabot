@@ -71,6 +71,7 @@ int main() {
     mine.career = false;
     mine.networkOnline = true;
     mine.classicBrain = true;
+    mine.oldMind = true;
     SettingsSave(mine);
     Later();
     CHECK(SettingsNow() == mine);
@@ -86,14 +87,14 @@ int main() {
     Settings old = SettingsNow();
     CHECK(old.bots == 5 && old.skill == SkillChoice::OldSchool && !old.chat);
     CHECK(old.mood && old.kinds == KindsChoice::Mixed && old.even && old.xp == XpChoice::Scaled && old.lobby && old.vendettas);
-    CHECK(old.career && !old.networkOnline && !old.classicBrain);
+    CHECK(old.career && !old.networkOnline && !old.classicBrain && !old.oldMind);  // (no mind line: the recommended bots)
     // Written by hand: case, hyphens and spaces inside a word, numbers out of range.
     Text("Bots=40\nskill = Hard-Boiled\nKINDS = Rushers\nxp = Normal\nmood = off\neven = off\nlobby=off\nvendettas = off\n");
     Settings hand = SettingsNow();
     CHECK(hand.bots == 15 && hand.skill == SkillChoice::HardBoiled && hand.kinds == KindsChoice::Rushers && hand.xp == XpChoice::Normal);
     CHECK(!hand.mood && !hand.even && !hand.lobby && !hand.vendettas && hand.chat);
-    Text("career = off\nnetwork = Online\nbrain = Classic\n");
-    CHECK(!SettingsNow().career && SettingsNow().networkOnline && SettingsNow().classicBrain);
+    Text("career = off\nnetwork = Online\nbrain = Classic\nmind = Old\n");
+    CHECK(!SettingsNow().career && SettingsNow().networkOnline && SettingsNow().classicBrain && SettingsNow().oldMind);
     Text("bots = -2\nkinds = nonsense\nxp = lots\nnetwork = maybe\n");
     Settings odd = SettingsNow();
     CHECK(odd.bots == 2 && odd.kinds == KindsChoice::Mixed && odd.xp == XpChoice::Scaled && !odd.networkOnline);  // (a hyphen is dropped, as in Hard-Boiled)

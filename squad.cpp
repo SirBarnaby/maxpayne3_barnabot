@@ -962,6 +962,7 @@ struct Squad {
     float humanBulletFactor = -1.0f, botBulletFactor = -1.0f;
     bool bulletSpeedSaid = false, bulletSpeedUnread = false;
     bool classic = false;  // the setting brain = classic, as it was when the match started (Classic)
+    bool recommended = false;  // the setting mind = recommended, in a Deathmatch of the owner's own game (never a lab game)
     // The score at the last look (Tally).
     bool tallied[kSlots] = {};
     int kills[kSlots] = {}, deaths[kSlots] = {};
@@ -1728,6 +1729,7 @@ void MatchBulletSpeed(void* thread, uint32_t handle) {
 bool NoNavMesh();
 void NativeCoverSetUp(void* thread, const Member& member, uint32_t handle);
 
+bool CalmOn();  // (style.inc)
 void Arm(void* thread, Member& member, uint32_t handle, const Spot& here) {
     SlotInfo mine;
     const int team = BridgeSlot(member.slot, &mine) ? mine.team : -1;
@@ -1774,7 +1776,7 @@ void Arm(void* thread, Member& member, uint32_t handle, const Spot& here) {
     // this, unarmed bots of a learning run go for each other and the human with their fists and stand about, and
     // on a level without a nav mesh an armed bot that notices an opponent drops its walk order and stands: the
     // game's own fighting cannot move there.
-    if (g.learn || LabOption("calm") || (NoNavMesh() && !LabOption("lively"))) Call(thread, kSetBlockingOfNonTemporaryEvents, handle, 1);
+    if (g.learn || CalmOn() || (NoNavMesh() && !LabOption("lively"))) Call(thread, kSetBlockingOfNonTemporaryEvents, handle, 1);
     member.armed = true;
     if (!member.adopted) {
         AddPlace(here);  // a new body stands at a spawn point
@@ -2813,7 +2815,10 @@ const float kClimbTurnFar = 4.0f;
 // climb goes at once; the lift sets the body on the ledge.)
 const float kClimbFaceNear = 0.6f;
 bool TurnsToClimb(void* thread, Member& member, uint32_t handle, const Spot& here, const Spot& to, unsigned long now) {
-    if (FacingOff(thread, handle, here, to) <= kFaceCone || (BetweenFlat(here, to) < kClimbFaceNear && !LabOption("nearclimb"))) return false;
+    if (FacingOff(thread, handle, here, to) <= kFaceCone || (BetweenFlat(here, to) < kClimbFaceNear && !LabOption("nearclimb"))) {
+        member.climbTurnSince = 0;  // (it faces the climb: the turn is over, ClimbTurning)
+        return false;
+    }
     Spot toward = to;
     if (!LabOption("nearclimb")) {
         LookPoint(HeadingTo(here, to), here.x, here.y, &toward.x, &toward.y, kClimbTurnFar);
@@ -2847,6 +2852,13 @@ bool ClimbGivenUp(Member& member, const Spot& here, const Spot& to, unsigned lon
     return true;
 }
 
+// The body turns to a climb or vault (TurnsToClimb): no other turn of its heading meanwhile (mind.inc TurnStep). The
+// gun's turn put it back on the opponent between two turn orders, and a way over a wall away from them was given up
+// "turned toward it for 2.6 s and does not face it": h003-h020, hard cover with padvault 0.39 a minute, other bots
+// 0.02-0.06. (A turn order is renewed each kTurnToClimbMs and a thought; a climb left another way frees it this soon.)
+const unsigned long kClimbTurnHeldMs = 600;
+bool ClimbTurning(const Member& member, unsigned long now) { return member.climbTurnSince && now - member.climbTurnAt < kClimbTurnHeldMs; }
+
 bool PlayAnim(void* thread, uint32_t handle, AnimDict dict, const char* clip);  // (toolkit.inc)
 bool Sidearm(const Member& member);
 bool Vault(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
@@ -2857,7 +2869,6 @@ bool Vault(void* thread, Member& member, uint32_t handle, const Spot& here, unsi
         const float up = to.z - here.z;
         if (up < kVaultUpLeast || up > kVaultUp || BetweenFlat(here, to) > kVaultReach || ClimbGivenUp(member, here, to, now)) continue;
         if (TurnsToClimb(thread, member, handle, here, to, now)) return true;
-        member.climbTurnSince = 0;
         // The players' own climb clip (MPED_PSTL_CORE or MPED_RIFLE_CORE: a low ledge, a waist-high one) while it is
         // lifted on; without it the game's hop.
         const bool sidearm = Sidearm(member);
@@ -6454,6 +6465,10 @@ void SquadWork(void* thread, unsigned long now) {
         g.runAndStun = MatchIsRunAndStun();
         if (g.runAndStun) Log("squad: this match is a Run and Stun");
         g.deathmatch = g.gameMode == kGameModeDeathmatch;
+        // (Deathmatch only, where the styles play (StyleOf). A lab game goes by its words: its split tests compare
+        // those, and a run without them is the old way.)
+        g.recommended = !g.classic && !SettingsNow().oldMind && !LabGame() && g.deathmatch && !g.payneKiller && !g.runAndStun;
+        if (g.recommended) Log("squad: the recommended bots (mind = recommended): the planner mind, hard cover, vaults on fight ways, calm strafing");
         CareerMatchStart(thread);
         if (const int was = g.wanted; (g.wanted = EvenTeams(was, g.gameMode)) != was) {
             Log("squad: even teams: %d bot(s) instead of %d, %d players a team", g.wanted, was, (g.wanted + 1) / 2);
