@@ -67,6 +67,7 @@ struct Kit {
     Spot diveFrom;
     float divePeak = 0;  // dive2: the highest the body went over its start in the flight (m)
     float divePhase = -1;  // lab word divephase: the launch clip's phase as the game read it at the flight's last tick
+    bool diveProbed = false;  // lab word diveprobe: this dive's mid-flight line was written
     float diveX = 0, diveY = 0;
     bool divePushed = false;
     char diveClip[64] = "";
