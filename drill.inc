@@ -53,11 +53,11 @@ const unsigned long kDrillStallNoteMs = 5000;   // a stall this long is describe
 // it fights while it has them in its line of fire.
 const unsigned long kDrillTurnWindowMs = 50;
 const float kDrillTurnFast = 450.0f, kDrillTwist = 75.0f;
-// The bone survey (to learn which of the game's bone numbers are the hands and arms): the bones seen hit in lab runs
-// (dmglog), their places in the body's own frame, a few times in the first fights.
-const int kDrillBones[] = {3227, 3228, 3229, 65488, 43424, 35232, 41389, 49581, 57704, 15046, 15558, 13502, 25310, 14989, 48898, 42325, 5169, 58528};
-const int kDrillBoneLogs = 12;
-const unsigned long kDrillBoneEveryMs = 700;
+// The arm sensor: the gun arm's way on the flat (the right shoulder's bone to the right hand's: GET_PED_BONE_COORDS,
+// numbers found by p003's survey of the bones seen hit) against the way to the one it fights, while it has them in its
+// line of fire: past kDrillArmOff the arm points elsewhere than its aim (the owner's "arms get broken" on fast turns).
+const int kBoneRightShoulder = 43424, kBoneRightHand = 13502;
+const float kDrillArmOff = 50.0f, kDrillArmPicture = 70.0f;
 // The blindfire sensor: at each blindfire, the game's probe along the line its shots take (GunShot's muzzle: kGunAhead
 // ahead of the body the way it faces, CoverGunUp or kGunUp over its place, to the mark's chest), and along the line
 // from the place the clip holds the gun (over a low wall's top; out past a corner's edge). Shots that meet a wall
@@ -80,6 +80,8 @@ struct DrillSense {
     unsigned long worstPress = 0;
     Spot worstAt{};
     unsigned long turnFastMs = 0, twistMs = 0;  // turning faster than kDrillTurnFast; facing past kDrillTwist off its aim
+    unsigned long armOffMs = 0;                 // the gun arm past kDrillArmOff off its aim
+    float armWorst = 0;
     float turnMost = 0;                        // deg/s, the fastest over a window
     int blinds = 0, blindsWalled = 0;          // blindfires; of them, ones whose shots meet a wall within kDrillBlindRoom
 };
@@ -103,8 +105,8 @@ struct Drill {
     unsigned long stillAt = 0;
     bool stalling = false, stallNoted = false;
     float turnFrom = 0;            // the heading at turnFromAt (the turn sensor's window)
-    unsigned long turnFromAt = 0, boneAt = 0;
-    int boneLogs = 0;
+    unsigned long turnFromAt = 0;
+    float turnRate = 0;            // deg/s over the last window
     unsigned long blindSeen = 0;   // the subject's blindfire last looked at (its blindUntil)
     bool markFree = false;         // the mark unfrozen for the duel
     // Pictures: the next one wanted, when the last was asked for.
@@ -233,8 +235,9 @@ void DrillTellPart(const char* part, const DrillSense& sense, bool pass, const c
     Log("drill: %02d %s: %s: pressed against a wall %.1f s in %d time(s); scraped along one %.1f s; stood still meaning to go %.1f s in %d time(s); walked %.1f m in %.1f s%s",
         d.number, part, pass ? "PASS" : "FAIL", sense.pressMs / 1000.0f, sense.presses, sense.scrapeMs / 1000.0f, sense.stallMs / 1000.0f, sense.stalls,
         sense.walked, sense.ms / 1000.0f, more);
-    Log("drill: %02d %s: turns: fastest %.0f deg/s, %.1f s faster than %.0f; facing over %.0f deg off its aim %.1f s; %d blindfire(s), %d into a wall", d.number,
-        part, sense.turnMost, sense.turnFastMs / 1000.0f, kDrillTurnFast, kDrillTwist, sense.twistMs / 1000.0f, sense.blinds, sense.blindsWalled);
+    Log("drill: %02d %s: turns: fastest %.0f deg/s, %.1f s faster than %.0f; facing over %.0f deg off its aim %.1f s; the gun arm over %.0f deg off its aim %.1f s "
+        "(worst %.0f); %d blindfire(s), %d into a wall", d.number, part, sense.turnMost, sense.turnFastMs / 1000.0f, kDrillTurnFast, kDrillTwist, sense.twistMs / 1000.0f,
+        kDrillArmOff, sense.armOffMs / 1000.0f, sense.armWorst, sense.blinds, sense.blindsWalled);
     if (sense.worstPress >= kDrillPressCounts) {
         Log("drill: %02d %s: its worst press %.1f s at (%.1f, %.1f, %.1f)", d.number, part, sense.worstPress / 1000.0f, sense.worstAt.x, sense.worstAt.y, sense.worstAt.z);
     }
@@ -244,6 +247,7 @@ void DrillAdd(DrillSense& sum, const DrillSense& part) {
     sum.walked += part.walked, sum.pressMs += part.pressMs, sum.scrapeMs += part.scrapeMs, sum.stallMs += part.stallMs, sum.ms += part.ms;
     sum.presses += part.presses, sum.stalls += part.stalls;
     sum.turnFastMs += part.turnFastMs, sum.twistMs += part.twistMs, sum.turnMost = std::max(sum.turnMost, part.turnMost);
+    sum.armOffMs += part.armOffMs, sum.armWorst = std::max(sum.armWorst, part.armWorst);
     sum.blinds += part.blinds, sum.blindsWalled += part.blindsWalled;
 }
 
@@ -291,9 +295,10 @@ void DrillSummary() {
     if (fights) {
         Log("drill: summary: fights: pressed %.1f s a fight (%d presses), scraped %.1f s, stalls %.2f a fight, %.1f m walked a fight", d.fightSum.pressMs / 1000.0f / fights,
             d.fightSum.presses, d.fightSum.scrapeMs / 1000.0f / fights, (float)d.fightSum.stalls / fights, d.fightSum.walked / fights);
-        Log("drill: summary: fights: turns faster than %.0f deg/s %.1f s a fight (fastest %.0f), facing over %.0f deg off its aim %.1f s a fight; "
-            "%d blindfire(s), %d of them into a wall within %.1f m", kDrillTurnFast, d.fightSum.turnFastMs / 1000.0f / fights, d.fightSum.turnMost, kDrillTwist,
-            d.fightSum.twistMs / 1000.0f / fights, d.fightSum.blinds, d.fightSum.blindsWalled, kDrillBlindRoom);
+        Log("drill: summary: fights: turns faster than %.0f deg/s %.1f s a fight (fastest %.0f), facing over %.0f deg off its aim %.1f s a fight, the gun arm over "
+            "%.0f deg off its aim %.1f s a fight; %d blindfire(s), %d of them into a wall within %.1f m", kDrillTurnFast, d.fightSum.turnFastMs / 1000.0f / fights,
+            d.fightSum.turnMost, kDrillTwist, d.fightSum.twistMs / 1000.0f / fights, kDrillArmOff, d.fightSum.armOffMs / 1000.0f / fights, d.fightSum.blinds,
+            d.fightSum.blindsWalled, kDrillBlindRoom);
     }
 }
 
@@ -413,37 +418,34 @@ void DrillBlind(void* thread, const Member& member, uint32_t handle, const Spot&
     if (walled) DrillShot("w");
 }
 
-// The turn sensor and the bone survey, every frame of a drill part (see kDrillTurnFast, kDrillBones).
-void DrillTurns(void* thread, const Member& member, uint32_t handle, const Spot& here, DrillSense& s, unsigned long dt, unsigned long now) {
+// The turn and arm sensors, every frame of a drill part (see kDrillTurnFast, kDrillArmOff).
+void DrillTurns(void* thread, const Member& member, uint32_t handle, const Spot& here, DrillSense& s, bool busy, unsigned long dt, unsigned long now) {
     Drill& d = g_drill;
     const float heading = Call(thread, kGetPedHeading, handle).Float();
     if (!d.turnFromAt || now - d.turnFromAt > 4 * kDrillTurnWindowMs) d.turnFrom = heading, d.turnFromAt = now;
     if (now - d.turnFromAt >= kDrillTurnWindowMs) {
-        const float rate = MindOff(heading, d.turnFrom) / ((float)(now - d.turnFromAt) / 1000.0f);
-        s.turnMost = std::max(s.turnMost, rate);
-        if (rate > kDrillTurnFast) s.turnFastMs += now - d.turnFromAt;
+        d.turnRate = MindOff(heading, d.turnFrom) / ((float)(now - d.turnFromAt) / 1000.0f);
+        s.turnMost = std::max(s.turnMost, d.turnRate);
+        if (d.turnRate > kDrillTurnFast) s.turnFastMs += now - d.turnFromAt;
         d.turnFrom = heading, d.turnFromAt = now;
     }
     const uint32_t target = member.target < kSlots ? BridgeSlotHandle(member.target) : 0;
-    float twist = 0;
-    if (target && member.lastClear && Living(thread, target)) {
-        twist = MindOff(heading, HeadingTo(here, Where(thread, target)));
-        if (twist > kDrillTwist) s.twistMs += dt;
-    }
-    if (d.phase != kDrillFight || d.boneLogs >= kDrillBoneLogs || now - d.boneAt < kDrillBoneEveryMs) return;
-    d.boneAt = now, ++d.boneLogs;
-    // (The body's own frame: ahead is (-sin, cos) of its heading, right is (cos, sin).)
-    const float a = heading / 57.29578f, ax = -std::sin(a), ay = std::cos(a), rx = std::cos(a), ry = std::sin(a);
-    char line[900];
-    int used = snprintf(line, sizeof line, "drill: %02d bones (right, ahead, up from its place), facing %.0f, %.0f deg off its aim, speed %.1f:", d.number, heading, twist,
-                        Call(thread, kGetPedSpeed, handle).Float());
-    for (const int bone : kDrillBones) {
-        const CommandResult at = Call(thread, kGetPedBoneCoords, handle, bone, 0.0f, 0.0f, 0.0f);
-        if (!at.ok || used < 0 || (size_t)used >= sizeof line) continue;
-        const float x = at.Float(0) - here.x, y = at.Float(1) - here.y;
-        used += snprintf(line + used, sizeof line - used, " %d (%+.2f %+.2f %+.2f)", bone, x * rx + y * ry, x * ax + y * ay, at.Float(2) - here.z);
-    }
-    Log("%s", line);
+    if (!target || !member.lastClear || busy || !Living(thread, target)) return;
+    const float aim = HeadingTo(here, Where(thread, target)), twist = MindOff(heading, aim);
+    if (twist > kDrillTwist) s.twistMs += dt;
+    const CommandResult shoulder = Call(thread, kGetPedBoneCoords, handle, kBoneRightShoulder, 0.0f, 0.0f, 0.0f);
+    const CommandResult hand = Call(thread, kGetPedBoneCoords, handle, kBoneRightHand, 0.0f, 0.0f, 0.0f);
+    if (!shoulder.ok || !hand.ok) return;
+    const Spot from{shoulder.Float(0), shoulder.Float(1), shoulder.Float(2)}, to{hand.Float(0), hand.Float(1), hand.Float(2)};
+    if (BetweenFlat(from, to) < 0.15f) return;  // (the arm straight up or down: no way on the flat)
+    const float arm = HeadingTo(from, to), off = MindOff(arm, aim);
+    if (off > kDrillArmOff) s.armOffMs += dt;
+    if (off <= s.armWorst) return;
+    s.armWorst = off;
+    if (off < kDrillArmPicture) return;
+    Log("drill: %02d the gun arm points %.0f deg off its aim: turning %.0f deg/s, facing %.0f (%.0f off the aim), the arm %.0f, the aim %.0f; speed %.1f", d.number, off,
+        d.turnRate, heading, twist, arm, aim, Call(thread, kGetPedSpeed, handle).Float());
+    DrillShot("r");
 }
 
 // Every frame: what the game shows of the subject (the sensor), the camera, the pictures.
@@ -498,7 +500,7 @@ void DrillFrame(void* thread, unsigned long now) {
             s.pressRun = 0;
             if (touch && speed >= kDrillPressSpeed) s.scrapeMs += dt;
         }
-        DrillTurns(thread, member, handle, here, s, dt, now);
+        DrillTurns(thread, member, handle, here, s, busy, dt, now);
         DrillBlind(thread, member, handle, here, s, now);
     }
     d.last = here;
