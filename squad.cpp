@@ -944,6 +944,7 @@ struct Squad {
     unsigned long lastFeed = 0, lastSave = 0;
     int looksLogged = 0, linksLogged = 0, circlesLogged = 0;
     int asides = 0;                                   // steps aside from what stopped a bot on a nav link (StepAside)
+    int pointsMoved = 0;                              // nav route points moved off a wall (ClearOfWalls)
     int straightBlocked = 0;                          // straight lines at an unseen opponent refused: they met a wall (StraightClear)
     int navRoutes = 0, navNoRoute = 0, navShut = 0;  // routes on the nav data this match: found, not found, links left out
     int noWayAgain = 0;                               // ways not looked for again, as they were just found missing
@@ -2616,6 +2617,78 @@ bool BadStart(const Member& member, const Spot& point, unsigned long now) {
     return false;
 }
 
+// Nav route points beside a wall. The survey's points lie on its grid, and a point on a link with less room than
+// kOffWallClear may stand 0.2 m from a wall, where a body about 0.35 m wide cannot stand: p005 dr01_t and dr09_b,
+// pressed 16-18 s against a round pillar and into an inside corner 0.8-1.1 m from such a point. Such a point is moved
+// off the walls round it (kOffWallWays level lines, kOffWallLook long, at the height of a low wall and at the chest;
+// not lower, where a stair's next steps are), at most kOffWallPushMost, and only where the line there is clear. Once a
+// point a level.
+const float kOffWallClear = 0.45f, kOffWallLook = 0.7f, kOffWallPushMost = 0.4f, kOffWallLow = -0.35f;
+const int kOffWallWays = 8, kPointsMovedLogged = 12;
+struct ClearSpots {
+    int level = -1;
+    std::vector<Spot> at;
+    std::vector<uint8_t> known;
+} g_clear;
+
+bool LevelLineClear(const Spot& a, const Spot& b) {
+    for (const float up : {kOffWallLow, kStraightChest}) {
+        const float from[3] = {a.x, a.y, a.z + up}, to[3] = {b.x, b.y, b.z + up};
+        LineHit hit;
+        if (LineProbe(from, to, kProbeLevel, &hit) == 1) return false;
+    }
+    return true;
+}
+
+Spot ClearOfWalls(int point) {
+    const Spot p = NavSpot(point);
+    const int points = NavPoints();
+    if (g_clear.level != g.level || (int)g_clear.at.size() != points) {
+        g_clear.level = g.level;
+        g_clear.at.assign((size_t)std::max(points, 0), Spot{});
+        g_clear.known.assign((size_t)std::max(points, 0), 0);
+    }
+    if (point < 0 || point >= points) return p;
+    if (g_clear.known[(size_t)point]) return g_clear.at[(size_t)point];
+    float px = 0, py = 0;
+    for (int i = 0; i < kOffWallWays; ++i) {
+        const float a = (float)i * 6.2831853f / (float)kOffWallWays, dx = std::cos(a), dy = std::sin(a);
+        float nearest = kOffWallLook;
+        for (const float up : {kOffWallLow, kStraightChest}) {
+            const float from[3] = {p.x, p.y, p.z + up}, to[3] = {p.x + dx * kOffWallLook, p.y + dy * kOffWallLook, p.z + up};
+            LineHit hit;
+            if (LineProbe(from, to, kProbeLevel, &hit) == 1) nearest = std::min(nearest, BetweenFlat(p, Spot{hit.x, hit.y, p.z}));
+        }
+        if (nearest < kOffWallClear) px -= dx * (kOffWallClear - nearest), py -= dy * (kOffWallClear - nearest);
+    }
+    const float push = std::sqrt(px * px + py * py);
+    Spot moved = p;
+    if (push > 0.05f && std::isfinite(push)) {
+        const float k = std::min(1.0f, kOffWallPushMost / push);
+        const Spot to{p.x + px * k, p.y + py * k, p.z};
+        if (LevelLineClear(p, to)) {
+            moved = to;
+            if (++g.pointsMoved <= kPointsMovedLogged)
+                Log("squad: nav point %d at (%.1f, %.1f, %.1f) stands beside a wall: moved %.2f m off it", point, p.x, p.y, p.z, Between(p, to));
+        }
+    }
+    g_clear.known[(size_t)point] = 1;
+    g_clear.at[(size_t)point] = moved;
+    return moved;
+}
+
+// A nav route's point i: moved off the walls when a walk link beside a wall leads to it or on from it.
+Spot RoutePoint(const int* route, int count, int i) {
+    for (const int j : {i - 1, i + 1}) {
+        if (j < 0 || j >= count) continue;
+        const float room = NavLinkRoom(route[std::min(i, j)], route[std::max(i, j)]);
+        const int kind = NavLinkKind(route[std::min(i, j)], route[std::max(i, j)], nullptr);
+        if (kind == kNavVaultLink) return NavSpot(route[i]);  // (a climb's ends stay where the survey measured them)
+        if (room >= 0 && room < kOffWallClear && kind == kNavWalk) return ClearOfWalls(route[i]);
+    }
+    return NavSpot(route[i]);
+}
+
 int PlanRoute(Member& member, const Spot& here, int goalWalker, const Spot& goal, unsigned long now, bool shutToo = false) {
     PerfScope perfScope(PerfPart::Route);
     int count = 0;
@@ -2645,7 +2718,7 @@ int PlanRoute(Member& member, const Spot& here, int goalWalker, const Spot& goal
         }
         if (known) costs.threats = threats, costs.threatCount = known, costs.open = kNavOpenInFight;
         count = NavRoute(here, goal, costs, member.route, kMaxRoute);
-        for (int i = 0; i < count; ++i) member.routeAt[i] = NavSpot(member.route[i]);
+        for (int i = 0; i < count; ++i) member.routeAt[i] = RoutePoint(member.route, count, i);
         ++(count ? g.navRoutes : g.navNoRoute);
     }
     const bool onNav = count > 0;
