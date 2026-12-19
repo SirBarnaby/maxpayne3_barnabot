@@ -68,10 +68,19 @@ const float kDrillArmOff = 50.0f, kDrillArmPicture = 70.0f;
 // can't blind fire".
 const float kDrillBlindRoom = 2.0f;
 const float kDrillEdgeOut = 0.6f, kDrillEdgeAhead = 0.3f;  // a corner clip's gun: this far to the edge's side, this far ahead
+// The cover part, after the fight or a hunt out of time: the subject is set down at a place the cover map says a player
+// fires from (covermap.h), the mark kDrillCoverOffLeast to kDrillCoverOffMost m beyond the wall, both frozen until the
+// floor is in. There the subject's own cover code takes the pose (HardSnap) and holds it, firing blind at the mark it
+// knows is there (CoverHold), for kDrillCoverMs; its choice of place is left out. The wall is measured once: its top
+// (level lines toward the mark at kDrillWallUps over the floor) and whether it ends kDrillEdgeOut to either side.
+const unsigned long kDrillCoverMs = 15000, kDrillCoverStepMs = 1500;
+const float kDrillCoverOffLeast = 8.0f, kDrillCoverOffMost = 16.0f;
+const int kDrillCoverTries = 400;
+const float kDrillWallUps[] = {0.7f, 0.9f, 1.1f, 1.3f, 1.5f, 1.7f};
 const unsigned long kDrillShotGapMs = 400;      // pictures this far apart at least (the plugin looks every 300 ms)
 const int kDrillRouteMost = 64;
 
-enum DrillPhase : int { kDrillIdle, kDrillSettle, kDrillHunt, kDrillFight, kDrillJudged };
+enum DrillPhase : int { kDrillIdle, kDrillSettle, kDrillHunt, kDrillFight, kDrillCoverSettle, kDrillCover, kDrillJudged };
 enum DrillEnd : int { kDrillLate, kDrillMet, kDrillThere, kDrillLost };
 const char* const kDrillEnds[] = {"out of time", "had the mark in sight", "got there", "lost its body"};
 
@@ -102,8 +111,15 @@ struct Drill {
     DrillEnd end = kDrillLate;
     unsigned long huntMs = 0;
     float metAt = 0;
-    DrillSense hunt, fight;
+    DrillSense hunt, fight, cover;
     DrillSense* now = nullptr;    // the part being watched
+    // The cover part: the place, the mark's, the cover map's word for it; the pose taken, when, the steps up to it.
+    Spot coverAt{}, coverMark{};
+    float coverHeading = 0;
+    CoverKind coverKind = CoverKind::None;
+    unsigned long posedAt = 0, stepAt = 0, blindEnded = 0;
+    int coverSteps = 0;
+    bool coverLooked = false, coverSet = false;
     Spot last{}, stillFrom{};
     unsigned long stillAt = 0;
     bool stalling = false, stallNoted = false;
@@ -122,9 +138,9 @@ struct Drill {
     bool camSet = false;
     unsigned long humanAt = 0;
     // The run's tally.
-    int huntsPassed = 0, huntsFailed = 0, fightsPassed = 0, fightsFailed = 0;
+    int huntsPassed = 0, huntsFailed = 0, fightsPassed = 0, fightsFailed = 0, coversPassed = 0, coversFailed = 0, coversPosed = 0;
     int ends[4] = {};
-    DrillSense huntSum, fightSum;
+    DrillSense huntSum, fightSum, coverSum;
     float waySum = 0;
 } g_drill;
 
@@ -304,6 +320,10 @@ void DrillSummary() {
             d.fightSum.turnMost, kDrillTwist, d.fightSum.twistMs / 1000.0f / fights, kDrillArmOff, d.fightSum.armOffMs / 1000.0f / fights, d.fightSum.blinds,
             d.fightSum.blindsWalled, kDrillBlindRoom);
     }
+    if (d.coversPassed + d.coversFailed) {
+        Log("drill: summary: cover: %d PASS, %d FAIL; %d pose(s) taken; %d blindfire(s), %d of them into a wall within %.1f m; pressed %.1f s in all",
+            d.coversPassed, d.coversFailed, d.coversPosed, d.coverSum.blinds, d.coverSum.blindsWalled, kDrillBlindRoom, d.coverSum.pressMs / 1000.0f);
+    }
 }
 
 // A pose, a vault, a climb, a dive, a fall: the body is not walking, whatever it touches.
@@ -316,6 +336,7 @@ bool DrillBusy(void* thread, const Member& member, uint32_t handle, unsigned lon
 // pad sends it somewhere.
 bool DrillMeansToGo(const Member& member, unsigned long now) {
     if (g_drill.phase == kDrillHunt) return now >= member.holdUntil;
+    if (g_drill.phase != kDrillFight) return false;  // (in cover it holds its place)
     const StyleState& st = member.st;
     return st.fight && st.want == kPadMove && !st.padStanding && now >= member.holdUntil;
 }
@@ -404,11 +425,12 @@ void DrillBlind(void* thread, const Member& member, uint32_t handle, const Spot&
     const float up = CoverGunUp(member) > 0 ? CoverGunUp(member) : kit.crouched ? kGunUpCrouched : kGunUp;
     Spot muzzle{0.0f, 0.0f, here.z + up};
     LookPoint(heading, here.x, here.y, &muzzle.x, &muzzle.y, kGunAhead);
-    // (The clip's gun: over a low wall's top right ahead, or out past the corner's edge on the pose's side.)
+    // (The clip's gun: out past the cover's edge on the pose's side, low or high. The low clips are edge clips too,
+    // "edgebfire_<side>_low": round the end of a low wall, not over its top.)
     const bool low = kit.coverPose == kCoverLowLeft || kit.coverPose == kCoverLowRight;
     const bool left = kit.coverPose == kCoverLowLeft || kit.coverPose == kCoverHighLeft;
     const float a = heading / 57.29578f, ax = -std::sin(a), ay = std::cos(a), rx = std::cos(a), ry = std::sin(a);
-    const float side = low ? 0.0f : (left ? -kDrillEdgeOut : kDrillEdgeOut), ahead = low ? kGunAhead : kDrillEdgeAhead;
+    const float side = left ? -kDrillEdgeOut : kDrillEdgeOut, ahead = kDrillEdgeAhead;
     const Spot clip{here.x + rx * side + ax * ahead, here.y + ry * side + ay * ahead, here.z + (low ? kBlindUpLow : kGunUp)};
     const Spot body{here.x, here.y, here.z + 0.3f};
     const float apart = Between(muzzle, chest), shot = DrillReach(muzzle, chest), fromClip = DrillReach(clip, chest);
@@ -562,6 +584,156 @@ void DrillHuman(void* thread, uint32_t player, unsigned long now) {
     Call(thread, kFreezePedPosition, player, 1);
 }
 
+// A place for the cover part: a walk map point the cover map says a player fires from toward one of its ways, and a
+// nav point to stand the mark on that way, beyond the wall. The same places on a level every run (the seed).
+bool DrillPickCover(int number) {
+    Drill& d = g_drill;
+    if (!CoverMapGood() || WalkMapPoints() < 50 || !NavReady()) return false;
+    uint32_t seed = 3141592653u ^ (uint32_t)(g.level * 6151 + number * 49157);
+    for (int t = 0; t < kDrillCoverTries; ++t) {
+        const int p = WalkMapAnyPoint(DrillDice(seed, 1u << 30));
+        const float heading = (float)DrillDice(seed, 8) * 45.0f;
+        if (p < 0) continue;
+        const CoverKind kind = CoverMapAt(p, heading);
+        if (!CoverMapFiresFrom(kind)) continue;
+        const Spot at = WalkMapSpot(p);
+        for (float off = kDrillCoverOffLeast + (float)DrillDice(seed, 4); off <= kDrillCoverOffMost; off += 2.0f) {
+            Spot far = at;
+            LookPoint(heading, at.x, at.y, &far.x, &far.y, off);
+            const int n = NavPointAt(far, 2.5f);
+            if (n < 0 || !(NavFlags(n) & kNavStand) || std::fabs(NavSpot(n).z - at.z) > 3.0f) continue;
+            d.coverAt = at, d.coverMark = NavSpot(n), d.coverHeading = heading, d.coverKind = kind;
+            return true;
+        }
+    }
+    return false;
+}
+
+// The wall the subject took its pose at, measured toward the mark: how far, how high (the first of kDrillWallUps the
+// level line passes over it), and whether it ends kDrillEdgeOut to its left and right (a line from there, past the
+// wall by a body's length, meets nothing at a low wall's height).
+void DrillCoverLook(void* thread, const Member& member, uint32_t handle, const Spot& here, const Spot& there) {
+    const Drill& d = g_drill;
+    const float heading = HeadingTo(here, there), floor = here.z - kNavBody;
+    Spot ahead = here;
+    LookPoint(heading, here.x, here.y, &ahead.x, &ahead.y, kWallLook);
+    const float wall = DrillReach(Spot{here.x, here.y, floor + kWallProbeUp}, Spot{ahead.x, ahead.y, floor + kWallProbeUp});
+    float top = -1.0f;
+    for (const float up : kDrillWallUps) {
+        if (DrillReach(Spot{here.x, here.y, floor + up}, Spot{ahead.x, ahead.y, floor + up}) > wall + 0.3f) {
+            top = up;
+            break;
+        }
+    }
+    bool open[2] = {false, false};
+    for (int i = 0; i < 2; ++i) {
+        Spot from = here, to = here;
+        LookPoint(heading + (i == 0 ? 90.0f : -90.0f), here.x, here.y, &from.x, &from.y, kDrillEdgeOut);  // (90: its left)
+        LookPoint(heading, from.x, from.y, &to.x, &to.y, wall + 1.0f);
+        from.z = to.z = floor + kWallProbeUp;
+        open[i] = DrillReach(from, to) >= Between(from, to) - 0.05f;
+    }
+    const Kit& kit = member.tk;
+    const bool left = kit.coverPose == kCoverLowLeft || kit.coverPose == kCoverHighLeft;
+    char height[48];
+    if (top > 0) snprintf(height, sizeof height, "under %.1f m", top);
+    else snprintf(height, sizeof height, "over %.1f m", kDrillWallUps[std::size(kDrillWallUps) - 1]);
+    Log("drill: %02d cover: %s at (%.1f, %.1f, %.1f), the mark %.0f m off (the map: %s); the wall %.1f m off, its top %s over the floor; it ends on the "
+        "left: %s, on the right: %s%s",
+        d.number, kCoverPoseText[kit.coverPose], here.x, here.y, here.z, Between(here, there),
+        d.coverKind == CoverKind::Low ? "low" : d.coverKind == CoverKind::HighLeft ? "high, edge left" : d.coverKind == CoverKind::HighRight ? "high, edge right" : "high, both edges",
+        wall, height, open[0] ? "yes" : "no", open[1] ? "yes" : "no", open[left ? 0 : 1] ? "" : ": ITS POSE LEANS OUT WHERE THE WALL GOES ON");
+    (void)thread, (void)handle;
+}
+
+// The cover part's clock (DrillTick): set down, the floor in, the snap (a step up to the wall when the code asks for
+// one), then the pose held and blindfire at the mark, kDrillCoverMs.
+void DrillCoverTick(void* thread, Member& subject, uint32_t s, uint32_t m, unsigned long now) {
+    Drill& d = g_drill;
+    const Member& mark = g.members[d.mark];
+    const Spot here = Where(thread, s), there = Where(thread, m);
+    if (d.phase == kDrillCoverSettle) {
+        if (!d.coverSet) {
+            // (Once the last part's last picture is taken: the camera follows the subject to its new place.)
+            if (d.shotWanted[0] || now - d.shotAt < kShowCamHoldMs) return;
+            Member& markMember = g.members[d.mark];
+            DrillSetDown(thread, markMember, m, d.coverMark, false, now);
+            DrillSetDown(thread, subject, s, d.coverAt, true, now);
+            d.coverSet = true, d.phaseAt = now, d.camSet = false, d.shotsOfDrill = 0;
+            return;
+        }
+        Call(thread, kRequestCollisionAtCoord, d.coverAt.x, d.coverAt.y, d.coverAt.z);
+        float ground = 0;
+        const bool floor = !Call(thread, kIsPedWaitingForWorldCollision, s).Bool() &&
+                           GroundUnder(d.coverAt.x, d.coverAt.y, d.coverAt.z + kProbeFrom, &ground) > 0 && ground > d.coverAt.z - kDrillFloorBelow;
+        if (now - d.phaseAt < kDrillSettleMs || (!floor && now - d.phaseAt < kDrillFloorMostMs)) return;
+        Call(thread, kFreezePedPosition, s, 0);
+        d.phase = kDrillCover, d.phaseAt = now, d.now = &d.cover, d.last = d.stillFrom = here, d.stillAt = now, d.stalling = d.spinNoted = false;
+        d.posedAt = d.stepAt = d.blindEnded = 0, d.coverSteps = 0, d.coverLooked = false;
+        return;
+    }
+    // (What its senses would say: the mark is there, out of its line of fire behind the wall, as a player who saw
+    // them a moment ago knows.)
+    subject.target = mark.slot, subject.lastDistance = Between(here, there), subject.lastClear = false, subject.mi.knownAt = now;
+    Know(subject, mark.slot, there, kKnowRadar, now);
+    ArchState& ar = subject.ar;
+    Kit& kit = subject.tk;
+    if (!d.posedAt && ar.hcStage == kHcNone && now >= d.stepAt) {
+        if (d.coverSteps > 2) {
+            d.posedAt = 1;  // (no pose: given up)
+        } else {
+            ar.hcTarget = m, ar.hcHeading = HeadingTo(here, there), ar.hcSteps = d.coverSteps;
+            const bool on = HardSnap(thread, subject, s, here, there, mark.slot, now);
+            if (on && ar.hcStage == kHcNone) {
+                // (A step up to the wall: the code put it on the pad, which does not run here.)
+                Call(thread, kTaskGoStraightToCoord, s, ar.hcSpot.x, ar.hcSpot.y, ar.hcSpot.z, 1, 20000);
+                ++d.coverSteps, d.stepAt = now + kDrillCoverStepMs;
+            } else if (!on) {
+                d.posedAt = 1;
+                Log("drill: %02d cover: no pose at (%.1f, %.1f, %.1f) toward the mark %.0f m off (the map said a player fires from there)", d.number, here.x, here.y,
+                    here.z, Between(here, there));
+            }
+        }
+    }
+    if (ar.hcStage == kHcSettle || ar.hcStage == kHcHide) {
+        CoverHold(thread, subject, s, mark.slot, m, here, now);
+        if (kit.coverPose && ar.hcStage == kHcSettle) ar.hcStage = kHcHide;
+        if (kit.coverPose && !d.posedAt) {
+            d.posedAt = now;
+            ++d.coversPosed;
+            DrillShot("p");
+        }
+        if (kit.coverPose && !d.coverLooked && now - d.posedAt >= 600) d.coverLooked = true, DrillCoverLook(thread, subject, s, here, there);
+        // (Every look may fire blind here: the part is about where its blindfire goes, not how often.)
+        if (kit.blindEndedAt != d.blindEnded) d.blindEnded = kit.blindEndedAt, kit.blindYet = false;
+        if (kit.blindUntil && now - kit.blindShotAt < 300 && now >= kit.blindShotAt) DrillShot("f");
+    }
+    if (now - d.phaseAt < kDrillCoverMs) return;
+    const DrillSense& c = d.cover;
+    const bool pass = d.posedAt > 1 && c.blinds > 0 && c.blindsWalled == 0;
+    char more[96];
+    snprintf(more, sizeof more, "; %s", d.posedAt > 1 ? "took its pose" : "took no pose");
+    DrillTellPart("cover", c, pass, more);
+    ++(pass ? d.coversPassed : d.coversFailed);
+    DrillAdd(d.coverSum, c);
+    HardEnd(thread, subject, s, kHcDone, now);
+    DrillShot("z");
+    d.phase = kDrillJudged, d.phaseAt = now, d.now = nullptr;
+}
+
+// After the fight, or a hunt out of time: the cover part, where the level has a cover map.
+void DrillToCover(void* thread, unsigned long now) {
+    Drill& d = g_drill;
+    if (!DrillPickCover(d.number)) {
+        d.phase = kDrillJudged, d.phaseAt = now, d.now = nullptr;
+        return;
+    }
+    d.cover = DrillSense{};
+    d.coverSet = false;
+    d.phase = kDrillCoverSettle, d.phaseAt = now, d.now = nullptr;
+    (void)thread;
+}
+
 // Once a tick (SquadWork): the drill's clock.
 void DrillTick(void* thread, uint32_t player, unsigned long now) {
     Drill& d = g_drill;
@@ -580,6 +752,12 @@ void DrillTick(void* thread, uint32_t player, unsigned long now) {
     Member& mark = g.members[d.mark];
     const uint32_t s = BridgeSlotHandle(subject.slot), m = BridgeSlotHandle(mark.slot);
     const bool alive = subject.step == Step::Fighting && Living(thread, s);
+    if ((d.phase == kDrillCoverSettle || d.phase == kDrillCover) && !alive) {
+        DrillTellPart("cover", d.cover, false, "; lost its body");
+        ++d.coversFailed;
+        d.phase = kDrillJudged, d.phaseAt = now, d.now = nullptr;
+        return;
+    }
     if ((d.phase == kDrillHunt || d.phase == kDrillFight || d.phase == kDrillSettle) && !alive) {
         d.end = kDrillLost, d.huntMs = now - d.phaseAt;
         if (d.phase != kDrillFight) DrillJudgeHunt();
@@ -616,7 +794,7 @@ void DrillTick(void* thread, uint32_t player, unsigned long now) {
             DrillJudgeHunt();
             if (d.end == kDrillLate) {
                 DrillShot("z");
-                d.phase = kDrillJudged, d.phaseAt = now, d.now = nullptr;
+                DrillToCover(thread, now);
                 break;
             }
             d.phase = kDrillFight, d.phaseAt = now, d.now = &d.fight, d.stillFrom = here, d.stillAt = now, d.stalling = d.spinNoted = false;
@@ -626,7 +804,11 @@ void DrillTick(void* thread, uint32_t player, unsigned long now) {
             if (now - d.phaseAt < kDrillFightMs) break;
             DrillJudgeFight();
             DrillShot("z");
-            d.phase = kDrillJudged, d.phaseAt = now, d.now = nullptr;
+            DrillToCover(thread, now);
+            break;
+        case kDrillCoverSettle:
+        case kDrillCover:
+            if (alive && m && Living(thread, m)) DrillCoverTick(thread, subject, s, m, now);
             break;
         case kDrillJudged:
             if ((long)(now - d.phaseAt) < (long)kDrillGapMs || d.shotWanted[0] || now - d.shotAt < kShowCamHoldMs) break;
