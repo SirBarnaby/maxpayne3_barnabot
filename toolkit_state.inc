@@ -96,6 +96,7 @@ struct Kit {
     unsigned long coverSince = 0;  // when it settled into its pose (0: none)
     unsigned long blindEndedAt = 0;  // when its last blindfire burst ended
     bool blindYet = false;         // it has fired blind from this hiding place
+    bool noEdge = false;           // its low cover goes on to both sides: no end to fire blind round (LowEdges)
     int coverStepped = 0;          // steps it has taken up to its cover's wall from this hiding place (CoverArrive)
 };
 
@@ -151,6 +152,8 @@ struct KitMatch {
     // pose waited for the body to turn, blindfire bursts and their bullets, climbs onto ledges with the players' clip.
     int coverPoses[4] = {}, coverTurns = 0, coverClipFailed = 0, blindfires = 0, blindShots = 0, blindByHolders = 0, climbClips = 0;
     int blindUnknown = 0;  // blindfires held back: the opponent not seen nor hit by lately (CoverHold)
+    int blindNoEdge = 0;   // ... and at low cover that goes on to both sides (no end to fire round)
+    int lowEdged = 0, lowNoEdge = 0;  // low poses taken at the wall's end; at a wall that goes on both ways
     int sideSwaps = 0;  // switches from a sniper rifle to the sidearm up close (brain.inc ToolkitSideSwap)
     int coverSteps = 0, coverNoWall = 0;  // steps up to the cover's wall, hiding places with no wall near (no pose)
     int coverSnaps = 0, coverDead = 0;                   // hiding places moved up to the wall that hides them as they were chosen (GoesToHide)

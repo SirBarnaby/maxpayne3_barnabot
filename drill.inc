@@ -625,14 +625,8 @@ void DrillCoverLook(void* thread, const Member& member, uint32_t handle, const S
             break;
         }
     }
-    bool open[2] = {false, false};
-    for (int i = 0; i < 2; ++i) {
-        Spot from = here, to = here;
-        LookPoint(heading + (i == 0 ? 90.0f : -90.0f), here.x, here.y, &from.x, &from.y, kDrillEdgeOut);  // (90: its left)
-        LookPoint(heading, from.x, from.y, &to.x, &to.y, wall + 1.0f);
-        from.z = to.z = floor + kWallProbeUp;
-        open[i] = DrillReach(from, to) >= Between(from, to) - 0.05f;
-    }
+    const int edges = LowEdges(here, heading, wall);
+    const bool open[2] = {(edges & 1) != 0, (edges & 2) != 0};
     const Kit& kit = member.tk;
     const bool left = kit.coverPose == kCoverLowLeft || kit.coverPose == kCoverHighLeft;
     char height[48];
