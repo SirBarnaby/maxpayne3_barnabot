@@ -21,7 +21,7 @@
 
 const unsigned long kDrillFirstMs = 8000;        // both bots in the match this long before the first drill
 const unsigned long kDrillSettleMs = 1500;       // after the set-down, before the clock runs (the body lands, arms)
-const unsigned long kDrillFightMs = 8000;
+const unsigned long kDrillFightMs = 12000;      // a duel: the mark fights back in it, unhurt (cover and blindfire come of that)
 const unsigned long kDrillGapMs = 1200;          // between drills (the last picture)
 const unsigned long kDrillHuntExtraMs = 8000;    // a hunt may take its way at kDrillPace plus this
 const float kDrillPace = 2.0f;                   // m/s
@@ -58,6 +58,13 @@ const float kDrillTurnFast = 450.0f, kDrillTwist = 75.0f;
 const int kDrillBones[] = {3227, 3228, 3229, 65488, 43424, 35232, 41389, 49581, 57704, 15046, 15558, 13502, 25310, 14989, 48898, 42325, 5169, 58528};
 const int kDrillBoneLogs = 12;
 const unsigned long kDrillBoneEveryMs = 700;
+// The blindfire sensor: at each blindfire, the game's probe along the line its shots take (GunShot's muzzle: kGunAhead
+// ahead of the body the way it faces, CoverGunUp or kGunUp over its place, to the mark's chest), and along the line
+// from the place the clip holds the gun (over a low wall's top; out past a corner's edge). Shots that meet a wall
+// within kDrillBlindRoom go into the bot's own cover: the owner, 2026-12-19, "blind firing into places where they
+// can't blind fire".
+const float kDrillBlindRoom = 2.0f;
+const float kDrillEdgeOut = 0.6f, kDrillEdgeAhead = 0.3f;  // a corner clip's gun: this far to the edge's side, this far ahead
 const unsigned long kDrillShotGapMs = 400;      // pictures this far apart at least (the plugin looks every 300 ms)
 const int kDrillRouteMost = 64;
 
@@ -74,6 +81,7 @@ struct DrillSense {
     Spot worstAt{};
     unsigned long turnFastMs = 0, twistMs = 0;  // turning faster than kDrillTurnFast; facing past kDrillTwist off its aim
     float turnMost = 0;                        // deg/s, the fastest over a window
+    int blinds = 0, blindsWalled = 0;          // blindfires; of them, ones whose shots meet a wall within kDrillBlindRoom
 };
 
 struct Drill {
@@ -97,6 +105,8 @@ struct Drill {
     float turnFrom = 0;            // the heading at turnFromAt (the turn sensor's window)
     unsigned long turnFromAt = 0, boneAt = 0;
     int boneLogs = 0;
+    unsigned long blindSeen = 0;   // the subject's blindfire last looked at (its blindUntil)
+    bool markFree = false;         // the mark unfrozen for the duel
     // Pictures: the next one wanted, when the last was asked for.
     char shotWanted[16] = "";
     unsigned long shotAt = 0;
@@ -223,8 +233,8 @@ void DrillTellPart(const char* part, const DrillSense& sense, bool pass, const c
     Log("drill: %02d %s: %s: pressed against a wall %.1f s in %d time(s); scraped along one %.1f s; stood still meaning to go %.1f s in %d time(s); walked %.1f m in %.1f s%s",
         d.number, part, pass ? "PASS" : "FAIL", sense.pressMs / 1000.0f, sense.presses, sense.scrapeMs / 1000.0f, sense.stallMs / 1000.0f, sense.stalls,
         sense.walked, sense.ms / 1000.0f, more);
-    Log("drill: %02d %s: turns: fastest %.0f deg/s, %.1f s faster than %.0f; facing over %.0f deg off its aim %.1f s", d.number, part, sense.turnMost,
-        sense.turnFastMs / 1000.0f, kDrillTurnFast, kDrillTwist, sense.twistMs / 1000.0f);
+    Log("drill: %02d %s: turns: fastest %.0f deg/s, %.1f s faster than %.0f; facing over %.0f deg off its aim %.1f s; %d blindfire(s), %d into a wall", d.number,
+        part, sense.turnMost, sense.turnFastMs / 1000.0f, kDrillTurnFast, kDrillTwist, sense.twistMs / 1000.0f, sense.blinds, sense.blindsWalled);
     if (sense.worstPress >= kDrillPressCounts) {
         Log("drill: %02d %s: its worst press %.1f s at (%.1f, %.1f, %.1f)", d.number, part, sense.worstPress / 1000.0f, sense.worstAt.x, sense.worstAt.y, sense.worstAt.z);
     }
@@ -234,6 +244,7 @@ void DrillAdd(DrillSense& sum, const DrillSense& part) {
     sum.walked += part.walked, sum.pressMs += part.pressMs, sum.scrapeMs += part.scrapeMs, sum.stallMs += part.stallMs, sum.ms += part.ms;
     sum.presses += part.presses, sum.stalls += part.stalls;
     sum.turnFastMs += part.turnFastMs, sum.twistMs += part.twistMs, sum.turnMost = std::max(sum.turnMost, part.turnMost);
+    sum.blinds += part.blinds, sum.blindsWalled += part.blindsWalled;
 }
 
 void DrillJudgeHunt() {
@@ -280,8 +291,9 @@ void DrillSummary() {
     if (fights) {
         Log("drill: summary: fights: pressed %.1f s a fight (%d presses), scraped %.1f s, stalls %.2f a fight, %.1f m walked a fight", d.fightSum.pressMs / 1000.0f / fights,
             d.fightSum.presses, d.fightSum.scrapeMs / 1000.0f / fights, (float)d.fightSum.stalls / fights, d.fightSum.walked / fights);
-        Log("drill: summary: fights: turns faster than %.0f deg/s %.1f s a fight (fastest %.0f), facing over %.0f deg off its aim %.1f s a fight", kDrillTurnFast,
-            d.fightSum.turnFastMs / 1000.0f / fights, d.fightSum.turnMost, kDrillTwist, d.fightSum.twistMs / 1000.0f / fights);
+        Log("drill: summary: fights: turns faster than %.0f deg/s %.1f s a fight (fastest %.0f), facing over %.0f deg off its aim %.1f s a fight; "
+            "%d blindfire(s), %d of them into a wall within %.1f m", kDrillTurnFast, d.fightSum.turnFastMs / 1000.0f / fights, d.fightSum.turnMost, kDrillTwist,
+            d.fightSum.twistMs / 1000.0f / fights, d.fightSum.blinds, d.fightSum.blindsWalled, kDrillBlindRoom);
     }
 }
 
@@ -357,6 +369,48 @@ void DrillNote(void* thread, const Member& member, uint32_t handle, const Spot& 
         const int kind = NavLinkKind(member.route[n - 1], member.route[n], &via);
         more(", a %s link with %.1f m of room", kind == kNavVaultLink ? "vault" : kind == kNavSeen ? "seen" : "walk", NavLinkRoom(member.route[n - 1], member.route[n]));
     }
+}
+
+// How far the game's probe goes from `a` toward `b` before it meets something: the distance, or the whole way.
+float DrillReach(const Spot& a, const Spot& b) {
+    const float from[3] = {a.x, a.y, a.z}, to[3] = {b.x, b.y, b.z};
+    LineHit hit;
+    if (LineProbe(from, to, kProbeLevel, &hit) != 1) return Between(a, b);
+    return Between(a, Spot{hit.x, hit.y, hit.z});
+}
+
+// At each blindfire of the subject: where its shots can go (see kDrillBlindRoom).
+void DrillBlind(void* thread, const Member& member, uint32_t handle, const Spot& here, DrillSense& s, unsigned long now) {
+    Drill& d = g_drill;
+    const Kit& kit = member.tk;
+    if (!kit.blindUntil || kit.blindUntil == d.blindSeen || now >= kit.blindUntil) return;
+    d.blindSeen = kit.blindUntil;
+    const uint32_t target = member.target < kSlots ? BridgeSlotHandle(member.target) : 0;
+    if (!target || !Living(thread, target)) return;
+    const Spot there = Where(thread, target);
+    const Spot chest{there.x, there.y, there.z + kChestUp};
+    const float heading = Call(thread, kGetPedHeading, handle).Float();
+    const float up = CoverGunUp(member) > 0 ? CoverGunUp(member) : kit.crouched ? kGunUpCrouched : kGunUp;
+    Spot muzzle{0.0f, 0.0f, here.z + up};
+    LookPoint(heading, here.x, here.y, &muzzle.x, &muzzle.y, kGunAhead);
+    // (The clip's gun: over a low wall's top right ahead, or out past the corner's edge on the pose's side.)
+    const bool low = kit.coverPose == kCoverLowLeft || kit.coverPose == kCoverLowRight;
+    const bool left = kit.coverPose == kCoverLowLeft || kit.coverPose == kCoverHighLeft;
+    const float a = heading / 57.29578f, ax = -std::sin(a), ay = std::cos(a), rx = std::cos(a), ry = std::sin(a);
+    const float side = low ? 0.0f : (left ? -kDrillEdgeOut : kDrillEdgeOut), ahead = low ? kGunAhead : kDrillEdgeAhead;
+    const Spot clip{here.x + rx * side + ax * ahead, here.y + ry * side + ay * ahead, here.z + (low ? kBlindUpLow : kGunUp)};
+    const Spot body{here.x, here.y, here.z + 0.3f};
+    const float apart = Between(muzzle, chest), shot = DrillReach(muzzle, chest), fromClip = DrillReach(clip, chest);
+    const float toMuzzle = DrillReach(body, muzzle), toClip = DrillReach(body, clip);
+    const bool walled = shot < std::min(kDrillBlindRoom, apart - 0.5f) || toMuzzle < Between(body, muzzle) - 0.05f;
+    ++s.blinds;
+    if (walled) ++s.blindsWalled;
+    Log("drill: %02d blindfire from %s at the one it fights %.0f m off, %.0f deg off its facing: the shots' line meets something after %.1f m%s; "
+        "from the clip's gun %.1f m%s; the body to the muzzle %s, to the clip's gun %s%s",
+        d.number, kCoverPoseText[kit.coverPose], Between(here, there), MindOff(heading, HeadingTo(here, there)), shot, shot >= apart - 0.5f ? " (the whole way)" : "",
+        fromClip, fromClip >= Between(clip, chest) - 0.5f ? " (the whole way)" : "", toMuzzle < Between(body, muzzle) - 0.05f ? "through a wall" : "clear",
+        toClip < Between(body, clip) - 0.05f ? "through a wall" : "clear", walled ? ": INTO A WALL" : "");
+    if (walled) DrillShot("w");
 }
 
 // The turn sensor and the bone survey, every frame of a drill part (see kDrillTurnFast, kDrillBones).
@@ -445,6 +499,7 @@ void DrillFrame(void* thread, unsigned long now) {
             if (touch && speed >= kDrillPressSpeed) s.scrapeMs += dt;
         }
         DrillTurns(thread, member, handle, here, s, dt, now);
+        DrillBlind(thread, member, handle, here, s, now);
     }
     d.last = here;
     // The camera: over the subject's right shoulder, high enough to see the walls round it, pulled in short of a wall.
@@ -566,7 +621,16 @@ bool DrillWork(void* thread, Member& member, uint32_t handle, unsigned long now)
     const int at = (int)(&member - g.members);
     if (at == d.mark) {
         Call(thread, kSetPedInvincible, handle, 1);
-        return true;
+        if (d.phase != kDrillFight) {
+            d.markFree = false;
+            return true;
+        }
+        // (The duel: the mark fights back where they met, unhurt; it knows where the subject is.)
+        if (!d.markFree) Call(thread, kFreezePedPosition, handle, 0), d.markFree = true;
+        const Member& subject = g.members[d.subject];
+        const uint32_t s = BridgeSlotHandle(subject.slot);
+        if (s && Living(thread, s)) Know(member, subject.slot, Where(thread, s), kKnowRadar, now);
+        return false;
     }
     if (d.phase != kDrillHunt && d.phase != kDrillFight) return true;
     const Member& mark = g.members[d.mark];
