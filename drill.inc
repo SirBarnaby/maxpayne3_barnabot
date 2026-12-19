@@ -668,7 +668,7 @@ void DrillCoverTick(void* thread, Member& subject, uint32_t s, uint32_t m, unsig
                            GroundUnder(d.coverAt.x, d.coverAt.y, d.coverAt.z + kProbeFrom, &ground) > 0 && ground > d.coverAt.z - kDrillFloorBelow;
         if (now - d.phaseAt < kDrillSettleMs || (!floor && now - d.phaseAt < kDrillFloorMostMs)) return;
         Call(thread, kFreezePedPosition, s, 0);
-        d.phase = kDrillCover, d.phaseAt = now, d.now = &d.cover, d.last = d.stillFrom = here, d.stillAt = now, d.stalling = d.spinNoted = false;
+        d.phase = kDrillCover, d.phaseAt = now, d.now = &d.cover, d.last = d.stillFrom = here, d.stillAt = now, d.stalling = d.spinNoted = false, d.turnFromAt = 0;
         d.posedAt = d.stepAt = d.blindEnded = 0, d.coverSteps = 0, d.coverLooked = false;
         return;
     }
@@ -780,7 +780,8 @@ void DrillTick(void* thread, uint32_t player, unsigned long now) {
             if (now - d.phaseAt < kDrillSettleMs || (!floor && now - d.phaseAt < kDrillFloorMostMs)) break;
             if (!floor) Log("drill: %02d its floor at (%.1f, %.1f, %.1f) did not come in %lu s", d.number, d.from.x, d.from.y, d.from.z, kDrillFloorMostMs / 1000);
             Call(thread, kFreezePedPosition, s, 0);
-            d.phase = kDrillHunt, d.phaseAt = now, d.now = &d.hunt, d.last = d.stillFrom = Where(thread, s), d.stillAt = now, d.stalling = d.spinNoted = false;
+            // (The turn sensor starts again: no turn is read across the set-down.)
+            d.phase = kDrillHunt, d.phaseAt = now, d.now = &d.hunt, d.last = d.stillFrom = Where(thread, s), d.stillAt = now, d.stalling = d.spinNoted = false, d.turnFromAt = 0;
             DrillShot("a");
             break;
         }
