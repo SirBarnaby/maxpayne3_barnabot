@@ -471,8 +471,8 @@ def selftest() -> int:
                   words="longhold-a").bots["Rook"].arm == "longhold=off", "the logged arms win"),
         (not run.dud, "a full run is no dud"),
         ((rook.kills, rook.lost, vega.kills, vega.lost) == (7, 2, 2, 7), "the scoreboard over two matches of one run"),
-        ([r["won"] for r in rows(run)] == [0.778, 0.222], "fights won"),
-        (next(rows(read_log(io.StringIO(SELFTEST_LOG.split("[   600")[0]), name="y")))["won"] == 0.75, "fights won, one match"),
+        (all(math.isclose(r["won"], w) for r, w in zip(rows(run), (0.778, 0.222))), "fights won"),
+        (math.isclose(next(rows(read_log(io.StringIO(SELFTEST_LOG.split("[   600")[0]), name="y")))["won"], 0.75), "fights won, one match"),
         (next(rows(read_log(io.StringIO(SELFTEST_LOG.split("[   500")[0]), name="z")))["won"] == "", "no scoreboard: no number"),
         (read_log(io.StringIO(SELFTEST_LOG.split("[   300")[0]), name="x").dud.startswith("match only"), "short run is a dud"),
     ]
@@ -518,6 +518,11 @@ def main(argv) -> int:
             continue
         runs.append(score(p, args.trace if one else "", args.run if one else ""))
     if args.ledger:
+        # (A ledger is a CSV file: the path is taken as a whole, and no other kind of file is written.)
+        args.ledger = os.path.realpath(args.ledger)
+        if not args.ledger.endswith(".csv"):
+            print(f"scorecard: a ledger is a .csv file, not {args.ledger}", file=sys.stderr)
+            return 2
         fresh = not os.path.exists(args.ledger)
         if not fresh:
             with open(args.ledger, encoding="utf-8") as f:
