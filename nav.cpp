@@ -440,7 +440,7 @@ int NavRoute(const Spot& from, const Spot& to, const NavCosts& costs, int* out, 
         for (uint32_t k = p.first; k < p.first + p.count; ++k) {
             const Link& l = d.links[k];
             const int b = (int)l.to;
-            if ((l.kind == kNavVaultLink && costs.vault < 0) || LinkShut(k, costs.now)) continue;
+            if ((l.kind == kNavVaultLink && costs.vault < 0) || (!costs.shutToo && LinkShut(k, costs.now))) continue;
             float perMetre = 1.0f + costs.open * d.points[(size_t)b].open;
             if (SeenByThreat(b, costs)) perMetre += costs.seen;
             if (l.kind == kNavSeen) perMetre += costs.guessed;

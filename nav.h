@@ -54,6 +54,7 @@ struct NavCosts {
     const Spot* threats = nullptr;  // where enemies are known or thought to be
     int threatCount = 0;
     unsigned long now = 0;          // for links left out a while (NavShut)
+    bool shutToo = false;           // those links count all the same (a last try for a way)
 };
 
 // The cheapest way from the point at `from` to the point at `to` (nearest points when off the data): point numbers into

@@ -467,6 +467,11 @@ const unsigned long kFrozenWithinMs = 120000;
 const float kFrozenNear = 5.0f;
 const int kFrozenFallMs = 600;
 const float kStraightToGoal = 25.0f;  // a goal without a known way is walked to in a straight line only from this near
+// A straight line to an opponent out of sight is walked only when the game's probe finds the first kStraightLook of it
+// clear at knee and chest height over the body's place (see StraightClear); else kNoWayLeaveMs exploring.
+const float kStraightLook = 6.0f, kStraightKnee = -0.55f, kStraightChest = 0.25f;
+const unsigned long kNoWayLeaveMs = 6000;
+const int kStraightBlockedLogged = 12;
 const float kFallBackWithin = 15.0f;  // a body fallen out of the map goes back to a walked place this near
 const float kFallAway = 4.0f, kHoleShut = 2.5f;  // ... but this far from a hole in the floor at least; ways within kHoleShut of it are shut
 const unsigned long kHoleShutMs = 120000;
@@ -938,6 +943,7 @@ struct Squad {
     unsigned long lastFeed = 0, lastSave = 0;
     int looksLogged = 0, linksLogged = 0, circlesLogged = 0;
     int asides = 0;                                   // steps aside from what stopped a bot on a nav link (StepAside)
+    int straightBlocked = 0;                          // straight lines at an unseen opponent refused: they met a wall (StraightClear)
     int navRoutes = 0, navNoRoute = 0, navShut = 0;  // routes on the nav data this match: found, not found, links left out
     int noWayAgain = 0;                               // ways not looked for again, as they were just found missing
     bool chatty = false;  // lab aid: every exploring decision is logged
@@ -2605,13 +2611,13 @@ bool BadStart(const Member& member, const Spot& point, unsigned long now) {
     return false;
 }
 
-int PlanRoute(Member& member, const Spot& here, int goalWalker, const Spot& goal, unsigned long now) {
+int PlanRoute(Member& member, const Spot& here, int goalWalker, const Spot& goal, unsigned long now, bool shutToo = false) {
     PerfScope perfScope(PerfPart::Route);
     int count = 0;
     const bool nav = NavReady();
     // (A way just found missing is not looked for again from about the same place for a while: a search that fails
     // looks at everything it can reach, and the bot asks again at every thought while it has no way.)
-    if (member.noWayAt && now - member.noWayAt < kNoWayAgainMs && BetweenFlat(here, member.noWayFrom) < kNoWaySame &&
+    if (!shutToo && member.noWayAt && now - member.noWayAt < kNoWayAgainMs && BetweenFlat(here, member.noWayFrom) < kNoWaySame &&
         Between(goal, member.noWayTo) < kNoWaySame) {
         ++g.noWayAgain;
         return 0;
@@ -2619,6 +2625,7 @@ int PlanRoute(Member& member, const Spot& here, int goalWalker, const Spot& goal
     if (nav) {
         NavCosts costs;
         costs.now = now;
+        costs.shutToo = shutToo;
         if (LabOption("novault")) costs.vault = -1.0f;
         // The opponents it knows of (the senses' memory: seen, heard, on the minimap or by a hit) make the places they
         // see cost more, and open ground more than when calm; without honest senses, where it last saw one.
@@ -2656,12 +2663,25 @@ int PlanRoute(Member& member, const Spot& here, int goalWalker, const Spot& goal
     return count;
 }
 
+// Whether the first kStraightLook of the straight line from the body to `to` is clear at knee and chest height.
+bool StraightClear(const Spot& here, const Spot& to) {
+    const float dx = to.x - here.x, dy = to.y - here.y, length = std::sqrt(dx * dx + dy * dy);
+    if (!(length > 0.3f)) return true;
+    const float k = std::min(1.0f, kStraightLook / length);
+    for (const float up : {kStraightKnee, kStraightChest}) {
+        const float from[3] = {here.x, here.y, here.z + up}, end[3] = {here.x + dx * k, here.y + dy * k, here.z + up};
+        LineHit hit;
+        if (LineProbe(from, end, kProbeLevel, &hit) == 1) return false;
+    }
+    return true;
+}
+
 // Moves the bot to the goal along its way (PlanRoute), planning it again now and then (the goal may move). False: no
 // way to the goal is known.
-bool FollowTrail(void* thread, Member& member, uint32_t handle, const Spot& here, const Spot& goal, int goalWalker, unsigned long now) {
+bool FollowTrail(void* thread, Member& member, uint32_t handle, const Spot& here, const Spot& goal, int goalWalker, unsigned long now, bool shutToo = false) {
     if (!member.routeCount || member.routeNext >= member.routeCount || now - member.routePlannedAt >= kPlanAgainMs ||
         Between(goal, member.routeGoal) > kGoalMoved) {
-        member.routeCount = PlanRoute(member, here, goalWalker, goal, now);
+        member.routeCount = PlanRoute(member, here, goalWalker, goal, now, shutToo);
         member.routeNext = 0;
         member.routeLeg = -1;
         member.routeGoal = goal;
@@ -5707,6 +5727,23 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
                 Explore(thread, member, handle, here, now);
                 return;
             }
+        }
+        // (A straight line at an opponent it does not see, on a level with nav data, is what is left when no way is
+        // known: most often the links it was stopped on are left out a while, and the line runs into the wall between
+        // them: p002 drill 22, 12 presses in one hunt, the bot walking at the wall again and again. Straight only when
+        // the game's probe finds the line clear; else the way through the links left out; else another way, exploring.)
+        if (doing == Doing::Straight && NavReady() && !member.lastClear && !StraightClear(here, toward)) {
+            const bool routed = FollowTrail(thread, member, handle, here, there, thereWalker, now, true);
+            if (++g.straightBlocked <= kStraightBlockedLogged) {
+                Log("squad: %s has no way to slot %u (%.0f m away) and a straight line there meets a wall: %s", member.name, (unsigned)target,
+                    member.lastDistance, routed ? "it takes the way through the links left out" : "it looks for another way");
+            }
+            if (!routed) {
+                member.leaveAloneUntil[target] = now + kNoWayLeaveMs;
+                Explore(thread, member, handle, here, now);
+                return;
+            }
+            doing = Doing::Trail;
         }
         if (doing != Doing::Trail && (!sameTarget || doing != member.doing || now - member.lastOrder >= kChaseAgainMs)) {
             if (doing == Doing::Walking) {
