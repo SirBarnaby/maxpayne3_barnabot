@@ -146,6 +146,15 @@ const char* LastOrderName(uint32_t slot, unsigned long now, unsigned long* age) 
     return OrderName(note.hash);
 }
 
+// The game's ClearPedTasksImmediately also turns the body at once to a heading of the game's own (p013a: 10 of 18
+// turns faster than 900 deg/s came within 0.3 s of one, 9 of them to the same heading, wherever the body faced): the
+// body is turned back the way it faced, so that the clear stops its task and nothing else.
+void ClearNow(void* thread, uint32_t handle) {
+    const float heading = Call(thread, kGetPedHeading, handle).Float();
+    Call(thread, kClearPedTasksImmediately, handle);
+    if (std::isfinite(heading)) Call(thread, kSetPedHeading, handle, heading);
+}
+
 // Was the body's last order a straight walk to this very spot, given less than `withinMs` ago? Giving the same order
 // again makes the body start its walk anew, and a body that is asked again every half second (a route planned again
 // because the opponent it leads to keeps moving) never gets going.
@@ -2976,7 +2985,7 @@ bool Vault(void* thread, Member& member, uint32_t handle, const Spot& here, unsi
         snprintf(clip, sizeof clip, "mped_%s_climb_%s_start_fwd", sidearm ? "pstl" : "rifle", up < kVaultMedFrom ? "low_75cm_l" : "med_75cm");
         bool byClip = g.tk.animReady[core] && !LabOption("noclimbclip");
         if (byClip) {
-            Call(thread, kClearPedTasksImmediately, handle);
+            ClearNow(thread, handle);
             byClip = PlayAnim(thread, handle, core, clip);
         }
         if (byClip) ++g.tk.climbClips;
@@ -3026,7 +3035,7 @@ bool NavVault(void* thread, Member& member, uint32_t handle, const Spot& here, u
 // hardcover.inc): the players' vault clip (else the game's jump), and the body carried from `here` to `to` over the top
 // while it plays (CarryFrame). `point`: the nav point it lands at (-1 none). True when the players' clip plays.
 bool VaultCarry(void* thread, Member& member, uint32_t handle, const Spot& here, const Spot& to, int point, unsigned long now) {
-    Call(thread, kClearPedTasksImmediately, handle);
+    ClearNow(thread, handle);
     const bool sidearm = Sidearm(member);
     const AnimDict dict = sidearm ? kAnimDefaultCore : kAnimRifleCore;
     const bool clip = g.tk.animReady[dict] && PlayAnim(thread, handle, dict, sidearm ? "mped_dflt_vault_thin_medhigh_aimfwd" : "mped_rifle_vault_thin_medhigh_aimfwd");
@@ -3207,7 +3216,7 @@ bool Unstick(void* thread, Member& member, uint32_t handle, bool onRoute, unsign
         const bool watched = !farther && g.player && !HumanOutOfPlay() && Living(thread, g.player) && Call(thread, kHasPedClearLosToPed, g.player, handle).Bool();
         Log("squad: %s is wedged at (%.1f, %.1f, %.1f) and %s the walk map point %.1f m away%s", member.name, here.x, here.y, here.z,
             watched ? "walks to" : "is set on", Between(here, to), farther ? " (the last one, nearer by, did not help)" : watched ? " (the human can see it)" : "");
-        Call(thread, kClearPedTasksImmediately, handle);
+        ClearNow(thread, handle);
         if (watched) Call(thread, kTaskGoStraightToCoord, handle, to.x, to.y, to.z, kSlowPace, 5000);
         else SetBodyAt(thread, handle, to, (int)member.slot);
         if (watched) member.holdUntil = now + kStepAsideMs, member.holdWhy = "kStepAsideMs";
@@ -3261,7 +3270,7 @@ bool Unstick(void* thread, Member& member, uint32_t handle, bool onRoute, unsign
                 Call(thread, kGetPedSpeed, handle).Float());
     }
     if (frozen && !LabOption("oldfreeze")) {
-        Call(thread, kClearPedTasksImmediately, handle);
+        ClearNow(thread, handle);
         Call(thread, kSetPedToRagdoll, handle, kFrozenFallMs, kFrozenFallMs, 0, 0, 0, 0, 0);
         ++g.frozenFalls;
         Log("squad: %s is frozen where it was put back and is knocked down to free it (%d so far)", member.name, g.frozenFalls);
@@ -3276,7 +3285,7 @@ bool Unstick(void* thread, Member& member, uint32_t handle, bool onRoute, unsign
     }
     // Whatever the body is caught in is cut off (one stood "getting up" for minutes after a knock-down). Then it is
     // put where its body appeared, or, for a body taken over from an earlier build, where any body appeared.
-    Call(thread, kClearPedTasksImmediately, handle);
+    ClearNow(thread, handle);
     const Spot* to = member.spawnKnown ? &member.spawnSpot : g.placeCount ? &g.places[Dice(g.placeCount)] : nullptr;
     Log("squad: %s was stuck at (%.1f, %.1f, %.1f) and is %s", member.name, here.x, here.y, here.z,
         to ? "put back where a body appeared" : "freed from what it was doing");
@@ -3880,7 +3889,7 @@ bool Floored(void* thread, Member& member, uint32_t handle, unsigned long now) {
     if (!to) return false;
     Log("squad: %s %s at (%.1f, %.1f, %.1f) and is set on (%.1f, %.1f, %.1f), %s", member.name, why, at.x, at.y, at.z, to->x, to->y, to->z,
         walked >= 0 ? "a walked place near where it stood" : "where bodies appear and the map has floor");
-    Call(thread, kClearPedTasksImmediately, handle);
+    ClearNow(thread, handle);
     SetBodyAt(thread, handle, *to, (int)member.slot);
     member.routeCount = 0;
     member.doing = Doing::Nothing;
@@ -3904,7 +3913,7 @@ bool EndStuckBody(void* thread, Member& member, uint32_t handle, int tries, cons
     const int health = Call(thread, kGetPedHealth, handle).Int();
     Log("squad: %s %s after %d tries and is past freeing: its body is ended so that it comes back (health %d)", member.name, how, tries, health);
     ++g.stuckBodiesEnded;
-    Call(thread, kClearPedTasksImmediately, handle);
+    ClearNow(thread, handle);
     Call(thread, kApplyDamageToPed, handle, std::max(health, 1), 0);
     member.airTries = member.frozenTries = 0;
     member.airSince = member.frozenAt = 0;
@@ -3940,7 +3949,7 @@ bool Hangs(void* thread, Member& member, uint32_t handle, unsigned long now) {
     member.hangSpot = at, member.hangAt = now;
     if (member.airTries >= kHangTriesMost && EndStuckBody(thread, member, handle, member.airTries, "hangs in the air")) return true;
     const int kind = member.airTries++ % 3;
-    Call(thread, kClearPedTasksImmediately, handle);
+    ClearNow(thread, handle);
     if (kind == 0) Call(thread, kSetPedCoordsNoOffset, handle, at.x, at.y, at.z + kHangDrop);
     else if (kind == 1) Call(thread, kTaskJump, handle, true);
     else Call(thread, kSetPedToRagdoll, handle, kFrozenFallMs, kFrozenFallMs, 0, 0, 0, 0, 0);
@@ -3975,7 +3984,7 @@ bool Frozen(void* thread, Member& member, uint32_t handle, const Spot& here, uns
     if (member.frozenTries >= kFrozenTriesMost && EndStuckBody(thread, member, handle, member.frozenTries, "takes no orders on its fight legs")) return true;
     const int kind = member.frozenTries++ % 2;
     member.frozenAt = now, member.frozenSpot = here;
-    Call(thread, kClearPedTasksImmediately, handle);
+    ClearNow(thread, handle);
     if (kind == 0 && member.weapon) Call(thread, kGiveWeaponToPedHand, handle, member.weapon->hash, kStartAmmo, 0);
     else if (kind == 1) Call(thread, kSetPedToRagdoll, handle, kFrozenFallMs, kFrozenFallMs, 0, 0, 0, 0, 0);
     if (++g.stillTries <= kFrozenLogged)
@@ -4384,7 +4393,7 @@ void NavTrialStep(void* thread, Member& member, uint32_t handle, unsigned long n
         if (farthest < 0 || Between(q.places[farthest], here) < 15.0f) return;
         const CommandResult after = Call(thread, kAreAllNavmeshRegionsLoaded);
         q.navTrialFrom = here, q.navTrialTo = q.places[farthest], q.navTrialSlot = member.slot;
-        Call(thread, kClearPedTasksImmediately, handle);
+        ClearNow(thread, handle);
         Call(thread, kTaskFollowNavMeshToCoord, handle, q.navTrialTo.x, q.navTrialTo.y, q.navTrialTo.z, 2, 20000, 0.25f, 0, 0);
         member.holdUntil = now + 8500, member.holdWhy = "8500", member.lastOrder = now;
         Log("squad: nav trial: regions loaded now: %s; %s is sent by the nav mesh from (%.1f, %.1f, %.1f) to (%.1f, %.1f, %.1f), %.0f m",
@@ -4621,7 +4630,7 @@ bool GoesNowhere(void* thread, Member& member, uint32_t handle, const Spot& here
     Log("squad: %s has got nowhere near (%.1f, %.1f, %.1f) for %lu s (%s); it starts again at (%.1f, %.1f, %.1f), where a body appeared",
         member.name, member.nowhereSpot.x, member.nowhereSpot.y, member.nowhereSpot.z, (now - member.nowhereSince) / 1000, DoingText(member),
         to->x, to->y, to->z);
-    Call(thread, kClearPedTasksImmediately, handle);
+    ClearNow(thread, handle);
     SetBodyAt(thread, handle, *to, (int)member.slot);
     if (member.target < kSlots) member.leaveAloneUntil[member.target] = now + kNowhereLeavesMs;
     member.stalls = 0;
@@ -5264,7 +5273,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         if (now - member.upSince < kGettingUpTooLongMs) return;
         const Spot at = Where(thread, handle);
         Log("squad: %s was getting up at (%.1f, %.1f, %.1f) for %lu s and is cut out of it", member.name, at.x, at.y, at.z, (now - member.upSince) / 1000);
-        Call(thread, kClearPedTasksImmediately, handle);
+        ClearNow(thread, handle);
         member.upSince = 0;
         member.upIgnoreUntil = now + kUpIgnoredMs;
         member.lastOrder = 0;
@@ -5394,7 +5403,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
             if (off > 180.0f) off = 360.0f - off;
             if (off > kNotTurned && BetweenFlat(here, to) > kAtPoint) {
                 Log("squad: ... it has not even turned that way: it does not answer orders and is cut out of what it is doing");
-                Call(thread, kClearPedTasksImmediately, handle);
+                ClearNow(thread, handle);
                 member.standSince = now;
                 member.lastOrder = 0;
                 member.routeLeg = -1;

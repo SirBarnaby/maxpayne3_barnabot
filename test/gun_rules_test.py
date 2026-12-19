@@ -45,6 +45,7 @@ HEADING_ALLOWED = {
     ("bridge.cpp", "ResurrectHandler"): "a living bot's body put at the spawn point the mode script chose",
     ("squad.cpp", "Watch"): "the lab's watch, which moves the human's fighter (lab games only)",
     ("cover.inc", "ShowFrom"): "the lab's showcase pictures, which move the human's fighter beside a bot (lab games only)",
+    ("squad.cpp", "ClearNow"): "the heading the body had, put back after the game's clear turned it to one of its own in no time",
     ("mind.inc", "TurnStep"): "a bot hit from behind turns toward the shooter at most FAST_TURN_MOST degrees a second, never in no time",
 }
 FAST_TURN_MOST = 540.0       # degrees a second: a quick mouse turn (180 in a third of a second), not a turn in no time

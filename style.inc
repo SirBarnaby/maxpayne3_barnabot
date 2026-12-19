@@ -323,7 +323,7 @@ void PadLegs(void* thread, Member& member, uint32_t handle, unsigned long now) {
             Log("style: %s (%s) is still in a fight while it %s: the pad moves it", member.name, kStyleNames[s], st.why);
         }
         if (++st.padStalls >= kPadStallsMost) {
-            Call(thread, kClearPedTasksImmediately, handle);
+            ClearNow(thread, handle);
             st.padStalls = 0;
             ++g.st.unstuck[s];
             Log("style: %s (%s) did not move for %d orders in a row: its task is cleared", member.name, kStyleNames[s], kPadStallsMost);

@@ -215,7 +215,7 @@ void DrillShot(const char* suffix) {
 // gets a fresh life there (NewBody), the mark stands frozen.
 void DrillSetDown(void* thread, Member& member, uint32_t handle, const Spot& at, bool fresh, unsigned long now) {
     Call(thread, kFreezePedPosition, handle, 0);
-    Call(thread, kClearPedTasksImmediately, handle);
+    ClearNow(thread, handle);
     Call(thread, kRequestCollisionAtCoord, at.x, at.y, at.z);
     SetBodyAt(thread, handle, at, (int)member.slot);
     Call(thread, kSetPedHealth, handle, 300, 0);
