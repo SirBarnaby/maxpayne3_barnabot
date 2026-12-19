@@ -61,6 +61,8 @@ bool FacesFor(void* thread, uint32_t handle, const Spot& from, const Spot& to, i
 class GunAim;
 GunAim GunOn(void* thread, Member& member, uint32_t handle, const Spot& from, const Spot& to, unsigned long now);
 bool GunShot(void* thread, Member& member, const GunAim& gun, const Spot* aims, int count, int damage, float height, unsigned long now);
+float CoverGunSide(const Member& member);  // (cover.inc)
+const float kBlindGunAhead = 0.3f;         // a blindfire clip's gun, this far in front of the body (out past its cover's edge)
 
 // A bot's gun as GunOn found it: where the body stands, the way it faces, and how far that is off the place the shot
 // is for. Only GunOn makes one, and only GunShot reads the body's place and heading in it.
@@ -110,6 +112,15 @@ bool GunShot(void* thread, Member& member, const GunAim& gun, const Spot* aims, 
     if (count <= 0 || !member.weapon || !(MindOff(gun.heading, HeadingTo(gun.from, aims[0])) <= kGunCone)) return false;
     Spot muzzle{0.0f, 0.0f, gun.from.z + (height > 0 ? height : member.tk.crouched ? kGunUpCrouched : kGunUp)};
     LookPoint(gun.heading, gun.from.x, gun.from.y, &muzzle.x, &muzzle.y, kGunAhead);
+    // (Fired blind from a cover pose: the shots leave from the clip's gun, out past the cover's edge on the pose's side,
+    // not from behind the wall. q01-p014a: 4 of 4 blind bursts met the bot's own cover within 2 m, the clip's gun had
+    // a clear line.)
+    const float side = CoverGunSide(member);
+    if (side != 0.0f) {
+        const float a = gun.heading * 0.01745329f;
+        muzzle.x += std::cos(a) * side + std::sin(a) * (kGunAhead - kBlindGunAhead);
+        muzzle.y += std::sin(a) * side - std::cos(a) * (kGunAhead - kBlindGunAhead);
+    }
     const bool real = LabOption("realfire") || LabOption("forcefire");
     if (real && !member.mi.realFireAt) {
         Mind& rm = member.mi;

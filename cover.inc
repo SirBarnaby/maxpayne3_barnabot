@@ -116,6 +116,14 @@ int CoverPoseAt(Member& member, CoverKind kind, const Spot& here, float heading,
     return onLeft ? kCoverLowLeft : kCoverLowRight;
 }
 
+// Where the clip holds the gun as it fires blind: kEdgeOut out to the pose's side (negative: its left), past the
+// cover's edge; 0 while it does not fire blind from a pose (GunShot).
+float CoverGunSide(const Member& member) {
+    const Kit& kit = member.tk;
+    if (!kit.blindUntil || !kit.coverPose) return 0.0f;
+    return kit.coverPose == kCoverLowLeft || kit.coverPose == kCoverHighLeft ? -kEdgeOut : kEdgeOut;
+}
+
 // At its hiding place, still standing: which pose the place calls for. A player's cover pose is taken right against
 // the wall: a place out of sight with its wall farther than kWallSnug is stepped up to first (once; true while it
 // steps), and with no wall within kWallLooks it takes no pose (only the crouch). (r375c: the pictures showed bots in

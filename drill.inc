@@ -425,6 +425,11 @@ void DrillBlind(void* thread, const Member& member, uint32_t handle, const Spot&
     const float up = CoverGunUp(member) > 0 ? CoverGunUp(member) : kit.crouched ? kGunUpCrouched : kGunUp;
     Spot muzzle{0.0f, 0.0f, here.z + up};
     LookPoint(heading, here.x, here.y, &muzzle.x, &muzzle.y, kGunAhead);
+    {  // (GunShot's own muzzle for blindfire: the clip's gun)
+        const float side = CoverGunSide(member), a = heading / 57.29578f;
+        muzzle.x += std::cos(a) * side + std::sin(a) * (kGunAhead - kBlindGunAhead);
+        muzzle.y += std::sin(a) * side - std::cos(a) * (kGunAhead - kBlindGunAhead);
+    }
     // (The clip's gun: out past the cover's edge on the pose's side, low or high. The low clips are edge clips too,
     // "edgebfire_<side>_low": round the end of a low wall, not over its top.)
     const bool low = kit.coverPose == kCoverLowLeft || kit.coverPose == kCoverLowRight;
