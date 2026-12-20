@@ -174,6 +174,28 @@ int main() {
     Check(NavShutNear(Spot{5.1f, 2.0f, 1.0f}, 0.3f, 302000, 5000) == 0, "... once");
     Check(NavOpen(folder, 99, why) && !NavShutNow(8, 7, 301000), "a new match starts with every link in");
 
+    // A link a bot could not get along costs more from then on, in later matches too (the level's stops file).
+    std::remove("kexnavtest/level99.stops");
+    Check(NavStopsOpen(folder, 99) == 0, "no stops file yet");
+    costs = NavCosts{};
+    costs.open = 0;
+    NavStopped(7, 6);
+    const auto takes = [&](int a, int b) {
+        for (int i = 0; i + 1 < count; ++i) if (route[i] == a && route[i + 1] == b) return true;
+        return false;
+    };
+    count = NavRoute(Spot{0.0f, 2.0f, 1.0f}, Spot{8.0f, 2.0f, 1.0f}, costs, route, 64);
+    Check(count > 0 && !takes(6, 7), "a route goes round a link a bot was stopped on (either way)");
+    Check(NavOpen(folder, 99, why) && NavStopsOpen(folder, 99) == 2, "the next match reads its stops back, both ways");
+    count = NavRoute(Spot{0.0f, 2.0f, 1.0f}, Spot{8.0f, 2.0f, 1.0f}, costs, route, 64);
+    Check(count > 0 && !takes(6, 7), "... and goes round it again");
+    costs.stopped = 0;
+    count = NavRoute(Spot{0.0f, 2.0f, 1.0f}, Spot{8.0f, 2.0f, 1.0f}, costs, route, 64);
+    Check(count == 5, "... which it would not without the cost");
+    NavClose();
+    std::remove("kexnavtest/level99.stops");
+    Check(NavOpen(folder, 99, why), "the test level reads again");
+
     // Vaults and stairs.
     Spot via{};
     Check(NavLinkKind(4, 15, &via) == kNavVaultLink && std::fabs(via.x - 9.0f) < 1e-4f && std::fabs(via.z - 0.9f) < 1e-4f, "a vault and where it crosses");

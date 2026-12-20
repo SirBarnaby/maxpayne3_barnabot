@@ -2790,6 +2790,9 @@ void DropLink(Member& member, const Spot& here, unsigned long now) {
         if (!onLink || cutCorner) return;
         // The first time a while: the bot steps aside, to the side with room, and goes on point by point (Unstick).
         // A link is left out only when that did not help: on 2026-12-05 the owner's matches left 106 links out.
+        // (Each stop on the link counts for later routes, the one it steps aside from too: q24 learned 1 link in a
+        // run from the second stops alone, 8 bots' stops stepped aside from.)
+        NavStopped(a, b);
         if (!member.asideAt || now - member.asideAt > kAsideForgetMs) {
             member.asideDue = true;
             return;
@@ -6496,6 +6499,7 @@ void SquadWork(void* thread, unsigned long now) {
         BridgeMatchOver();
         WalkMapSave();
         CoverMapSave();
+        NavStopsSave();
         RecordsSave();
         ProfileSave();
         MatchMeEnd();
@@ -6579,6 +6583,7 @@ void SquadWork(void* thread, unsigned long now) {
         LogicFolder(L"walk", folder);
         WalkMapOpen(folder, g.level);
         CoverMapOpen(folder, g.level);
+        if (NavReady()) Log("squad: nav stops of level %d: %d link(s) bots could not get along in earlier matches cost more", g.level, NavStopsOpen(folder, g.level));
         SpectateLeftover();
         BrainMatchStart();
         if (WalkMapPutBack()) Log("squad: walk map: %d level link(s) that bots had taken out one way are put back (older file)", WalkMapPutBack());
@@ -6718,6 +6723,7 @@ void SquadWork(void* thread, unsigned long now) {
         PerfScope saveScope(PerfPart::WalkSave);
         WalkMapSave();
         CoverMapSave();
+        NavStopsSave();
         RecordsSave();
         ProfileSave();
         Log("squad: walk map of level %d: %d point(s), %d link(s)", g.level, WalkMapPoints(), WalkMapLinks());

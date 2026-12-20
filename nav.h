@@ -54,6 +54,7 @@ struct NavCosts {
     float vault = 1.0f;             // a vault, on top of its length (the time it takes; players vault freely); below 0: no vaults
     float guessed = 1.0f;           // a link fighters walked that the survey cannot tell, times its length
     float tight = 1.0f;             // a link that runs beside a wall (its room), per metre; a third of it with a little more room
+    float stopped = 8.0f;           // each time a bot could not get along the link, this match or before (NavStopped; at most 3)
     const Spot* threats = nullptr;  // where enemies are known or thought to be
     int threatCount = 0;
     unsigned long now = 0;          // for links left out a while (NavShut)
@@ -74,6 +75,14 @@ float NavLinkRoom(int a, int b);
 // keeps its time.
 unsigned long NavShut(int a, int b, unsigned long now, unsigned long forMs);
 bool NavShutNow(int a, int b, unsigned long now);
+// A bot was stopped on the link (it steps aside the first time, the link is left out a while the next): both ways cost
+// NavCosts::stopped more in routes, for each such stop up to three, from now on and in later matches on the level (the
+// stops file NavStopsOpen reads and NavStopsSave writes; NavClose saves it). What the survey cannot see, a fence or a
+// prop, stops bots at the same link match after match (q01-q15: one link on level 40 in 5 of 11 drill runs).
+void NavStopped(int a, int b);
+// The level's stops file in `folder` (level<N>.stops), after NavOpen: how many links it had stops for.
+int NavStopsOpen(const wchar_t* folder, int level);
+void NavStopsSave();
 // Leaves out as NavShut every link whose line passes within `within` m of `at` (on the flat, on the floor of a body
 // there): what stopped a bot at a place stops a route along any of them. Returns how many links it left out (both ways
 // count once).
