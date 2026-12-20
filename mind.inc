@@ -1032,7 +1032,7 @@ const unsigned long kTurnLookMs = 600, kTurnWatchMs = 1500;
 // 2026-12-04, was a turn in no time; on 2026-12-10 the owner allowed this fast, visible turn as the default). Lab word
 // slowturn: as before (the game's own turn pace only). The body is turned toward the shooter at most kFastTurnDegPerS, a
 // step each MindFrame look (at most kFastTurnStepMs of it), the last of the way slower; never mid-dive, mid-climb,
-// knocked over or getting up. The only place a fight sets a body's heading (gun_rules_test).
+// knocked over or getting up. With TurnLimit below, the only places a fight sets a body's heading (gun_rules_test).
 const float kFastTurnDegPerS = 450.0f;
 const unsigned long kFastTurnStepMs = 50;
 void TurnStep(void* thread, Member& member, uint32_t handle, const Spot& here, const Spot& there, unsigned long now) {
@@ -1052,6 +1052,42 @@ void TurnStep(void* thread, Member& member, uint32_t handle, const Spot& here, c
     Call(thread, kSetPedHeading, handle, facing.Float() + turn);
     ++g.mi.turnSteps;
     ++mi.turnWatchSteps, mi.turnWatchTurned += std::fabs(turn);
+}
+
+// A fighting body never turns faster than kTurnMostDegPerS from one frame to the next. The game's own aiming and moving
+// tasks swing a body round in no time (the drill's turn sensor, level 40: 4 to 11 spins of 1200-2900 deg/s a run, in
+// fights, 0.5-2.7 s after the last order, q13-q15; the owner's "when they turn really quickly, their arms get broken"):
+// the way it faced last frame plus the most it may turn in the time between is put back. Not mid-dive, mid-climb, in a
+// cover pose, a vault, knocked over or getting up (their clips turn it), nor after a gap of over kTurnLimitGapMs.
+const float kTurnMostDegPerS = 720.0f;
+const unsigned long kTurnLimitGapMs = 100;
+// (Looked at no more often than this: the frame calls come several to a game frame, with TurnStep's own step between
+// two of them in the same millisecond; q18 held 20 of those 7 deg steps back and its bodies lagged their aim.)
+const unsigned long kTurnLimitEveryMs = 30;
+void TurnLimit(void* thread, Member& member, uint32_t handle, unsigned long now) {
+    Mind& mi = member.mi;
+    if (mi.limitAt && now - mi.limitAt < kTurnLimitEveryMs) return;
+    const CommandResult facing = Call(thread, kGetPedHeading, handle);
+    if (!facing.ok || !std::isfinite(facing.Float())) {
+        mi.limitAt = 0;
+        return;
+    }
+    const unsigned long since = mi.limitAt ? now - mi.limitAt : kTurnLimitGapMs + 1;
+    const float was = mi.limitHeading;
+    mi.limitAt = now ? now : 1, mi.limitHeading = facing.Float();
+    if (since > kTurnLimitGapMs || member.tk.diveStep != kDiveNone || member.tk.coverPose || member.carryUntil || member.vaultAt || ClimbTurning(member, now)) {
+        return;
+    }
+    const float turned = std::fmod(facing.Float() - was + 540.0f, 360.0f) - 180.0f;  // (-180 to 180)
+    const float most = kTurnMostDegPerS * (float)since / 1000.0f;
+    // (The game asked only for a turn held back: nearly every look ends before these two.)
+    if (std::fabs(turned) <= most + 1.0f || Call(thread, kIsPedRagdoll, handle, 0).Bool() || Call(thread, kIsPedGettingUp, handle).Bool()) return;
+    mi.limitHeading = was + (turned > 0 ? most : -most);
+    Call(thread, kSetPedHeading, handle, mi.limitHeading);
+    if (++g.mi.turnLimits <= 20) {
+        Log("squad: %s was turned %.0f deg in %lu ms (%.0f deg/s) while %s: held to %.0f deg/s", member.name, std::fabs(turned), since,
+            std::fabs(turned) * 1000.0f / (float)since, DoingText(member), kTurnMostDegPerS);
+    }
 }
 
 void MindTurnStart(void* thread, Member& member, uint32_t handle, uint32_t who, unsigned long now) {
@@ -1603,6 +1639,7 @@ void MindSummary() {
         Log("squad: mind: %d hit(s) from more than %.0f degrees off its facing: %.0f degrees off on average at the hit, %.0f degrees %lu ms later; "
             "%d fast turn step(s)", m.turnHits, kTurnWatchFrom, m.turnFromSum / (float)m.turnHits, m.turnLaterSum / (float)m.turnHits, kTurnLookMs, m.turnSteps);
     }
+    if (m.turnLimits) Log("squad: mind: %d frame(s) a fighting body was turned faster than %.0f deg/s and held back", m.turnLimits, kTurnMostDegPerS);
     if (g.tk.rolls || m.rollsNotFacing || m.divesNotFacing || m.throwsNotFacing) {
         Log("squad: mind: %d roll(s) out of the line of fire, %d of them right after a kill, the rest just after a hit; given up because the body did "
             "not face the right way: %d roll(s), %d dive(s), %d throw(s) (%d time(s) turned to its opponent to throw)", g.tk.rolls, g.tk.killRolls,

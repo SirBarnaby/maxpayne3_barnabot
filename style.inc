@@ -409,6 +409,7 @@ void StyleFrame(void* thread, unsigned long now) {
         const uint32_t handle = BridgeSlotHandle(member.slot);
         if (!handle || !Living(thread, handle)) continue;
         if (st.style == kArchPlayer) PlayerFrame(thread, member, handle, now);
+        TurnLimit(thread, member, handle, now);
         PadGun(thread, member, handle, now);
         if (now - st.frameAt < kPadEveryMs && now >= st.frameAt) continue;
         st.frameAt = now;

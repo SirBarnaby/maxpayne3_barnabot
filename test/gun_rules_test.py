@@ -48,6 +48,7 @@ HEADING_ALLOWED = {
     ("drill.inc", "DrillCoverTick"): "the lab's drill sets the subject down at a cover place facing the mark (lab games only)",
     ("squad.cpp", "ClearNow"): "the heading the body had, put back after the game's clear turned it to one of its own in no time",
     ("squad.cpp", "PlaceBody"): "the heading the body had, put back after the game's move by hand turned it to one of its own in no time",
+    ("mind.inc", "TurnLimit"): "a fighting body held to its turn of the frame before plus at most TURN_MOST degrees a second (the game's tasks swung it round in no time)",
     ("mind.inc", "TurnStep"): "a bot hit from behind turns toward the shooter at most FAST_TURN_MOST degrees a second, never in no time",
 }
 FAST_TURN_MOST = 540.0       # degrees a second: a quick mouse turn (180 in a third of a second), not a turn in no time
