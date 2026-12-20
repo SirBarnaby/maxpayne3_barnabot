@@ -193,14 +193,6 @@ void PadOrderMove(void* thread, Member& member, uint32_t handle, const Spot& her
 // cover 6 s later and pressed there again.
 const float kPadLinkNear = 1.0f;
 void PadLinkStalled(StyleState& st, const Spot& here, unsigned long now) {
-    if (LabOption("drill") && st.wantByPlace && g.st.stallsTold++ < 40) {
-        const bool on = st.pathNext >= 1 && st.pathNext < st.pathCount;
-        const Spot from = on ? NavSpot(st.path[st.pathNext - 1]) : Spot{}, to = on ? NavSpot(st.path[st.pathNext]) : Spot{};
-        Log("style: lab: a stall at (%.1f, %.1f, %.1f) on its way to (%.1f, %.1f, %.1f): way point %d of %d, link (%.1f, %.1f, %.1f) > (%.1f, %.1f, %.1f) "
-            "kind %d, %.1f m off it, stall %d there", here.x, here.y, here.z, st.wantPlace.x, st.wantPlace.y, st.wantPlace.z, st.pathNext, st.pathCount,
-            from.x, from.y, from.z, to.x, to.y, to.z, on ? NavLinkKind(st.path[st.pathNext - 1], st.path[st.pathNext], nullptr) : -1,
-            on ? OffLine(here, from, to) : -1.0f, st.linkStallsAt == st.pathNext ? st.linkStalls + 1 : 1);
-    }
     if (!st.wantByPlace || st.pathNext < 1 || st.pathNext >= st.pathCount) return;
     if (st.linkStallsAt != st.pathNext) st.linkStallsAt = st.pathNext, st.linkStalls = 0;
     const int a = st.path[st.pathNext - 1], b = st.path[st.pathNext];

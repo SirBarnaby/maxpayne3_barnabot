@@ -118,7 +118,6 @@ struct StyleMatch {
     int thoughts[kStyleCount] = {}, orders[kStyleCount] = {}, stands[kStyleCount] = {};
     int shots[kStyleCount] = {}, stalls[kStyleCount] = {}, unstuck[kStyleCount] = {};
     int linksStalled = 0;  // way links a fighting body stalled on twice (PadLinkStalled)
-    int stallsTold = 0;    // (lab: the drill's stall lines)
     int leftStill[kStyleCount] = {};  // the pad moved a body its style had left still in a fight (rule H2)
     int melee[kStyleCount] = {}, grenades[kStyleCount] = {}, rolls[kStyleCount] = {}, dives[kStyleCount] = {};
     int spots = 0, spotsCover = 0, pops = 0;           // style 2
