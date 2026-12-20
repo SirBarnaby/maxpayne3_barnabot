@@ -1157,8 +1157,16 @@ bool Living(void* thread, uint32_t handle) {
 
 // Sets a body down elsewhere. Its walk map trail (`walker`: its slot, the human's 0) ends there: the way from where it
 // was is no walk (hops taken for walks made links into walls).
+// A body moved by hand keeps the way it faced: the game's own move turns it to one fixed heading (147 on map 40) in no
+// time (the drill's turn sensor: 4 of 4 bodies set on a walk map point spun at 1000-2400 deg/s, q02/q025).
+void PlaceBody(void* thread, uint32_t handle, float x, float y, float z) {
+    const float heading = Call(thread, kGetPedHeading, handle).Float();
+    Call(thread, kSetPedCoordsNoOffset, handle, x, y, z);
+    if (std::isfinite(heading)) Call(thread, kSetPedHeading, handle, heading);
+}
+
 void SetBodyAt(void* thread, uint32_t handle, const Spot& to, int walker) {
-    Call(thread, kSetPedCoordsNoOffset, handle, to.x, to.y, to.z);
+    PlaceBody(thread, handle, to.x, to.y, to.z);
     WalkMapLost(walker);
 }
 
@@ -3067,7 +3075,7 @@ void CarryFrame(void* thread, unsigned long now) {
         const Spot& a = member.carryFrom;
         const Spot& b = member.carryTo;
         const float lift = kNavVaultLift * std::sin(t * std::numbers::pi_v<float>);
-        Call(thread, kSetPedCoordsNoOffset, handle, a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t + lift);
+        PlaceBody(thread, handle, a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t + lift);
         if (t >= 1.0f) {
             member.carryUntil = 0;
             if (member.routeNext < member.routeCount && member.route[member.routeNext] == member.carryPoint) ++member.routeNext;
@@ -3950,7 +3958,7 @@ bool Hangs(void* thread, Member& member, uint32_t handle, unsigned long now) {
     if (member.airTries >= kHangTriesMost && EndStuckBody(thread, member, handle, member.airTries, "hangs in the air")) return true;
     const int kind = member.airTries++ % 3;
     ClearNow(thread, handle);
-    if (kind == 0) Call(thread, kSetPedCoordsNoOffset, handle, at.x, at.y, at.z + kHangDrop);
+    if (kind == 0) PlaceBody(thread, handle, at.x, at.y, at.z + kHangDrop);
     else if (kind == 1) Call(thread, kTaskJump, handle, true);
     else Call(thread, kSetPedToRagdoll, handle, kFrozenFallMs, kFrozenFallMs, 0, 0, 0, 0, 0);
     ++g.hangTries;
@@ -5215,7 +5223,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     PerfSlowScope slowScope(kSlowThinkMs, "think", member.name);
     if (member.vaultAt && now >= member.vaultAt) {
         member.vaultAt = 0;
-        Call(thread, kSetPedCoordsNoOffset, handle, member.vaultTo.x, member.vaultTo.y, member.vaultTo.z);
+        PlaceBody(thread, handle, member.vaultTo.x, member.vaultTo.y, member.vaultTo.z);
         member.standSpot = member.stillSpot = member.vaultTo;
         member.standSince = member.stillSince = member.movedAt = now;
     }
@@ -5263,7 +5271,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         Call(thread, kReviveInjuredPed, handle);
         Call(thread, kSetPedHealth, handle, kFullHealth, 0);
         member.health = kFullHealth;
-        Call(thread, kSetPedCoordsNoOffset, handle, lies.x, lies.y, lies.z + 1.0f);
+        PlaceBody(thread, handle, lies.x, lies.y, lies.z + 1.0f);
         member.movedAt = now;
     }
     member.lyingSince = 0;
