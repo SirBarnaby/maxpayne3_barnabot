@@ -207,6 +207,9 @@ void PadLinkStalled(StyleState& st, const Spot& here, unsigned long now) {
     if (++st.linkStalls != 2 || OffLine(here, NavSpot(a), NavSpot(b)) > kPadLinkNear) return;
     NavStopped(a, b);
     NavShut(a, b, now, kNavShutMs);
+    // (The rest of the way went on through that link: straight for the place from here, round what is in the way;
+    // q34 drill 09 stalled 4 times more on a link already left out.)
+    st.pathCount = st.pathNext, st.linkShutAt = now ? now : 1;
     if (++g.st.linksStalled <= 20) {
         const Spot from = NavSpot(a), to = NavSpot(b);
         Log("style: a body stalled twice on its way's link from (%.1f, %.1f, %.1f) to (%.1f, %.1f, %.1f): left out of ways and routes for %lu s",

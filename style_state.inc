@@ -63,6 +63,7 @@ struct StyleState {
     int padSide = 1;              // the side it tries first round what stands in its way
     int padStalls = 0;            // orders in a row that moved the body nowhere
     int linkStalls = 0, linkStallsAt = -1;  // stalls on the way to path point linkStallsAt (PadLinkStalled)
+    unsigned long linkShutAt = 0;  // when PadLinkStalled last left its way's link out
     unsigned long stillSince = 0; // the body under kPadStill since then in a fight (0: it moves)
     unsigned long forcedUntil = 0;// the pad's own strafe (the body was left still) until then
     int forcedSide = 1;
