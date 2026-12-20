@@ -327,7 +327,9 @@ void DrillSummary() {
 
 // A pose, a vault, a climb, a dive, a fall: the body is not walking, whatever it touches.
 bool DrillBusy(void* thread, const Member& member, uint32_t handle, unsigned long now) {
-    return member.tk.coverPose || member.tk.diveStep != kDiveNone || member.carryUntil || member.vaultAt || ClimbTurning(member, now) ||
+    // (Settled at its cover's wall, hiding or peeking out, the body holds its place: the pad's last step there is no
+    // way it means to go. q22 drill 00 "pressed" its low wall through four peeks.)
+    return member.tk.coverPose || member.ar.hcStage >= kHcSettle || member.tk.diveStep != kDiveNone || member.carryUntil || member.vaultAt || ClimbTurning(member, now) ||
            Call(thread, kIsPedRagdoll, handle, 0).Bool() || Call(thread, kIsPedGettingUp, handle).Bool();
 }
 
