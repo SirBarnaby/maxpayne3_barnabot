@@ -74,6 +74,7 @@ const unsigned long kDrillCoverMs = 15000, kDrillCoverStepMs = 1500;
 const float kDrillCoverOffLeast = 8.0f, kDrillCoverOffMost = 16.0f;
 const int kDrillCoverTries = 400;
 const float kDrillWallUps[] = {0.7f, 0.9f, 1.1f, 1.3f, 1.5f, 1.7f};
+const float kDrillSolidUps[] = {0.25f, 0.45f, 0.65f}, kDrillSolidAsides[] = {-0.4f, -0.2f, 0.0f, 0.2f, 0.4f}, kDrillSolidPast = 0.6f;
 const unsigned long kDrillShotGapMs = 400;      // pictures this far apart at least (the plugin looks every 300 ms)
 const int kDrillRouteMost = 64;
 
@@ -606,16 +607,28 @@ void DrillCoverLook(void* thread, const Member& member, uint32_t handle, const S
     }
     const int edges = LowEdges(here, heading, wall);
     const bool open[2] = {(edges & 1) != 0, (edges & 2) != 0};
+    // (How solid it is below low cover's line: of a grid of level lines toward the mark, how many stop at it. A plastic
+    // table with chairs round it passed the map's solid rule, q11 drill 09: the numbers to set it by.)
+    int stopped = 0, lines = 0;
+    for (const float up : kDrillSolidUps) {
+        for (const float aside : kDrillSolidAsides) {
+            Spot from{0.0f, 0.0f, floor + up}, to{0.0f, 0.0f, floor + up};
+            LookPoint(heading + 90.0f, here.x, here.y, &from.x, &from.y, aside);
+            LookPoint(heading, from.x, from.y, &to.x, &to.y, wall + kDrillSolidPast);
+            ++lines;
+            if (LineRoom(from, to) < Between(from, to) - 0.05f) ++stopped;
+        }
+    }
     const Kit& kit = member.tk;
     const bool left = kit.coverPose == kCoverLowLeft || kit.coverPose == kCoverHighLeft;
     char height[48];
     if (top > 0) snprintf(height, sizeof height, "under %.1f m", top);
     else snprintf(height, sizeof height, "over %.1f m", kDrillWallUps[std::size(kDrillWallUps) - 1]);
     Log("drill: %02d cover: %s at (%.1f, %.1f, %.1f), the mark %.0f m off (the map: %s); the wall %.1f m off, its top %s over the floor; it ends on the "
-        "left: %s, on the right: %s%s",
+        "left: %s, on the right: %s%s; below 0.7 m it stops %d of %d lines",
         d.number, kCoverPoseText[kit.coverPose], here.x, here.y, here.z, Between(here, there),
         d.coverKind == CoverKind::Low ? "low" : d.coverKind == CoverKind::HighLeft ? "high, edge left" : d.coverKind == CoverKind::HighRight ? "high, edge right" : "high, both edges",
-        wall, height, open[0] ? "yes" : "no", open[1] ? "yes" : "no", open[left ? 0 : 1] ? "" : ": ITS POSE LEANS OUT WHERE THE WALL GOES ON");
+        wall, height, open[0] ? "yes" : "no", open[1] ? "yes" : "no", open[left ? 0 : 1] ? "" : ": ITS POSE LEANS OUT WHERE THE WALL GOES ON", stopped, lines);
     (void)thread, (void)handle;
 }
 
