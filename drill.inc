@@ -814,6 +814,9 @@ bool DrillWork(void* thread, Member& member, uint32_t handle, unsigned long now)
             // (Held by the drill, not stuck: two bots standing reads as the match's start to EverybodyHeld, and the
             // subject's stood check never fired while it pressed a wall, p003 drill 04, p005 drills 01 and 09.)
             member.movedAt = now;
+            // (Its gun quiet too: the pad and the leg of the last duel fired on at the subject through the next hunt,
+            // the mark "shooting" in 6 of q08's and 12 of q09's hunt looks.)
+            member.st.fight = false, member.mi.leg = kLegNone;
             return true;
         }
         // (The duel: the mark fights back where they met, unhurt; it knows where the subject is.)
