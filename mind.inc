@@ -1061,8 +1061,12 @@ void TurnStep(void* thread, Member& member, uint32_t handle, const Spot& here, c
 // cover pose, knocked over or getting up (their clips turn it), nor after a gap of over kTurnLimitGapMs.
 const float kTurnMostDegPerS = 720.0f;
 const unsigned long kTurnLimitGapMs = 100;
+// (Looked at no more often than this: the frame calls come several to a game frame, with TurnStep's own step between
+// two of them in the same millisecond; q18 held 20 of those 7 deg steps back and its bodies lagged their aim.)
+const unsigned long kTurnLimitEveryMs = 30;
 void TurnLimit(void* thread, Member& member, uint32_t handle, unsigned long now) {
     Mind& mi = member.mi;
+    if (mi.limitAt && now - mi.limitAt < kTurnLimitEveryMs) return;
     const CommandResult facing = Call(thread, kGetPedHeading, handle);
     if (!facing.ok || !std::isfinite(facing.Float())) {
         mi.limitAt = 0;
