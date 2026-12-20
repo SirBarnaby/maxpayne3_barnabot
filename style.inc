@@ -145,6 +145,20 @@ bool PadFree(void* thread, const Member& member, uint32_t handle, unsigned long 
     return !Call(thread, kIsPedRagdoll, handle, 0).Bool() && !Call(thread, kIsPedGettingUp, handle).Bool();
 }
 
+// Floor at `place`, and a knee-high line to it from the body (each kPadKnee over its floor) clear of the level: the
+// game's sight test below runs from the eyes and passes over a low wall or a rail, which the body then pressed against
+// (q26 level 41: 14 presses on the pad's steps; drill 03 8.5 s at a knee-high wall 0.4 m off). The line follows the
+// floor's rise, so stairs and ramps stay open. Probe not usable: as HasFloor.
+const float kPadKnee = 0.45f;
+bool PadStepClear(const Spot& here, const Spot& place) {
+    float ground = place.z - kNavBody;
+    const int found = GroundUnder(place.x, place.y, place.z + kProbeFrom, &ground);
+    if (found == 0 || (found > 0 && ground <= place.z - kFloorWithin)) return false;
+    const float from[3] = {here.x, here.y, here.z - kNavBody + kPadKnee}, to[3] = {place.x, place.y, ground + kPadKnee};
+    LineHit hit;
+    return LineProbe(from, to, kProbeLevel, &hit) != 1;
+}
+
 // A point `far` ahead along (x, y) with floor and nothing in the way, or the nearest way round (turned up to 125
 // degrees, `side` first). The way it found into (x, y).
 bool PadCarrot(void* thread, uint32_t handle, const Spot& here, float* x, float* y, float far, int side, Spot* to) {
@@ -155,7 +169,7 @@ bool PadCarrot(void* thread, uint32_t handle, const Spot& here, float* x, float*
         Spot place{here.x + wx * far, here.y + wy * far, here.z};
         const int point = NavReady() ? NavPointAt(place, 1.5f) : -1;
         if (point >= 0) place.z = NavSpot(point).z;
-        if (!HasFloor(place) || !Call(thread, kHasPedClearLosToSphere, handle, place.x, place.y, place.z, 0.5f).Bool()) continue;
+        if (!PadStepClear(here, place) || !Call(thread, kHasPedClearLosToSphere, handle, place.x, place.y, place.z, 0.5f).Bool()) continue;
         *x = wx, *y = wy, *to = place;
         return true;
     }
