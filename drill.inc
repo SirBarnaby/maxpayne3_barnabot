@@ -371,6 +371,24 @@ float DrillWall(const Spot& here, float x, float y, float up, float turn) {
     return BetweenFlat(here, Spot{hit.x, hit.y, hit.z});
 }
 
+// Lab: which of the probe's test bits meet something at the knee the way it presses or stands, from just past its own
+// body: the level probe (kProbeLevel) does not see props, and q27's pictures showed bodies stopped at a gate leaf,
+// train seats, chairs and a potted plant.
+void DrillTypes(int number, const Spot& here, float x, float y) {
+    const float up = here.z + kDrillKnee, start = 0.25f, reach = 1.2f;
+    const float from[3] = {here.x + x * start, here.y + y * start, up}, to[3] = {here.x + x * reach, here.y + y * reach, up};
+    char out[400];
+    size_t used = 0;
+    out[0] = 0;
+    for (int bit = 0; bit < 16 && used + 32 < sizeof out; ++bit) {
+        LineHit hit;
+        if (LineProbe(from, to, 1u << bit, &hit) != 1) continue;
+        used += (size_t)snprintf(out + used, sizeof out - used, " %u:%.2f/%08X", 1u << bit, BetweenFlat(here, Spot{hit.x, hit.y, hit.z}), hit.what);
+    }
+    Log("drill: %02d probe bits that meet something at the knee %.2f-%.1f m the way %.0f:%s", number, start, reach, HeadingTo(here, Spot{here.x + x, here.y + y, here.z}),
+        used ? out : " none");
+}
+
 // What the subject was doing at a press or a long stall, for the log: what it is about, the way it goes (the pad's
 // fight step, or the route point it goes for with the kind of link and the room beside it).
 void DrillNote(void* thread, const Member& member, uint32_t handle, const Spot& here, unsigned long now, char* out, size_t size) {
@@ -495,6 +513,8 @@ void DrillFrame(void* thread, unsigned long now) {
             char note[560];
             DrillNote(thread, member, handle, here, now, note, sizeof note);
             Log("drill: %02d stands %.1f s at (%.1f, %.1f, %.1f) meaning to go: %s", d.number, (float)(now - d.stillAt) / 1000.0f, here.x, here.y, here.z, note);
+            float wx = 0, wy = 0;
+            if (DrillWay(thread, member, handle, here, moved, dx, dy, &wx, &wy)) DrillTypes(d.number, here, wx, wy);
         }
         // Touches: the game's probe the way it goes, at knee and chest height, and at the knee 40 degrees either side.
         float x = 0, y = 0;
@@ -512,6 +532,7 @@ void DrillFrame(void* thread, unsigned long now) {
                 DrillNote(thread, member, handle, here, now, note, sizeof note);
                 Log("drill: %02d presses at (%.1f, %.1f, %.1f), the way %.0f, a wall %.1f m off at the knee, %.1f m at the chest: %s", d.number, here.x, here.y,
                     here.z, HeadingTo(here, Spot{here.x + x, here.y + y, here.z}), DrillWall(here, x, y, kDrillKnee, 0.0f), DrillWall(here, x, y, kDrillChest, 0.0f), note);
+                DrillTypes(d.number, here, x, y);
             }
             if (s.pressRun > s.worstPress) s.worstPress = s.pressRun, s.worstAt = here;
         } else {
