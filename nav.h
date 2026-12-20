@@ -75,7 +75,7 @@ float NavLinkRoom(int a, int b);
 // keeps its time.
 unsigned long NavShut(int a, int b, unsigned long now, unsigned long forMs);
 bool NavShutNow(int a, int b, unsigned long now);
-// A bot could not get along the link, though it stepped aside and went on point by point: both ways cost
+// A bot was stopped on the link (it steps aside the first time, the link is left out a while the next): both ways cost
 // NavCosts::stopped more in routes, for each such stop up to three, from now on and in later matches on the level (the
 // stops file NavStopsOpen reads and NavStopsSave writes; NavClose saves it). What the survey cannot see, a fence or a
 // prop, stops bots at the same link match after match (q01-q15: one link on level 40 in 5 of 11 drill runs).

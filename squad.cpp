@@ -2788,6 +2788,9 @@ void DropLink(Member& member, const Spot& here, unsigned long now) {
         if (!onLink || cutCorner) return;
         // The first time a while: the bot steps aside, to the side with room, and goes on point by point (Unstick).
         // A link is left out only when that did not help: on 2026-12-05 the owner's matches left 106 links out.
+        // (Each stop on the link counts for later routes, the one it steps aside from too: q24 learned 1 link in a
+        // run from the second stops alone, 8 bots' stops stepped aside from.)
+        NavStopped(a, b);
         if (!member.asideAt || now - member.asideAt > kAsideForgetMs) {
             member.asideDue = true;
             return;
@@ -2797,7 +2800,6 @@ void DropLink(Member& member, const Spot& here, unsigned long now) {
         const float length = std::sqrt(dx * dx + dy * dy);
         const Spot ahead = length > 0.01f ? Spot{here.x + dx / length * kBlockedAhead, here.y + dy / length * kBlockedAhead, here.z} : here;
         const unsigned long out = NavShut(a, b, now, kNavShutMs);
-        NavStopped(a, b);
         bool closed = false;
         for (int i = 0; i < std::min(g.stopCount, kStopsKept) && !closed; ++i) {
             closed = now - g.stopAt[i] <= kClosedMs && Between(g.stops[i], ahead) <= kClosedNear && std::fabs(g.stops[i].z - ahead.z) <= kOtherFloor;
