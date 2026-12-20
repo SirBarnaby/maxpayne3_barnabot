@@ -65,10 +65,6 @@ const float kDrillArmOff = 50.0f, kDrillArmPicture = 70.0f;
 // mark's chest), and along the line from the place the clip holds the gun (BlindGunAt: out past the cover's edge).
 // Shots whose clip's gun meets a wall within kBlindRoom go into the bot's own cover: the owner, 2026-12-19, "blind
 // firing into places where they can't blind fire".
-// The wall's make (DrillCoverLook): level lines at kDrillSolidUps over the floor straight on, and at kWallProbeUp
-// kDrillSolidAside to either side; a railing lets most of them through (p017: bots crouched behind kerbs with railings).
-const float kDrillSolidUps[] = {0.3f, 0.5f, 0.9f};
-const float kDrillSolidAside = 0.3f;
 // The cover part, after the fight or a hunt out of time: the subject is set down at a place the cover map says a player
 // fires from (covermap.h), the mark kDrillCoverOffLeast to kDrillCoverOffMost m beyond the wall, both frozen until the
 // floor is in. There the subject's own cover code takes the pose (HardSnap) and holds it, firing blind at the mark it
@@ -621,28 +617,16 @@ void DrillCoverLook(void* thread, const Member& member, uint32_t handle, const S
     }
     const int edges = LowEdges(here, heading, wall);
     const bool open[2] = {(edges & 1) != 0, (edges & 2) != 0};
-    int solid = 0, lines = 0;
-    for (const float up : kDrillSolidUps) {
-        ++lines;
-        if (LineRoom(Spot{here.x, here.y, floor + up}, Spot{ahead.x, ahead.y, floor + up}) < wall + 0.3f) ++solid;
-    }
-    for (const float side : {90.0f, -90.0f}) {
-        Spot from{0.0f, 0.0f, floor + kWallProbeUp}, to{0.0f, 0.0f, floor + kWallProbeUp};
-        LookPoint(heading + side, here.x, here.y, &from.x, &from.y, kDrillSolidAside);
-        LookPoint(heading, from.x, from.y, &to.x, &to.y, wall + 0.6f);
-        ++lines;
-        if (LineRoom(from, to) < wall + 0.3f) ++solid;
-    }
     const Kit& kit = member.tk;
     const bool left = kit.coverPose == kCoverLowLeft || kit.coverPose == kCoverHighLeft;
     char height[48];
     if (top > 0) snprintf(height, sizeof height, "under %.1f m", top);
     else snprintf(height, sizeof height, "over %.1f m", kDrillWallUps[std::size(kDrillWallUps) - 1]);
     Log("drill: %02d cover: %s at (%.1f, %.1f, %.1f), the mark %.0f m off (the map: %s); the wall %.1f m off, its top %s over the floor; it ends on the "
-        "left: %s, on the right: %s; solid: %d of %d lines meet it%s",
+        "left: %s, on the right: %s%s",
         d.number, kCoverPoseText[kit.coverPose], here.x, here.y, here.z, Between(here, there),
         d.coverKind == CoverKind::Low ? "low" : d.coverKind == CoverKind::HighLeft ? "high, edge left" : d.coverKind == CoverKind::HighRight ? "high, edge right" : "high, both edges",
-        wall, height, open[0] ? "yes" : "no", open[1] ? "yes" : "no", solid, lines, open[left ? 0 : 1] ? "" : ": ITS POSE LEANS OUT WHERE THE WALL GOES ON");
+        wall, height, open[0] ? "yes" : "no", open[1] ? "yes" : "no", open[left ? 0 : 1] ? "" : ": ITS POSE LEANS OUT WHERE THE WALL GOES ON");
     (void)thread, (void)handle;
 }
 

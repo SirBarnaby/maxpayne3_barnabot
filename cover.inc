@@ -39,6 +39,7 @@ const int kBlindPct[] = {10, 25, 40, 50, 60, 65};  // in a hundred per look, by 
 // The first look from a new hiding place always fires blind when it can (the owner saw none in a match, 2026-12-06);
 // the pose is held at least kCoverLeastMs, healed or not, and kCoverAfterBlindMs past a blindfire (CoverKeeps).
 const unsigned long kCoverLeastMs = 3500, kCoverAfterBlindMs = 1200, kBlindFirstMs = 500;
+const unsigned long kCoverTurnHelpMs = 600;  // the aim task alone turns the body this long before the fast turn helps (CoverHold)
 static_assert(sizeof kBlindPct / sizeof kBlindPct[0] == kSkillCount, "blindfire chance per skill");
 const int kBlindHolderPct = 80;
 const int kCoverLogged = 4;
@@ -238,10 +239,14 @@ bool CoverHold(void* thread, Member& member, uint32_t handle, uint32_t target, u
     const bool log = LabOption("coverlog");
     if (!kit.coverPose) {
         if (now - member.duckedAt < kDuckTakesMs) return false;
-        // (The aim task given as it ducked turns it to them at the game's pace: never a heading set outright.)
+        // (The aim task given as it ducked turns it to them at the game's pace: never a heading set outright. It turns
+        // the body only until the arms reach: one 35 to 75 degrees off waited the drill's whole 15 s in 3 of 10 cover
+        // parts, q055 on map 40, no pose. After kCoverTurnHelpMs the fast turn takes it the rest of the way.)
         int notFacing = 0;
-        if (!FacesFor(thread, handle, here, Where(thread, targetHandle), notFacing)) {
+        const Spot there = Where(thread, targetHandle);
+        if (!FacesFor(thread, handle, here, there, notFacing)) {
             ++tk.coverTurns;
+            if (now - member.duckedAt >= kCoverTurnHelpMs) TurnStep(thread, member, handle, here, there, now);
             return false;
         }
         if (!CoverClip(thread, handle, dict, gun, kCoverHide[kit.coverWanted], ClipWay::Loop)) {
