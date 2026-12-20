@@ -284,6 +284,29 @@ bool PadVault(void* thread, Member& member, uint32_t handle, const Spot& here, u
     return true;
 }
 
+// An opponent far round behind the body: it stands and is turned onto it first (the fast turn, PadGun), and only then
+// given its aim order. Given the order at once, the game swings the body round in no time (the drill's turn sensor:
+// 1400-2900 deg/s within 0.5 s of "move aiming" with the opponent 110-180 deg off, the gun arm twisted 110-180 deg off
+// its aim, q08/q09 level 40): the owner's "arms break when they turn really quickly". At most kPadTurnFirstMostMs, so a
+// body the fast turn cannot turn (held, carried) still gets its order.
+const float kPadTurnFirst = 90.0f;
+const unsigned long kPadTurnFirstStandMs = 500, kPadTurnFirstMostMs = 900;
+bool PadTurnsFirst(void* thread, Member& member, uint32_t handle, const Spot& here, unsigned long now) {
+    StyleState& st = member.st;
+    if (!st.aimWhom || st.slowTurn || FacingOff(thread, handle, here, Where(thread, st.aimWhom)) <= kPadTurnFirst ||
+        (st.turnFirstFrom && now - st.turnFirstFrom >= kPadTurnFirstMostMs)) {
+        if (st.turnFirstFrom && now - st.turnFirstFrom >= kPadTurnFirstMostMs + kPadEveryMs) st.turnFirstFrom = 0;
+        return false;
+    }
+    if (!st.turnFirstFrom) st.turnFirstFrom = now ? now : 1, st.turnFirstAt = 0, ++g.st.turnsFirst[st.style];
+    if (!st.turnFirstAt || now - st.turnFirstAt >= kPadTurnFirstStandMs) {
+        Call(thread, kTaskStandStill, handle, (int)kPadTurnFirstStandMs);
+        st.turnFirstAt = now ? now : 1;
+    }
+    st.padOrderAt = 0, st.padStanding = false;  // (its order at once when it faces its opponent)
+    return true;
+}
+
 // The legs, every kPadEveryMs: the body kept on the style's way, or standing as it wants; a stall is gone round; a body
 // left still in a fight is moved (H2).
 void PadLegs(void* thread, Member& member, uint32_t handle, unsigned long now) {
@@ -305,6 +328,7 @@ void PadLegs(void* thread, Member& member, uint32_t handle, unsigned long now) {
         st.padOrderAt = 0, st.stillSince = 0;  // (an order at once when it is free again)
         return;
     }
+    if (PadTurnsFirst(thread, member, handle, here, now)) return;
     float x = 0, y = 0, far = kPadAhead;
     bool exact = false;  // (the point is a nav point of its way: no look for floor or what is in the way)
     Spot to{};
@@ -1129,10 +1153,10 @@ void StyleSummary() {
         if (!g.st.bots[s]) continue;
         const float fight = (float)g.st.fightMs[s] / 1000.0f;
         Log("style: summary %s: %d bot(s), %d thought(s), %.0f s in fights (%.0f%% of it still, %.1f m/s), %d order(s), %d stand(s), %d round(s) fired, "
-            "%d stall(s), %d left still and moved by the pad, %d task(s) cleared, %d strike(s), %d grenade(s), %d roll(s), %d dive(s)",
+            "%d stall(s), %d left still and moved by the pad, %d task(s) cleared, %d turn(s) round before the aim, %d strike(s), %d grenade(s), %d roll(s), %d dive(s)",
             kStyleNames[s], g.st.bots[s], g.st.thoughts[s], fight, fight > 0 ? 100.0f * (float)g.st.stillMs[s] / (float)g.st.fightMs[s] : 0.0f,
             fight > 0 ? g.st.metres[s] / fight : 0.0f, g.st.orders[s], g.st.stands[s], g.st.shots[s], g.st.stalls[s], g.st.leftStill[s], g.st.unstuck[s],
-            g.st.melee[s], g.st.grenades[s], g.st.rolls[s], g.st.dives[s]);
+            g.st.turnsFirst[s], g.st.melee[s], g.st.grenades[s], g.st.rolls[s], g.st.dives[s]);
     }
     if (g.st.bots[kStyleSpots]) Log("style: summary spots: %d place(s) taken, %d with low cover, %d pop(s)", g.st.spots, g.st.spotsCover, g.st.pops);
     if (g.st.bots[kStylePlans]) {

@@ -64,6 +64,7 @@ struct StyleState {
     int padStalls = 0;            // orders in a row that moved the body nowhere
     unsigned long stillSince = 0; // the body under kPadStill since then in a fight (0: it moves)
     unsigned long forcedUntil = 0;// the pad's own strafe (the body was left still) until then
+    unsigned long turnFirstFrom = 0, turnFirstAt = 0;  // its opponent far round behind it: turned first since then, stood still at
     int forcedSide = 1;
     unsigned long arrivedAt = 0;  // it reached wantPlace then (0: not yet)
     unsigned long hitAt = 0;      // the last hit its style looked at (StyleNewHit)
@@ -116,6 +117,7 @@ struct StyleMatch {
     int thoughts[kStyleCount] = {}, orders[kStyleCount] = {}, stands[kStyleCount] = {};
     int shots[kStyleCount] = {}, stalls[kStyleCount] = {}, unstuck[kStyleCount] = {};
     int leftStill[kStyleCount] = {};  // the pad moved a body its style had left still in a fight (rule H2)
+    int turnsFirst[kStyleCount] = {}; // the body turned round onto its opponent before its aim order (PadTurnsFirst)
     int melee[kStyleCount] = {}, grenades[kStyleCount] = {}, rolls[kStyleCount] = {}, dives[kStyleCount] = {};
     int spots = 0, spotsCover = 0, pops = 0;           // style 2
     int plans = 0, acts[kActCount] = {};                // style 3

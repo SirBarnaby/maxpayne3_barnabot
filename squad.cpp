@@ -52,6 +52,7 @@ const uint32_t kTaskGoToCoordWhileShooting = 0x424FED42;  // (body, x, y, z, num
 // two bursts (from, to), and "every shot goes where it aims" (on/off). All plain setters of the fighter's AI record.
 const uint32_t kSetPedDucking = 0xB90353D7, kReloadPedWeapons = 0x9E1C4C76;  // (body, on), (body)
 const uint32_t kIsPedDucking = 0x9199C77D;  // (body)
+const uint32_t kTaskStandStill = 0x6F80965D;  // (body, ms)
 const uint32_t kTaskAimGunAtPed = 0x3B4CA777;                               // (body, opponent, ms, yes/no)
 // The game's own order for walking a row of points one after the other without stopping at each: a script empties
 // the route, adds up to eight points and hands the route to a fighter (pace 2 walk, 3 run; the last number 0 = once).
@@ -102,6 +103,7 @@ const char* OrderName(uint32_t hash) {
         case kTaskGoToCoordWhileShooting: return "move shooting";
         case kTaskCombatMoveToCoverCoords: return "into cover";
         case kTaskAimGunAtPed: return "aim";
+        case kTaskStandStill: return "stand still";
         case kTaskJumpForward: return "jump";
         case kTaskJump: return "climb";
         case kClearPedTasksImmediately: return "clear";
