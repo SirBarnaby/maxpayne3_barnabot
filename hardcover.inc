@@ -204,7 +204,8 @@ bool HardSnap(void* thread, Member& member, uint32_t handle, const Spot& here, c
     }
     if (wall >= kWallNone) {
         ++g.ar.hcNoWall;
-        HardSay(member, g.ar.hcNoWall, "finds no wall within %.1f m toward the player it hides from", kWallLook);
+        HardSay(member, g.ar.hcNoWall, "finds no wall within %.1f m toward the player it hides from (%.1f m from its place, %d step(s) up taken)", kWallLook,
+                BetweenFlat(here, ar.hcSpot), ar.hcSteps);
         return false;
     }
     if (wall > kWallSnug && ar.hcSteps < kHcStepsMost) {
