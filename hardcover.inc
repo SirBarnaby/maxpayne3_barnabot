@@ -197,10 +197,14 @@ bool HardSnap(void* thread, Member& member, uint32_t handle, const Spot& here, c
     // with "no wall" once the opponent had moved.)
     float heading = HeadingTo(here, there), hidden = 0.0f;
     float wall = WallAhead(here, heading, &hidden);
-    if (wall > kHcWallFar) {
+    // (Then a little either side of that way: a body set down 0.3-0.8 m off its place looks past a corner's or a low
+    // wall's end, and the drills' cover parts found "no wall" at 2-4 of 12 places the map said a player fires from,
+    // q27-q33.)
+    static const float kTurns[] = {0.0f, 20.0f, -20.0f, 40.0f, -40.0f};
+    for (int i = 0; i < 5 && wall > kHcWallFar; ++i) {
         float hiddenThen = 0.0f;
-        const float wallThen = WallAhead(here, ar.hcHeading, &hiddenThen);
-        if (wallThen <= kHcWallFar) heading = ar.hcHeading, wall = wallThen, hidden = hiddenThen;
+        const float way = ar.hcHeading + kTurns[i], wallThen = WallAhead(here, way, &hiddenThen);
+        if (wallThen <= kHcWallFar) heading = way, wall = wallThen, hidden = hiddenThen;
     }
     if (wall >= kWallNone) {
         ++g.ar.hcNoWall;
