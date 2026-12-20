@@ -473,6 +473,7 @@ const int kTrailTries = 3;
 const int kStallsToClimb = 1, kStallsToJump = 3, kStallsToPutBack = 9;
 // A body stuck again within this time and distance of where it was put back is frozen (Unstick): a short knock-down.
 const unsigned long kFrozenWithinMs = 120000;
+const unsigned long kPutFallForgetMs = 300000;  // a knock-down that did not free a body, frozen where it was put back, counts this long (q25: 130 s apart)
 const float kFrozenNear = 5.0f;
 const int kFrozenFallMs = 600;
 const float kStraightToGoal = 25.0f;  // a goal without a known way is walked to in a straight line only from this near
@@ -873,6 +874,7 @@ struct Member {
     unsigned long hangAt = 0;
     Spot putSpot;                 // where it was last put back (stuck check) and when: a body stuck there again is frozen
     unsigned long putAt = 0;
+    unsigned long putFallAt = 0;  // when it was last knocked down, frozen where it was put back
     unsigned long hopAt = 0;
     int hops = 0;
     bool careful = false;         // after getting stuck on a route: point by point, no straight stretches
@@ -3117,6 +3119,7 @@ bool ThrowShift(void* thread, Member& member, uint32_t handle, unsigned long now
 // Counts one more time that the bot got nowhere. True when it jumps or was put back at its spawn spot (then nothing
 // else is ordered in this thought). `onRoute`: it was going along its route (a route kept from before, while it went
 // another way, is not to blame).
+bool EndStuckBody(void* thread, Member& member, uint32_t handle, int tries, const char* how);
 bool Unstick(void* thread, Member& member, uint32_t handle, bool onRoute, unsigned long now) {
     ++member.stalls;
     const Spot here = Where(thread, handle);
@@ -3204,7 +3207,11 @@ bool Unstick(void* thread, Member& member, uint32_t handle, bool onRoute, unsign
                 Call(thread, kIsPedVaulting, handle).Bool() ? "vaulting " : "", Call(thread, kIsPedOnFoot, handle).Bool() ? "on foot" : "not on foot",
                 Call(thread, kGetPedSpeed, handle).Float());
     }
+    // (Frozen again after that knock-down: q09 and q25, level 40 drills, stood arms spread and no gun in hand through 6
+    // and 8 hunts, put back and knocked down every 130 s, as r504c and r507c: only death frees such a body.)
+    if (frozen && member.putFallAt && now - member.putFallAt <= kPutFallForgetMs && EndStuckBody(thread, member, handle, 2, "is frozen again where it was put back")) return true;
     if (frozen && !LabOption("oldfreeze")) {
+        member.putFallAt = now ? now : 1;
         ClearNow(thread, handle);
         Call(thread, kSetPedToRagdoll, handle, kFrozenFallMs, kFrozenFallMs, 0, 0, 0, 0, 0);
         ++g.frozenFalls;
@@ -3761,7 +3768,6 @@ int FloorBelow(const Spot& at) {
     return LineProbe(from, to, kProbeLevel, &hit);
 }
 
-bool EndStuckBody(void* thread, Member& member, uint32_t handle, int tries, const char* how);
 bool Floored(void* thread, Member& member, uint32_t handle, unsigned long now) {
     const Spot at = Where(thread, handle);
     const float before = member.height;  // (where it stood at its last thought)
@@ -3851,7 +3857,7 @@ bool EndStuckBody(void* thread, Member& member, uint32_t handle, int tries, cons
     ClearNow(thread, handle);
     Call(thread, kApplyDamageToPed, handle, std::max(health, 1), 0);
     member.airTries = member.frozenTries = 0;
-    member.airSince = member.frozenAt = 0;
+    member.airSince = member.frozenAt = member.putFallAt = 0;
     member.holdUntil = 0;
     return true;
 }
