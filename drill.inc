@@ -659,7 +659,9 @@ void DrillCoverTick(void* thread, Member& subject, uint32_t s, uint32_t m, unsig
         if (d.coverSteps > 2) {
             d.posedAt = 1;  // (no pose: given up)
         } else {
-            ar.hcTarget = m, ar.hcHeading = HeadingTo(here, there), ar.hcSteps = d.coverSteps;
+            // (The way the map found the wall, as GoesToHide keeps the way it found its place's wall: the mark stands on
+            // the nearest nav point, up to 2.5 m aside, and a line toward it can pass a pillar by, q08: 4 "no wall".)
+            ar.hcTarget = m, ar.hcHeading = d.coverHeading, ar.hcSteps = d.coverSteps;
             const bool on = HardSnap(thread, subject, s, here, there, mark.slot, now);
             if (on && ar.hcStage == kHcNone) {
                 // (A step up to the wall: the code put it on the pad, which does not run here.)
