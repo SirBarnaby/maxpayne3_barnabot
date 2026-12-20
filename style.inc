@@ -152,8 +152,7 @@ bool PadFree(void* thread, const Member& member, uint32_t handle, unsigned long 
 const float kPadKnee = 0.45f;
 bool PadStepClear(const Spot& here, const Spot& place) {
     float ground = place.z - kNavBody;
-    const int found = GroundUnder(place.x, place.y, place.z + kProbeFrom, &ground);
-    if (found == 0 || (found > 0 && ground <= place.z - kFloorWithin)) return false;
+    if (!HasFloor(place, &ground)) return false;
     const float from[3] = {here.x, here.y, here.z - kNavBody + kPadKnee}, to[3] = {place.x, place.y, ground + kPadKnee};
     LineHit hit;
     return LineProbe(from, to, kProbeLevel, &hit) != 1;

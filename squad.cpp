@@ -3701,10 +3701,12 @@ bool RunFromStunner(void* thread, Member& member, uint32_t handle, const Spot& h
 // (seen 2026-11-29: a whole team fell at a round start on the docks, the game crashed when the match ended).
 // So: a body that drops with nothing under it, or that the game holds frozen for a floor that does not come, is set
 // on the nearest place where bodies appear that has floor now. True when the body was moved.
-bool HasFloor(const Spot& at) {
-    float ground = 0;
-    const int found = GroundUnder(at.x, at.y, at.z + kProbeFrom, &ground);
-    return found < 0 || (found > 0 && ground > at.z - kFloorWithin);
+// *ground (when asked): the floor's height, left as it was when the probe cannot run.
+bool HasFloor(const Spot& at, float* ground = nullptr) {
+    float found = ground ? *ground : 0.0f;
+    const int probed = GroundUnder(at.x, at.y, at.z + kProbeFrom, &found);
+    if (ground && probed > 0) *ground = found;
+    return probed < 0 || (probed > 0 && found > at.z - kFloorWithin);
 }
 
 // The lab player to `at` (on its ground), what it was doing dropped (the learning tour, the survey): only in a game the
