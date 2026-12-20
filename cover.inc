@@ -15,20 +15,18 @@
 //     at the opponent it cannot see. The corridor holders (brain.inc CoverLover) do it most. The owner: "didnt see any
 //     blindfire, at all";
 //   - when it leaves, the pose is let go (`CoverLeave`).
-// Lab words: nocoverclip (no poses: the old crouch), noblindfire, blindalways, coverlog, coverdrill (pictures of each clip
-// on the first bot, with the human's view in front of it).
+// Lab words: nocoverclip (no poses: the old crouch), noblindfire, blindalways, coverlog.
 
 enum CoverPose { kCoverNone, kCoverLowLeft, kCoverLowRight, kCoverHighLeft, kCoverHighRight, kCoverPoses };
 // The clips' names after "mped_<gun>_cvr_": the pose held, and the blindfire from it, the settled ("setl") clip looped
 // (the right lean's come at 45 degrees, the left one's at 60: the sets the game ships). Seen in the lab's pictures
-// (coverdrill, r354 and r356): the hide clips crouch the body behind low cover or stand it at a corner; the settled
+// (r354 and r356): the hide clips crouch the body behind low cover or stand it at a corner; the settled
 // blindfire keeps it down behind low cover and turns it out round a corner, gun first; the "po_start" clips stand the
 // body up whatever it was doing, so they are not used.
 const char* const kCoverHide[kCoverPoses] = {"", "edge_left_low_hide", "edge_right_low_hide", "lean_left_hi_hide", "lean_right_hi_hide"};
 const char* const kCoverBlind[kCoverPoses] = {"", "edgebfire_left_low_po_setl_45", "edgebfire_right_low_po_setl_45", "leanbfire_left_hi_po_setl_60",
                                               "leanbfire_right_hi_po_setl_45"};
 const char* const kCoverPoseText[kCoverPoses] = {"", "low cover, edge on its left", "low cover, edge on its right", "a corner on its left", "a corner on its right"};
-const float kBlindUpLow = 0.75f;     // a blindfire shot over low cover leaves from this high over the body's place
 const float kBlindWithin = 35.0f;    // blindfire only at an opponent this near (lab word oldambush; else kBlindNear)
 // Blindfire at nothing (review 21, r515c: Rook fired blind at a player 32 m off whom it had not seen, Vega at 24 m): a
 // player fires blind at one who is near and whom they know is there: seen, or hit by them, within kBlindKnownMs.
@@ -40,6 +38,7 @@ const int kBlindPct[] = {10, 25, 40, 50, 60, 65};  // in a hundred per look, by 
 // The first look from a new hiding place always fires blind when it can (the owner saw none in a match, 2026-12-06);
 // the pose is held at least kCoverLeastMs, healed or not, and kCoverAfterBlindMs past a blindfire (CoverKeeps).
 const unsigned long kCoverLeastMs = 3500, kCoverAfterBlindMs = 1200, kBlindFirstMs = 500;
+const unsigned long kCoverTurnHelpMs = 600;  // the aim task alone turns the body this long before the fast turn helps (CoverHold)
 static_assert(sizeof kBlindPct / sizeof kBlindPct[0] == kSkillCount, "blindfire chance per skill");
 const int kBlindHolderPct = 80;
 const int kCoverLogged = 4;
@@ -55,10 +54,6 @@ bool CoverClip(void* thread, uint32_t handle, AnimDict dict, const char* gun, co
     char clip[72];
     snprintf(clip, sizeof clip, "mped_%s_cvr_%s", gun, what);
     return PlayDiveClip(thread, handle, dict, clip, way);
-}
-
-float CoverGunUp(const Member& member) {
-    return member.tk.coverPose == kCoverLowLeft || member.tk.coverPose == kCoverLowRight ? kBlindUpLow : 0.0f;
 }
 
 // How far the cover's wall is in front of a place, toward the opponent: a level line of the game's own probe
@@ -80,6 +75,71 @@ float WallAhead(const Spot& here, float heading, float* hidden) {
     const float wall = std::sqrt((hit.x - from[0]) * (hit.x - from[0]) + (hit.y - from[1]) * (hit.y - from[1]));
     *hidden = std::max(0.0f, wall - kWallStand);
     return wall;
+}
+
+// Which ends of a low wall are within reach, toward the opponent: the players' low cover clips fire blind round the
+// wall's end ("edgebfire_<side>_low"), never over its top, so a pose leans out on the side where the wall ends. A side
+// is open when a level line at low cover's height, from kEdgeOut to that side, passes the wall by kEdgePast. Bit 1:
+// its left; bit 2: its right. (Before, the side was the dice's: the gun leaned out where the wall went on, the owner's
+// "blind firing into places where they can't", 2026-12-19.)
+const float kEdgeOut = 0.6f, kEdgePast = 1.0f;
+int LowEdges(const Spot& here, float heading, float wall) {
+    int open = 0;
+    for (int i = 0; i < 2; ++i) {
+        float from[3] = {0.0f, 0.0f, here.z - kNavBody + kWallProbeUp}, to[3] = {0.0f, 0.0f, from[2]};
+        LookPoint(heading + (i == 0 ? 90.0f : -90.0f), here.x, here.y, &from[0], &from[1], kEdgeOut);  // (90: its left)
+        LookPoint(heading, from[0], from[1], &to[0], &to[1], wall + kEdgePast);
+        LineHit hit;
+        if (LineProbe(from, to, kProbeLevel, &hit) == 0) open |= 1 << i;
+    }
+    return open;
+}
+
+// The pose for a place's cover toward a heading (the wall `wall` m off): low cover leans out where the wall ends (both
+// ends or neither: the dice; with neither, BlindGetsOut keeps it from firing blind), high cover where CoverProbe found
+// its edge.
+int CoverPoseAt(CoverKind kind, const Spot& here, float heading, float wall) {
+    if (kind != CoverKind::Low) {
+        const bool onLeft = kind == CoverKind::HighLeft || (kind != CoverKind::HighRight && Dice(2) == 0);
+        return onLeft ? kCoverHighLeft : kCoverHighRight;
+    }
+    const int open = LowEdges(here, heading, wall);
+    ++(open ? g.tk.lowEdged : g.tk.lowNoEdge);
+    const bool onLeft = open == 1 || (open != 2 && Dice(2) == 0);
+    return onLeft ? kCoverLowLeft : kCoverLowRight;
+}
+
+// The clip's gun as it fires blind from the member's pose (GunShot's muzzle then, and BlindGetsOut's): kEdgeOut out to
+// the pose's side, past the cover's edge, and kBlindGunAhead in front of the body; for low cover at the wall's own
+// height (the low clips fire round its end, never over its top), for a corner at a standing gun's.
+const float kBlindGunAhead = 0.3f;
+Spot BlindGunAt(const Member& member, const Spot& here, float heading) {
+    const int pose = member.tk.coverPose;
+    const bool low = pose == kCoverLowLeft || pose == kCoverLowRight, left = pose == kCoverLowLeft || pose == kCoverHighLeft;
+    Spot gun{0.0f, 0.0f, low ? here.z - kNavBody + kWallProbeUp : here.z + kGunUp};
+    LookPoint(heading + (left ? 90.0f : -90.0f), here.x, here.y, &gun.x, &gun.y, kEdgeOut);  // (90: its left)
+    LookPoint(heading, gun.x, gun.y, &gun.x, &gun.y, kBlindGunAhead);
+    return gun;
+}
+
+// How far the game's probe goes from `a` toward `b` before it meets something: the distance, or the whole way.
+float LineRoom(const Spot& a, const Spot& b) {
+    const float from[3] = {a.x, a.y, a.z}, to[3] = {b.x, b.y, b.z};
+    LineHit hit;
+    if (LineProbe(from, to, kProbeLevel, &hit) != 1) return Between(a, b);
+    return Between(a, Spot{hit.x, hit.y, hit.z});
+}
+
+// Whether shots fired blind from the pose get out toward the opponent at `there`: the clip's gun is not inside what
+// stands by the body, and its line to the opponent's chest meets nothing within kBlindRoom. *room: how far that line
+// goes. (The drill's cover part, q01/q02/q025 on map 40: 8 of 16 bursts went into the bot's own wall, at a corner's
+// face or along a low wall with no end near; q05 on map 41: the gun inside a chair. The owner, 2026-12-19: "blind
+// firing into places where they can't".)
+const float kBlindRoom = 2.0f;
+bool BlindGetsOut(const Member& member, const Spot& here, float heading, const Spot& there, float* room) {
+    const Spot gun = BlindGunAt(member, here, heading), chest{there.x, there.y, there.z + kChestUp}, body{here.x, here.y, here.z + 0.3f};
+    *room = LineRoom(gun, chest);
+    return LineRoom(body, gun) >= Between(body, gun) - 0.05f && *room >= std::min(kBlindRoom, Between(gun, chest) - 0.5f);
 }
 
 // At its hiding place, still standing: which pose the place calls for. A player's cover pose is taken right against
@@ -137,9 +197,7 @@ bool CoverArrive(void* thread, Member& member, uint32_t handle, uint32_t targetH
         if (log) Log("squad: %s takes no cover pose: a dead wall (high, no edge to lean out of toward the player it hides from)", member.name);
         return false;
     }
-    const bool low = kind == CoverKind::Low;
-    const bool onLeft = kind == CoverKind::HighLeft || (kind != CoverKind::HighRight && Dice(2) == 0);
-    kit.coverWanted = low ? (onLeft ? kCoverLowLeft : kCoverLowRight) : (onLeft ? kCoverHighLeft : kCoverHighRight);
+    kit.coverWanted = CoverPoseAt(kind, here, heading, wall);
     return false;
 }
 
@@ -171,10 +229,14 @@ bool CoverHold(void* thread, Member& member, uint32_t handle, uint32_t target, u
     const bool log = LabOption("coverlog");
     if (!kit.coverPose) {
         if (now - member.duckedAt < kDuckTakesMs) return false;
-        // (The aim task given as it ducked turns it to them at the game's pace: never a heading set outright.)
+        // (The aim task given as it ducked turns it to them at the game's pace: never a heading set outright. It turns
+        // the body only until the arms reach: one 35 to 75 degrees off waited the drill's whole 15 s in 3 of 10 cover
+        // parts, q055 on map 40, no pose. After kCoverTurnHelpMs the fast turn takes it the rest of the way.)
         int notFacing = 0;
-        if (!FacesFor(thread, handle, here, Where(thread, targetHandle), notFacing)) {
+        const Spot there = Where(thread, targetHandle);
+        if (!FacesFor(thread, handle, here, there, notFacing)) {
             ++tk.coverTurns;
+            if (now - member.duckedAt >= kCoverTurnHelpMs) TurnStep(thread, member, handle, here, there, now);
             return false;
         }
         if (!CoverClip(thread, handle, dict, gun, kCoverHide[kit.coverWanted], ClipWay::Loop)) {
@@ -233,6 +295,13 @@ bool CoverHold(void* thread, Member& member, uint32_t handle, uint32_t target, u
     kit.blindNotBefore = now + kBlindEveryMs;
     const bool holder = CoverLover(member);
     if (kit.blindYet && Dice(100) >= (uint32_t)(holder ? kBlindHolderPct : kBlindPct[StepOf(member)]) && !LabOption("blindalways")) return true;
+    float room = 0.0f;
+    if (!BlindGetsOut(member, here, Call(thread, kGetPedHeading, handle).Float(), Where(thread, targetHandle), &room)) {
+        if (++tk.blindWalled <= kCoverLogged) {
+            Log("squad: %s holds its blindfire from %s: its gun would meet a wall %.1f m out", member.name, kCoverPoseText[kit.coverPose], room);
+        }
+        return true;
+    }
     if (!CoverClip(thread, handle, dict, gun, kCoverBlind[kit.coverPose], ClipWay::Loop)) return true;
     const unsigned long burst = std::min(kBlindMsMost, std::max(kBlindMsLeast, member.skill->burstMs));
     kit.blindShotAt = now + kBlindOutMs;
@@ -248,72 +317,6 @@ bool CoverHold(void* thread, Member& member, uint32_t handle, uint32_t target, u
             member.lastDistance, burst, holder ? " (a corridor holder)" : "");
     }
     return true;
-}
-
-// Lab word coverdrill (lab games only): the first fighting bot stands where it is and plays each cover, vault and climb
-// clip in turn, with the human's fighter put in front of it looking at it (Watch), and two pictures of each
-// (MP3Kex.shot: coverNN_a, coverNN_b). The pictures show which way a pose faces and whether the clip plays at all.
-struct DrillClip {
-    AnimDict dict;
-    const char* clip;
-    ClipWay way;
-    bool duck;  // the body told to duck first (as in low cover)
-};
-const DrillClip kCoverDrill[] = {
-    {kAnimDefaultCover, "mped_dflt_cvr_edge_left_low_hide", ClipWay::Loop, true},
-    {kAnimDefaultCover, "mped_dflt_cvr_edgebfire_left_low_po_start_45", ClipWay::Hold, true},
-    {kAnimDefaultCover, "mped_dflt_cvr_edgebfire_left_low_po_setl_45", ClipWay::Loop, true},
-    {kAnimDefaultCover, "mped_dflt_cvr_edgebfire_left_low_po_setl_45", ClipWay::Loop, false},
-    {kAnimDefaultCover, "mped_dflt_cvr_edgepeek_left_low_po_start", ClipWay::Hold, true},
-    {kAnimDefaultCover, "mped_dflt_cvr_lean_left_hi_hide", ClipWay::Loop, false},
-    {kAnimDefaultCover, "mped_dflt_cvr_leanbfire_left_hi_po_setl_60", ClipWay::Loop, false},
-    {kAnimDefaultCover, "mped_dflt_cvr_left_low_idle_holsters", ClipWay::Loop, true},
-    {kAnimDefaultCore, "mped_dflt_vault_thin_medhigh_aimfwd", ClipWay::Once, false},
-    {kAnimPistolCore, "mped_pstl_climb_low_75cm_l_start_fwd", ClipWay::Once, false},
-};
-const int kCoverDrillCount = (int)(sizeof kCoverDrill / sizeof kCoverDrill[0]);
-const unsigned long kDrillFirstMs = 20000, kDrillClipMs = 4000, kDrillShotAMs = 1100, kDrillShotBMs = 2500;
-void Watch(void* thread, uint32_t player, uint32_t watch);
-void CoverDrillTick(void* thread, uint32_t player, unsigned long now) {
-    KitMatch& tk = g.tk;
-    if (!LabOption("coverdrill") || !LabGame() || !player || tk.coverDrill > kCoverDrillCount) return;
-    Member* bot = nullptr;
-    for (int i = 0; i < g.count && !bot; ++i) {
-        if (g.members[i].step == Step::Fighting && now - g.members[i].bodySince >= kDrillFirstMs && g.members[i].bodySince) bot = &g.members[i];
-    }
-    if (!bot) return;
-    const uint32_t handle = BridgeSlotHandle(bot->slot);
-    if (!handle || !Living(thread, handle)) return;
-    bot->holdUntil = now + 600, bot->holdWhy = "600";  // (it stands for the pictures)
-    Watch(thread, player, kWatchFace + bot->slot);
-    const unsigned long in = tk.coverDrillAt ? now - tk.coverDrillAt : kDrillClipMs;
-    const int shown = tk.coverDrill - 1;
-    char name[24];
-    int& shotsTaken = tk.coverDrillShots;  // (which pictures of the clip shown are taken: bit 1 a, bit 2 b)
-    if (shown >= 0 && in >= kDrillShotAMs && !(shotsTaken & 1)) {
-        snprintf(name, sizeof name, "cover%02d_a", shown);
-        LabShot(name);
-        shotsTaken |= 1;
-    } else if (shown >= 0 && in >= kDrillShotBMs && !(shotsTaken & 2)) {
-        snprintf(name, sizeof name, "cover%02d_b", shown);
-        LabShot(name);
-        shotsTaken |= 2;
-    }
-    if (in < kDrillClipMs) return;
-    if (tk.coverDrill == kCoverDrillCount) {
-        ++tk.coverDrill;
-        Log("squad: coverdrill: done (%d clips shown on %s)", kCoverDrillCount, bot->name);
-        Call(thread, kClearPedTasks, handle);
-        return;
-    }
-    const DrillClip& next = kCoverDrill[tk.coverDrill];
-    Call(thread, kClearPedTasksImmediately, handle);
-    Call(thread, kSetPedDucking, handle, next.duck ? 1 : 0);
-    const bool played = g.tk.animReady[next.dict] && PlayDiveClip(thread, handle, next.dict, next.clip, next.way);
-    Log("squad: coverdrill %d: %s%s on %s: %s", tk.coverDrill, next.clip, next.duck ? " (ducked)" : "", bot->name, played ? "playing" : g.tk.animReady[next.dict] ? "refused" : "dictionary not loaded");
-    ++tk.coverDrill;
-    tk.coverDrillAt = now;
-    shotsTaken = 0;
 }
 
 // Lab word showcase (lab games only): pictures of the first kShowMost of each thing a player can do (cover poses,
@@ -503,8 +506,9 @@ void CoverSummary() {
         if (CorridorHolder(g.members[i]) && used < sizeof holders) used += (size_t)snprintf(holders + used, sizeof holders - used, "%s%s", used ? ", " : "", g.members[i].name);
     }
     Log("squad: cover in that match: corridor holders %s; poses taken %d (low left %d, low right %d, corner left %d, corner right %d; %d look(s) waited for the "
-        "body to turn, %d clip(s) refused; %d place(s) chosen at their wall, %d step(s) up to the wall, %d place(s) with no wall near, %d dead wall(s)); %d blindfire burst(s) (%d by corridor holders), "
-        "%d blind bullet(s); %d climb(s) onto ledges with the players' clip",
+        "body to turn, %d clip(s) refused; %d place(s) chosen at their wall, %d step(s) up to the wall, %d place(s) with no wall near, %d dead wall(s); low cover at its wall's end %d, along a wall that goes on %d); "
+        "%d blindfire burst(s) (%d by corridor holders, %d held back as the gun would meet a wall), %d blind bullet(s); %d climb(s) onto ledges with the players' clip",
         holders, tk.coverPoses[0] + tk.coverPoses[1] + tk.coverPoses[2] + tk.coverPoses[3], tk.coverPoses[0], tk.coverPoses[1], tk.coverPoses[2], tk.coverPoses[3],
-        tk.coverTurns, tk.coverClipFailed, tk.coverSnaps, tk.coverSteps, tk.coverNoWall, tk.coverDead, tk.blindfires, tk.blindByHolders, tk.blindShots, tk.climbClips);
+        tk.coverTurns, tk.coverClipFailed, tk.coverSnaps, tk.coverSteps, tk.coverNoWall, tk.coverDead, tk.lowEdged, tk.lowNoEdge, tk.blindfires, tk.blindByHolders,
+        tk.blindWalled, tk.blindShots, tk.climbClips);
 }

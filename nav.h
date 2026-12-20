@@ -18,6 +18,9 @@ const uint16_t kNavStand = 0x1, kNavCover = 0x2, kNavVault = 0x4, kNavEdge = 0x8
 enum NavKind { kNavWalk = 0, kNavVaultLink = 1, kNavSeen = 2 };
 const int kNavDirections = 16;
 const float kNavBody = 1.0f;  // a body's place stands this high over its floor (as walk map spots)
+// A climb onto a ledge (squad.cpp Vault): from kVaultUpLeast to kVaultUp higher, at most kVaultReach off. Routes leave
+// out seen links that rise more than a climb takes (nav.cpp SeenSteep).
+const float kVaultUpLeast = 0.5f, kVaultUp = 1.4f, kVaultReach = 1.6f;
 
 // Reads the nav data of a level from `folder` (a path ending in a backslash). False when there is none (or it is
 // broken: the reason is in `why`, at most 120 characters); the data of the last level is let go either way.
@@ -51,9 +54,11 @@ struct NavCosts {
     float vault = 1.0f;             // a vault, on top of its length (the time it takes; players vault freely); below 0: no vaults
     float guessed = 1.0f;           // a link fighters walked that the survey cannot tell, times its length
     float tight = 1.0f;             // a link that runs beside a wall (its room), per metre; a third of it with a little more room
+    float stopped = 8.0f;           // each time a bot could not get along the link, this match or before (NavStopped; at most 3)
     const Spot* threats = nullptr;  // where enemies are known or thought to be
     int threatCount = 0;
     unsigned long now = 0;          // for links left out a while (NavShut)
+    bool shutToo = false;           // those links count all the same (a last try for a way)
 };
 
 // The cheapest way from the point at `from` to the point at `to` (nearest points when off the data): point numbers into
@@ -70,6 +75,14 @@ float NavLinkRoom(int a, int b);
 // keeps its time.
 unsigned long NavShut(int a, int b, unsigned long now, unsigned long forMs);
 bool NavShutNow(int a, int b, unsigned long now);
+// A bot was stopped on the link (it steps aside the first time, the link is left out a while the next): both ways cost
+// NavCosts::stopped more in routes, for each such stop up to three, from now on and in later matches on the level (the
+// stops file NavStopsOpen reads and NavStopsSave writes; NavClose saves it). What the survey cannot see, a fence or a
+// prop, stops bots at the same link match after match (q01-q15: one link on level 40 in 5 of 11 drill runs).
+void NavStopped(int a, int b);
+// The level's stops file in `folder` (level<N>.stops), after NavOpen: how many links it had stops for.
+int NavStopsOpen(const wchar_t* folder, int level);
+void NavStopsSave();
 // Leaves out as NavShut every link whose line passes within `within` m of `at` (on the flat, on the floor of a body
 // there): what stopped a bot at a place stops a route along any of them. Returns how many links it left out (both ways
 // count once).

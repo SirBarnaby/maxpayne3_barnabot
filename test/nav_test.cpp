@@ -37,7 +37,7 @@ struct TestPoint {
 // A 5 x 3 grid 2 m apart (x 0 to 8, y 0 to 4) on one floor; the middle row (y 2) is open ground, the others are
 // closed in. Point 15 lies past a waist-high wall east of (8, 0), reached by a vault; point 16 is a landing 3 m up
 // reached by a link fighters were seen to walk (a stair the survey cannot tell). Point 17, far off, is joined to
-// nothing.
+// nothing. Point 18 is a ledge 2.5 m up right over (4, 0), also by a seen link: a jump or a climb no bot makes.
 std::vector<TestPoint> Layout() {
     std::vector<TestPoint> p;
     for (int iy = 0; iy < 3; ++iy) {
@@ -56,9 +56,11 @@ std::vector<TestPoint> Layout() {
     }
     p.push_back(TestPoint{10.0f, 0.0f, 0.0f, 8, {}, {}});
     link(4, 15, kNavVaultLink);
-    p.push_back(TestPoint{0.0f, -2.0f, 3.0f, 8, {}, {}});
+    p.push_back(TestPoint{0.0f, -4.5f, 3.0f, 8, {}, {}});
     link(0, 16, kNavSeen);
     p.push_back(TestPoint{20.0f, 20.0f, 0.0f, 8, {}, {}});
+    p.push_back(TestPoint{4.0f, -1.0f, 2.5f, 8, {}, {}});
+    link(2, 18, kNavSeen);
     return p;
 }
 
@@ -117,7 +119,7 @@ int main() {
     Write("kexnavtest/level99.nav", Encode(Layout(), 99));
     char why[120];
     Check(NavOpen(folder, 99, why), "the test level reads");
-    Check(NavReady() && NavPoints() == 18, "18 points");
+    Check(NavReady() && NavPoints() == 19, "19 points");
     Check(std::fabs(NavSpot(7).x - 4.0f) < 1e-4f && std::fabs(NavSpot(7).z - kNavBody) < 1e-4f, "a point's body place is over its floor");
     Check(std::fabs(NavOpenness(7) - 1.0f) < 1e-4f && NavOpenness(0) < 1e-4f, "the middle row is open, the others not");
 
@@ -172,17 +174,40 @@ int main() {
     Check(NavShutNear(Spot{5.1f, 2.0f, 1.0f}, 0.3f, 302000, 5000) == 0, "... once");
     Check(NavOpen(folder, 99, why) && !NavShutNow(8, 7, 301000), "a new match starts with every link in");
 
+    // A link a bot could not get along costs more from then on, in later matches too (the level's stops file).
+    std::remove("kexnavtest/level99.stops");
+    Check(NavStopsOpen(folder, 99) == 0, "no stops file yet");
+    costs = NavCosts{};
+    costs.open = 0;
+    NavStopped(7, 6);
+    const auto takes = [&](int a, int b) {
+        for (int i = 0; i + 1 < count; ++i) if (route[i] == a && route[i + 1] == b) return true;
+        return false;
+    };
+    count = NavRoute(Spot{0.0f, 2.0f, 1.0f}, Spot{8.0f, 2.0f, 1.0f}, costs, route, 64);
+    Check(count > 0 && !takes(6, 7), "a route goes round a link a bot was stopped on (either way)");
+    Check(NavOpen(folder, 99, why) && NavStopsOpen(folder, 99) == 2, "the next match reads its stops back, both ways");
+    count = NavRoute(Spot{0.0f, 2.0f, 1.0f}, Spot{8.0f, 2.0f, 1.0f}, costs, route, 64);
+    Check(count > 0 && !takes(6, 7), "... and goes round it again");
+    costs.stopped = 0;
+    count = NavRoute(Spot{0.0f, 2.0f, 1.0f}, Spot{8.0f, 2.0f, 1.0f}, costs, route, 64);
+    Check(count == 5, "... which it would not without the cost");
+    NavClose();
+    std::remove("kexnavtest/level99.stops");
+    Check(NavOpen(folder, 99, why), "the test level reads again");
+
     // Vaults and stairs.
     Spot via{};
     Check(NavLinkKind(4, 15, &via) == kNavVaultLink && std::fabs(via.x - 9.0f) < 1e-4f && std::fabs(via.z - 0.9f) < 1e-4f, "a vault and where it crosses");
     Check(NavLinkKind(0, 16, nullptr) == kNavSeen && NavLinkKind(0, 15, nullptr) == -1, "a seen link; no link");
     count = NavRoute(Spot{0.0f, 0.0f, 1.0f}, Spot{10.0f, 0.0f, 1.0f}, NavCosts{}, route, 64);
     Check(count > 0 && route[count - 1] == 15 && route[count - 2] == 4, "a route over the wall ends with the vault");
-    count = NavRoute(Spot{8.0f, 4.0f, 1.0f}, Spot{0.0f, -2.0f, 4.0f}, NavCosts{}, route, 64);
+    count = NavRoute(Spot{8.0f, 4.0f, 1.0f}, Spot{0.0f, -4.5f, 4.0f}, NavCosts{}, route, 64);
     Check(count > 0 && route[count - 1] == 16 && route[count - 2] == 0, "a route up the stair");
     Check(NavRoute(Spot{0.0f, 0.0f, 1.0f}, Spot{20.0f, 20.0f, 1.0f}, NavCosts{}, route, 64) == 0, "no route to a part of the level joined to nothing");
+    Check(NavRoute(Spot{4.0f, 0.0f, 1.0f}, Spot{4.0f, -1.0f, 3.5f}, NavCosts{}, route, 64) == 0, "no route up a seen link no bot can climb");
     // The first points only, when the route is longer than asked.
-    count = NavRoute(Spot{8.0f, 4.0f, 1.0f}, Spot{0.0f, -2.0f, 4.0f}, NavCosts{}, route, 3);
+    count = NavRoute(Spot{8.0f, 4.0f, 1.0f}, Spot{0.0f, -4.5f, 4.0f}, NavCosts{}, route, 3);
     Check(count == 3 && route[0] == 14, "a long route gives its first points");
 
     // The way search: everything within 4.1 m of way from the south-west corner, nearest first.

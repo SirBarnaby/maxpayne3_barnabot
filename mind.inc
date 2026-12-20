@@ -727,7 +727,7 @@ bool RunBullet(void* thread, Member& member, uint32_t handle, uint32_t targetHan
         aims[i] = Spot{point.x - y * across, point.y + x * across, point.z + up};
     }
     // (The gun on the opponent may still be off the place aimed at, near and wide: then nothing is fired or counted.)
-    if (!GunShot(thread, member, gunAim, aims, pellets, damage, blindfire ? CoverGunUp(member) : 0.0f, now)) {
+    if (!GunShot(thread, member, gunAim, aims, pellets, damage, 0.0f, now)) {
         Held(mi, kHeldWide);
         return false;
     }
@@ -1024,20 +1024,15 @@ void BulletClockSummary() {
 }
 
 // Hit from off to its side or behind: how far round it has turned toward the shooter 600 ms later (lab word hitlog logs
-// each), the measure of review 11's worst giveaway (Rook hit three times, 113 to 179 degrees off for 2 s). Lab word
-// turndesire: while it is still off, the body is given the shooter's way as the heading it should turn to
-// (SET_PED_DESIRED_HEADING: the game turns it at its own pace; never a heading set outright, gun.inc).
-const uint32_t kSetPedDesiredHeading = 0x961458F9;  // (body, heading)
+// each), the measure of review 11's worst giveaway (Rook hit three times, 113 to 179 degrees off for 2 s). (The game's
+// own turns, SET_PED_DESIRED_HEADING and TASK_TURN_PED_TO_FACE_PED, turned no faster, r425c-r428c: dead end.)
 const float kTurnWatchFrom = 60.0f;
 const unsigned long kTurnLookMs = 600, kTurnWatchMs = 1500;
-const uint32_t kTaskTurnPedToFacePed = 0xDE13490F;  // (body, other body, ms, 0)
-const float kTurnTaskFrom = 75.0f;
-const unsigned long kTurnTaskMs = 500, kTurnTaskHoldMs = 400;
 // A player hit from behind turns with the mouse, fast but never in no time (the owner's "instantly flicking",
 // 2026-12-04, was a turn in no time; on 2026-12-10 the owner allowed this fast, visible turn as the default). Lab word
 // slowturn: as before (the game's own turn pace only). The body is turned toward the shooter at most kFastTurnDegPerS, a
 // step each MindFrame look (at most kFastTurnStepMs of it), the last of the way slower; never mid-dive, mid-climb,
-// knocked over or getting up. The only place a fight sets a body's heading (gun_rules_test).
+// knocked over or getting up. With TurnLimit below, the only places a fight sets a body's heading (gun_rules_test).
 const float kFastTurnDegPerS = 450.0f;
 const unsigned long kFastTurnStepMs = 50;
 void TurnStep(void* thread, Member& member, uint32_t handle, const Spot& here, const Spot& there, unsigned long now) {
@@ -1059,6 +1054,42 @@ void TurnStep(void* thread, Member& member, uint32_t handle, const Spot& here, c
     ++mi.turnWatchSteps, mi.turnWatchTurned += std::fabs(turn);
 }
 
+// A fighting body never turns faster than kTurnMostDegPerS from one frame to the next. The game's own aiming and moving
+// tasks swing a body round in no time (the drill's turn sensor, level 40: 4 to 11 spins of 1200-2900 deg/s a run, in
+// fights, 0.5-2.7 s after the last order, q13-q15; the owner's "when they turn really quickly, their arms get broken"):
+// the way it faced last frame plus the most it may turn in the time between is put back. Not mid-dive, mid-climb, in a
+// cover pose, a vault, knocked over or getting up (their clips turn it), nor after a gap of over kTurnLimitGapMs.
+const float kTurnMostDegPerS = 720.0f;
+const unsigned long kTurnLimitGapMs = 100;
+// (Looked at no more often than this: the frame calls come several to a game frame, with TurnStep's own step between
+// two of them in the same millisecond; q18 held 20 of those 7 deg steps back and its bodies lagged their aim.)
+const unsigned long kTurnLimitEveryMs = 30;
+void TurnLimit(void* thread, Member& member, uint32_t handle, unsigned long now) {
+    Mind& mi = member.mi;
+    if (mi.limitAt && now - mi.limitAt < kTurnLimitEveryMs) return;
+    const CommandResult facing = Call(thread, kGetPedHeading, handle);
+    if (!facing.ok || !std::isfinite(facing.Float())) {
+        mi.limitAt = 0;
+        return;
+    }
+    const unsigned long since = mi.limitAt ? now - mi.limitAt : kTurnLimitGapMs + 1;
+    const float was = mi.limitHeading;
+    mi.limitAt = now ? now : 1, mi.limitHeading = facing.Float();
+    if (since > kTurnLimitGapMs || member.tk.diveStep != kDiveNone || member.tk.coverPose || member.carryUntil || member.vaultAt || ClimbTurning(member, now)) {
+        return;
+    }
+    const float turned = std::fmod(facing.Float() - was + 540.0f, 360.0f) - 180.0f;  // (-180 to 180)
+    const float most = kTurnMostDegPerS * (float)since / 1000.0f;
+    // (The game asked only for a turn held back: nearly every look ends before these two.)
+    if (std::fabs(turned) <= most + 1.0f || Call(thread, kIsPedRagdoll, handle, 0).Bool() || Call(thread, kIsPedGettingUp, handle).Bool()) return;
+    mi.limitHeading = was + (turned > 0 ? most : -most);
+    Call(thread, kSetPedHeading, handle, mi.limitHeading);
+    if (++g.mi.turnLimits <= 20) {
+        Log("squad: %s was turned %.0f deg in %lu ms (%.0f deg/s) while %s: held to %.0f deg/s", member.name, std::fabs(turned), since,
+            std::fabs(turned) * 1000.0f / (float)since, DoingText(member), kTurnMostDegPerS);
+    }
+}
+
 void MindTurnStart(void* thread, Member& member, uint32_t handle, uint32_t who, unsigned long now) {
     Mind& mi = member.mi;
     if (mi.turnWatchAt && now - mi.turnWatchAt < kTurnWatchMs) return;
@@ -1069,16 +1100,6 @@ void MindTurnStart(void* thread, Member& member, uint32_t handle, uint32_t who, 
     if (off <= kTurnWatchFrom) return;
     mi.turnWatchAt = now ? now : 1, mi.turnWatchWhom = whom, mi.turnWatchFrom = off, mi.turnWatchSeen = false, mi.turnStepAt = 0;
     mi.turnWatchSteps = 0, mi.turnWatchTurned = 0;
-    // Lab word turntask: the game's own turn on the spot toward the shooter (TASK_TURN_PED_TO_FACE_PED; r425c: bodies
-    // turned 28 degrees on average in 600 ms on their own, r426c with turndesire 44). Not mid-dive, mid-climb or
-    // knocked over; the fight's next leg starts once the turn has had its moment.
-    if (LabOption("turntask") && off > kTurnTaskFrom && member.tk.diveStep == kDiveNone && !member.carryUntil && !Call(thread, kIsPedRagdoll, handle, 0).Bool()) {
-        Call(thread, kTaskTurnPedToFacePed, handle, whom, (int)kTurnTaskMs, 0);
-        member.holdUntil = std::max(member.holdUntil, now + kTurnTaskHoldMs), member.holdWhy = "kTurnTaskHoldMs";
-        member.lastOrder = now;
-        mi.legUntil = 0;
-        ++g.mi.turnTasks;
-    }
 }
 void MindTurnWatch(void* thread, Member& member, uint32_t handle, unsigned long now) {
     Mind& mi = member.mi;
@@ -1099,7 +1120,6 @@ void MindTurnWatch(void* thread, Member& member, uint32_t handle, unsigned long 
                 member.name, mi.turnWatchFrom, off, now - mi.turnWatchAt, DoingText(member), mi.turnWatchSteps, mi.turnWatchTurned);
         }
     }
-    if (off > kGunCone && member.tk.diveStep == kDiveNone && LabOption("turndesire")) Call(thread, kSetPedDesiredHeading, handle, HeadingTo(here, there));
     if (off > kGunCone && !LabOption("slowturn")) TurnStep(thread, member, handle, here, there, now);
 }
 
@@ -1617,9 +1637,9 @@ void MindSummary() {
     }
     if (m.turnHits) {
         Log("squad: mind: %d hit(s) from more than %.0f degrees off its facing: %.0f degrees off on average at the hit, %.0f degrees %lu ms later; "
-            "%d turn task(s), %d fast turn step(s)", m.turnHits, kTurnWatchFrom, m.turnFromSum / (float)m.turnHits, m.turnLaterSum / (float)m.turnHits, kTurnLookMs,
-            m.turnTasks, m.turnSteps);
+            "%d fast turn step(s)", m.turnHits, kTurnWatchFrom, m.turnFromSum / (float)m.turnHits, m.turnLaterSum / (float)m.turnHits, kTurnLookMs, m.turnSteps);
     }
+    if (m.turnLimits) Log("squad: mind: %d frame(s) a fighting body was turned faster than %.0f deg/s and held back", m.turnLimits, kTurnMostDegPerS);
     if (g.tk.rolls || m.rollsNotFacing || m.divesNotFacing || m.throwsNotFacing) {
         Log("squad: mind: %d roll(s) out of the line of fire, %d of them right after a kill, the rest just after a hit; given up because the body did "
             "not face the right way: %d roll(s), %d dive(s), %d throw(s) (%d time(s) turned to its opponent to throw)", g.tk.rolls, g.tk.killRolls,

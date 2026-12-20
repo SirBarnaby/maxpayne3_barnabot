@@ -197,14 +197,19 @@ bool HardSnap(void* thread, Member& member, uint32_t handle, const Spot& here, c
     // with "no wall" once the opponent had moved.)
     float heading = HeadingTo(here, there), hidden = 0.0f;
     float wall = WallAhead(here, heading, &hidden);
-    if (wall > kHcWallFar) {
+    // (Then a little either side of that way: a body set down 0.3-0.8 m off its place looks past a corner's or a low
+    // wall's end, and the drills' cover parts found "no wall" at 2-4 of 12 places the map said a player fires from,
+    // q27-q33.)
+    static const float kTurns[] = {0.0f, 20.0f, -20.0f, 40.0f, -40.0f};
+    for (int i = 0; i < 5 && wall > kHcWallFar; ++i) {
         float hiddenThen = 0.0f;
-        const float wallThen = WallAhead(here, ar.hcHeading, &hiddenThen);
-        if (wallThen <= kHcWallFar) heading = ar.hcHeading, wall = wallThen, hidden = hiddenThen;
+        const float way = ar.hcHeading + kTurns[i], wallThen = WallAhead(here, way, &hiddenThen);
+        if (wallThen <= kHcWallFar) heading = way, wall = wallThen, hidden = hiddenThen;
     }
     if (wall >= kWallNone) {
         ++g.ar.hcNoWall;
-        HardSay(member, g.ar.hcNoWall, "finds no wall within %.1f m toward the player it hides from", kWallLook);
+        HardSay(member, g.ar.hcNoWall, "finds no wall within %.1f m toward the player it hides from (%.1f m from its place, %d step(s) up taken)", kWallLook,
+                BetweenFlat(here, ar.hcSpot), ar.hcSteps);
         return false;
     }
     if (wall > kWallSnug && ar.hcSteps < kHcStepsMost) {
@@ -222,9 +227,7 @@ bool HardSnap(void* thread, Member& member, uint32_t handle, const Spot& here, c
         HardSay(member, g.ar.hcDead + g.ar.hcNoWall, "takes no pose: %s", kind == CoverKind::None ? "the wall is no cover where it stands" : "a dead wall");
         return false;
     }
-    const bool low = kind == CoverKind::Low;
-    const bool onLeft = kind == CoverKind::HighLeft || (kind != CoverKind::HighRight && Dice(2) == 0);
-    ar.hcPose = low ? (onLeft ? kCoverLowLeft : kCoverLowRight) : (onLeft ? kCoverHighLeft : kCoverHighRight);
+    ar.hcPose = CoverPoseAt(kind, here, heading, wall);
     kit.blindYet = false;
     member.hideTarget = target;
     ar.hcSpot = here;
@@ -299,6 +302,12 @@ ArchRun HardTick(void* thread, Member& member, uint32_t handle, const Spot& here
     const int step = StepOf(member);
     switch (ar.hcStage) {
         case kHcGo:
+            // (Its way's link left out (PadLinkStalled): the place is looked for again, on the ways still open.)
+            if (st.linkShutAt && st.linkShutAt >= ar.hcStageAt) {
+                HardSay(member, ++g.ar.hcStalls, "does not reach its cover: its way's link is left out, %.1f m short", BetweenFlat(here, ar.hcSpot));
+                HardEnd(thread, member, handle, kHcStalled, now);
+                return kRunFailed;
+            }
             if (!st.arrivedAt) {
                 // (Near enough and held up, or out of time: the wall is looked at from where it stands. h005: 21 of 67
                 // ways to cover ran out of time, stalled a few metres short; the pad strafed the body instead.)

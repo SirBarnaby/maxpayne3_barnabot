@@ -1045,30 +1045,6 @@ void PlayerThink(ArchCtx& c) {
 
 // ---- The hook ------------------------------------------------------------------------------------------------------
 
-// Lab word steady (the think layer, h016 film: an opponent dropped out of what it knows for a moment and the mind went
-// from hunt to roam and back every 1.5 to 2 s, each time on a new route, and the body turned to and fro on the spot:
-// Nadia 5.5 s at a railing, Rook 5.5 s by a route point). A bot of an architecture that loses its opponent goes on
-// after them for kSteadyKeepMs from when it last had them (Think's own way there), unless they died or another is taken.
-const unsigned long kSteadyKeepMs = 5000;
-uint32_t ArchKeepTarget(void* thread, Member& member, uint32_t target, unsigned long now) {
-    ArchState& ar = member.ar;
-    if (!IsArch(StyleOf(member)) || !LabOption("steady")) return target;
-    if (target != kSlots) {
-        ar.keptTarget = target, ar.keptAt = now, ar.keeping = false;
-        return target;
-    }
-    if (!ar.keptAt || now - ar.keptAt >= kSteadyKeepMs || !Living(thread, BridgeSlotHandle(ar.keptTarget))) return target;
-    if (!ar.keeping) {
-        ar.keeping = true;
-        if (++g.ar.steadyKeeps <= 12 || LabOption("stylelog")) {
-            Log("arch: %s keeps after slot %u, out of what it knows: goes on after them up to %.1f s more", member.name, (unsigned)ar.keptTarget,
-                (float)(kSteadyKeepMs - (now - ar.keptAt)) / 1000.0f);
-        }
-    }
-    ++g.ar.steadyKept;
-    return ar.keptTarget;
-}
-
 void ArchSelfTest();
 
 // Each thought of a bot under an arch word (StyleThink): its mind picks and runs a skill; the body is moved by the pad,

@@ -99,11 +99,6 @@ def check() -> list[str]:
     tick = body_of(dive, "void ToolkitDiveTick(")
     if 'LabOption("divephase")' not in tick or "in < air && LabOption" not in tick:
         problems.append("dive.inc: the launch clip's phase is set without its word divephase or after the flight")
-    keep = body_of(arch, "uint32_t ArchKeepTarget(")
-    if 'LabOption("steady")' not in keep or "kSteadyKeepMs" not in keep or "Living(thread, BridgeSlotHandle(ar.keptTarget))" not in keep:
-        problems.append("arch.inc: ArchKeepTarget keeps a lost opponent without its word, without a time limit or after they died")
-    if "ArchKeepTarget(thread, member, ChooseTarget(" not in squad:
-        problems.append("squad.cpp: Think no longer passes its target choice through ArchKeepTarget (lab word steady)")
     return problems
 
 

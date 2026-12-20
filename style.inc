@@ -130,7 +130,7 @@ void PadPlace(StyleState& st, const Spot& place, const char* why) {
 void PadPoint(StyleState& st, int point, const char* why) {
     PadPlace(st, NavSpot(point), why);
     st.pathCount = NavReachWay(point, st.path, (int)(sizeof st.path / sizeof st.path[0]));
-    st.pathNext = 0;
+    st.pathNext = 0, st.linkStallsAt = -1;
 }
 void PadStand(StyleState& st, bool crouch, unsigned long ms, unsigned long now, const char* why) {
     if (st.want != kPadStand || st.wantCrouch != crouch) st.padOrderAt = 0;
@@ -145,6 +145,19 @@ bool PadFree(void* thread, const Member& member, uint32_t handle, unsigned long 
     return !Call(thread, kIsPedRagdoll, handle, 0).Bool() && !Call(thread, kIsPedGettingUp, handle).Bool();
 }
 
+// Floor at `place`, and a knee-high line to it from the body (each kPadKnee over its floor) clear of the level: the
+// game's sight test below runs from the eyes and passes over a low wall or a rail, which the body then pressed against
+// (q26 level 41: 14 presses on the pad's steps; drill 03 8.5 s at a knee-high wall 0.4 m off). The line follows the
+// floor's rise, so stairs and ramps stay open. Probe not usable: as HasFloor.
+const float kPadKnee = 0.45f;
+bool PadStepClear(const Spot& here, const Spot& place) {
+    float ground = place.z - kNavBody;
+    if (!HasFloor(place, &ground)) return false;
+    const float from[3] = {here.x, here.y, here.z - kNavBody + kPadKnee}, to[3] = {place.x, place.y, ground + kPadKnee};
+    LineHit hit;
+    return LineProbe(from, to, kProbeLevel, &hit) != 1;
+}
+
 // A point `far` ahead along (x, y) with floor and nothing in the way, or the nearest way round (turned up to 125
 // degrees, `side` first). The way it found into (x, y).
 bool PadCarrot(void* thread, uint32_t handle, const Spot& here, float* x, float* y, float far, int side, Spot* to) {
@@ -155,7 +168,7 @@ bool PadCarrot(void* thread, uint32_t handle, const Spot& here, float* x, float*
         Spot place{here.x + wx * far, here.y + wy * far, here.z};
         const int point = NavReady() ? NavPointAt(place, 1.5f) : -1;
         if (point >= 0) place.z = NavSpot(point).z;
-        if (!HasFloor(place) || !Call(thread, kHasPedClearLosToSphere, handle, place.x, place.y, place.z, 0.5f).Bool()) continue;
+        if (!PadStepClear(here, place) || !Call(thread, kHasPedClearLosToSphere, handle, place.x, place.y, place.z, 0.5f).Bool()) continue;
         *x = wx, *y = wy, *to = place;
         return true;
     }
@@ -172,6 +185,28 @@ void PadOrderMove(void* thread, Member& member, uint32_t handle, const Spot& her
     }
     st.padTo = to, st.padFrom = here, st.padX = x, st.padY = y, st.padOrderAt = now ? now : 1, st.padStanding = false;
     ++g.st.orders[st.style];
+}
+
+// A body that stalls twice on the way to the same point of its way, near the link there, could not get along that link:
+// it counts for later ways and routes (nav stops) and is left out of them for a while, as DropLink does for routes.
+// q26/q30 level 41 drill 09: a run for cover pressed 8.5 s at a wall its way's link went through, ran for the same
+// cover 6 s later and pressed there again.
+const float kPadLinkNear = 1.0f;
+void PadLinkStalled(StyleState& st, const Spot& here, unsigned long now) {
+    if (!st.wantByPlace || st.pathNext < 1 || st.pathNext >= st.pathCount) return;
+    if (st.linkStallsAt != st.pathNext) st.linkStallsAt = st.pathNext, st.linkStalls = 0;
+    const int a = st.path[st.pathNext - 1], b = st.path[st.pathNext];
+    if (++st.linkStalls != 2 || OffLine(here, NavSpot(a), NavSpot(b)) > kPadLinkNear) return;
+    NavStopped(a, b);
+    NavShut(a, b, now, kNavShutMs);
+    // (The rest of the way went on through that link: straight for the place from here, round what is in the way;
+    // q34 drill 09 stalled 4 times more on a link already left out.)
+    st.pathCount = st.pathNext, st.linkShutAt = now ? now : 1;
+    if (++g.st.linksStalled <= 20) {
+        const Spot from = NavSpot(a), to = NavSpot(b);
+        Log("style: a body stalled twice on its way's link from (%.1f, %.1f, %.1f) to (%.1f, %.1f, %.1f): left out of ways and routes for %lu s",
+            from.x, from.y, from.z, to.x, to.y, to.z, kNavShutMs / 1000);
+    }
 }
 
 void PadOrderStand(void* thread, Member& member, uint32_t handle, unsigned long now) {
@@ -323,7 +358,7 @@ void PadLegs(void* thread, Member& member, uint32_t handle, unsigned long now) {
             Log("style: %s (%s) is still in a fight while it %s: the pad moves it", member.name, kStyleNames[s], st.why);
         }
         if (++st.padStalls >= kPadStallsMost) {
-            Call(thread, kClearPedTasksImmediately, handle);
+            ClearNow(thread, handle);
             st.padStalls = 0;
             ++g.st.unstuck[s];
             Log("style: %s (%s) did not move for %d orders in a row: its task is cleared", member.name, kStyleNames[s], kPadStallsMost);
@@ -375,6 +410,7 @@ void PadLegs(void* thread, Member& member, uint32_t handle, unsigned long now) {
     if (stalled) {
         st.padSide = -st.padSide;
         ++g.st.stalls[s];
+        PadLinkStalled(st, here, now);
         exact = false;  // (its own way's point did not take it on: round what is in the way)
     } else if (!st.stillSince) {
         st.padStalls = 0;
@@ -409,6 +445,7 @@ void StyleFrame(void* thread, unsigned long now) {
         const uint32_t handle = BridgeSlotHandle(member.slot);
         if (!handle || !Living(thread, handle)) continue;
         if (st.style == kArchPlayer) PlayerFrame(thread, member, handle, now);
+        TurnLimit(thread, member, handle, now);
         PadGun(thread, member, handle, now);
         if (now - st.frameAt < kPadEveryMs && now >= st.frameAt) continue;
         st.frameAt = now;

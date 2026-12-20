@@ -221,7 +221,7 @@ void LabRequest(const wchar_t* file, const char* text) {
 bool ShowcaseMenuUp(void* thread, unsigned long now);  // (cover.inc)
 
 // A lab picture (the plugin's own picture file, MP3Kex.shot: frameshot.cpp takes it at the next frame). Only lab words
-// in a game the lab started call this (deathshot here, coverdrill in cover.inc); never in the owner's game.
+// in a game the lab started call this (deathshot here, showcase in cover.inc, drill in drill.inc); never in the owner's game.
 void LabShot(const char* name) { LabRequest(L"MP3Kex.shot", name); }
 
 // The human's hits, for the game's record; lab word dmglog: also their log and the human's top speed.

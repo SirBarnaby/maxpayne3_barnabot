@@ -67,7 +67,6 @@ struct Kit {
     Spot diveFrom;
     float divePeak = 0;  // dive2: the highest the body went over its start in the flight (m)
     float divePhase = -1;  // lab word divephase: the launch clip's phase as the game read it at the flight's last tick
-    bool diveProbed = false;  // lab word diveprobe: this dive's mid-flight line was written
     float diveX = 0, diveY = 0;
     bool divePushed = false;
     char diveClip[64] = "";
@@ -152,11 +151,11 @@ struct KitMatch {
     // pose waited for the body to turn, blindfire bursts and their bullets, climbs onto ledges with the players' clip.
     int coverPoses[4] = {}, coverTurns = 0, coverClipFailed = 0, blindfires = 0, blindShots = 0, blindByHolders = 0, climbClips = 0;
     int blindUnknown = 0;  // blindfires held back: the opponent not seen nor hit by lately (CoverHold)
+    int blindWalled = 0;   // ... and as the clip's gun would meet a wall (BlindGetsOut)
+    int lowEdged = 0, lowNoEdge = 0;  // low poses taken at the wall's end; at a wall that goes on both ways
     int sideSwaps = 0;  // switches from a sniper rifle to the sidearm up close (brain.inc ToolkitSideSwap)
     int coverSteps = 0, coverNoWall = 0;  // steps up to the cover's wall, hiding places with no wall near (no pose)
     int coverSnaps = 0, coverDead = 0;                   // hiding places moved up to the wall that hides them as they were chosen (GoesToHide)
-    int coverDrill = 0, coverDrillShots = 0;  // lab word coverdrill: the clip shown next, the pictures of the last one taken
-    unsigned long coverDrillAt = 0;
     int attachAsked = 0, attachTaken = 0, armourLogged = 0;
     int smokes = 0, duckTaunts = 0;
     int notLoaded[32] = {};        // per weapon of kWeapons: how often it was not loaded when a body was armed

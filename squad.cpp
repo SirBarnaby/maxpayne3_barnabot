@@ -146,6 +146,15 @@ const char* LastOrderName(uint32_t slot, unsigned long now, unsigned long* age) 
     return OrderName(note.hash);
 }
 
+// The game's ClearPedTasksImmediately also turns the body at once to a heading of the game's own (p013a: 10 of 18
+// turns faster than 900 deg/s came within 0.3 s of one, 9 of them to the same heading, wherever the body faced): the
+// body is turned back the way it faced, so that the clear stops its task and nothing else.
+void ClearNow(void* thread, uint32_t handle) {
+    const float heading = Call(thread, kGetPedHeading, handle).Float();
+    Call(thread, kClearPedTasksImmediately, handle);
+    if (std::isfinite(heading)) Call(thread, kSetPedHeading, handle, heading);
+}
+
 // Was the body's last order a straight walk to this very spot, given less than `withinMs` ago? Giving the same order
 // again makes the body start its walk anew, and a body that is asked again every half second (a route planned again
 // because the opponent it leads to keeps moving) never gets going.
@@ -464,9 +473,15 @@ const int kTrailTries = 3;
 const int kStallsToClimb = 1, kStallsToJump = 3, kStallsToPutBack = 9;
 // A body stuck again within this time and distance of where it was put back is frozen (Unstick): a short knock-down.
 const unsigned long kFrozenWithinMs = 120000;
+const unsigned long kPutFallForgetMs = 300000;  // a knock-down that did not free a body, frozen where it was put back, counts this long (q25: 130 s apart)
 const float kFrozenNear = 5.0f;
 const int kFrozenFallMs = 600;
 const float kStraightToGoal = 25.0f;  // a goal without a known way is walked to in a straight line only from this near
+// A straight line to an opponent out of sight is walked only when the game's probe finds the first kStraightLook of it
+// clear at knee and chest height over the body's place (see StraightClear); else kNoWayLeaveMs exploring.
+const float kStraightLook = 6.0f, kStraightKnee = -0.55f, kStraightChest = 0.25f;
+const unsigned long kNoWayLeaveMs = 6000;
+const int kStraightBlockedLogged = 12;
 const float kFallBackWithin = 15.0f;  // a body fallen out of the map goes back to a walked place this near
 const float kFallAway = 4.0f, kHoleShut = 2.5f;  // ... but this far from a hole in the floor at least; ways within kHoleShut of it are shut
 const unsigned long kHoleShutMs = 120000;
@@ -815,6 +830,7 @@ struct Member {
     unsigned long orderedAt = 0, trialAt = 0;
     Spot trialFrom;
     int nearPoint = -1;           // the map point it has been near since `nearSince` while sent to it (see kNearPoint)
+    int gaveUpPoint = -1;         // the last map point it went on past without reaching it (no way back onto its stretch)
     unsigned long nearSince = 0, nearSeen = 0;
     float nearBest = 0;           // ... and the nearest it has been to it (the clock starts again while it still gets nearer)
     unsigned long labSetAt = 0;   // lab ("bombtest"): when it was last set on a bomb site
@@ -858,6 +874,7 @@ struct Member {
     unsigned long hangAt = 0;
     Spot putSpot;                 // where it was last put back (stuck check) and when: a body stuck there again is frozen
     unsigned long putAt = 0;
+    unsigned long putFallAt = 0;  // when it was last knocked down, frozen where it was put back
     unsigned long hopAt = 0;
     int hops = 0;
     bool careful = false;         // after getting stuck on a route: point by point, no straight stretches
@@ -938,6 +955,7 @@ struct Squad {
     unsigned long lastFeed = 0, lastSave = 0;
     int looksLogged = 0, linksLogged = 0, circlesLogged = 0;
     int asides = 0;                                   // steps aside from what stopped a bot on a nav link (StepAside)
+    int straightBlocked = 0;                          // straight lines at an unseen opponent refused: they met a wall (StraightClear)
     int navRoutes = 0, navNoRoute = 0, navShut = 0;  // routes on the nav data this match: found, not found, links left out
     int noWayAgain = 0;                               // ways not looked for again, as they were just found missing
     bool chatty = false;  // lab aid: every exploring decision is logged
@@ -1140,8 +1158,16 @@ bool Living(void* thread, uint32_t handle) {
 
 // Sets a body down elsewhere. Its walk map trail (`walker`: its slot, the human's 0) ends there: the way from where it
 // was is no walk (hops taken for walks made links into walls).
+// A body moved by hand keeps the way it faced: the game's own move turns it to one fixed heading (147 on map 40) in no
+// time (the drill's turn sensor: 4 of 4 bodies set on a walk map point spun at 1000-2400 deg/s, q02/q025).
+void PlaceBody(void* thread, uint32_t handle, float x, float y, float z) {
+    const float heading = Call(thread, kGetPedHeading, handle).Float();
+    Call(thread, kSetPedCoordsNoOffset, handle, x, y, z);
+    if (std::isfinite(heading)) Call(thread, kSetPedHeading, handle, heading);
+}
+
 void SetBodyAt(void* thread, uint32_t handle, const Spot& to, int walker) {
-    Call(thread, kSetPedCoordsNoOffset, handle, to.x, to.y, to.z);
+    PlaceBody(thread, handle, to.x, to.y, to.z);
     WalkMapLost(walker);
 }
 
@@ -1494,6 +1520,7 @@ void NewBody(void* thread, Member& member, uint32_t handle, unsigned long now) {
     member.nowhereSince = member.hideUntil = member.hideNotBefore = member.hidAt = member.carryUntil = 0;
     member.ducked = false;
     member.routeCount = member.orderedCount = 0;
+    member.gaveUpPoint = -1;
     member.trialAt = 0;
     member.exploreOnTrail = false;
     WalkMapLost((int)member.slot);
@@ -2385,9 +2412,8 @@ unsigned long PressedMs() { return LabOption("slowpress") ? kPressedOldMs : kPre
 // Not a step on (kVaultStill) for kPressedMs: pressed, not walking slowly toward its point (a careful walk stays within
 // kStandRoom for a second). Not the body's speed: a body that runs on the spot against a wall says 4 to 5 m/s (review 16,
 // r457c: Marlowe 8 s at a crate by a stair, speed 0 / 5.4 / 0.6 / 4.9, never counted as pressed; r449c-r456c with the
-// speed rule). Lab word speedpress: the speed rule.
-bool PressedStill(void* thread, const Member& member, uint32_t handle, unsigned long now) {
-    if (LabOption("speedpress")) return Call(thread, kGetPedSpeed, handle).Float() < kNotMovingSpeed;
+// speed rule).
+bool PressedStill(const Member& member, unsigned long now) {
     return member.stillSince && now - member.stillSince >= PressedMs();
 }
 
@@ -2464,7 +2490,9 @@ bool OrderRoute(void* thread, Member& member, uint32_t handle, const Spot& here,
     Spot from = here, first{};
     // Off the stretch it should be on (pushed aside in a fight, or it slid along a wall): back onto it the short
     // way first, and on from there. A straight line to the stretch's end may lead through what the stretch goes round.
-    if (member.routeNext > 0) {
+    // Not from a point it could not reach: that sent it back to the very point it had just gone on past, every 2.5 s
+    // for 16 s against a wall (p005 drills 01 and 09).
+    if (member.routeNext > 0 && member.route[member.routeNext - 1] != member.gaveUpPoint) {
         const Spot a = member.routeAt[member.routeNext - 1], b = member.routeAt[member.routeNext];
         const float bx = b.x - a.x, by = b.y - a.y, length2 = bx * bx + by * by;
         float t = length2 > 0.0001f ? ((here.x - a.x) * bx + (here.y - a.y) * by) / length2 : 0.0f;
@@ -2555,6 +2583,7 @@ bool WalkRoute(void* thread, Member& member, uint32_t handle, const Spot& here, 
                 nextAt.y, nextAt.z, nextFlat);
         }
         member.nearPoint = -1;
+        member.gaveUpPoint = next;
         member.orderedCount = 0;  // (a point route that does not get the body to its point is given again from the next one)
         if (++member.routeNext >= member.routeCount) return false;
     }
@@ -2606,13 +2635,13 @@ bool BadStart(const Member& member, const Spot& point, unsigned long now) {
     return false;
 }
 
-int PlanRoute(Member& member, const Spot& here, int goalWalker, const Spot& goal, unsigned long now) {
+int PlanRoute(Member& member, const Spot& here, int goalWalker, const Spot& goal, unsigned long now, bool shutToo = false) {
     PerfScope perfScope(PerfPart::Route);
     int count = 0;
     const bool nav = NavReady();
     // (A way just found missing is not looked for again from about the same place for a while: a search that fails
     // looks at everything it can reach, and the bot asks again at every thought while it has no way.)
-    if (member.noWayAt && now - member.noWayAt < kNoWayAgainMs && BetweenFlat(here, member.noWayFrom) < kNoWaySame &&
+    if (!shutToo && member.noWayAt && now - member.noWayAt < kNoWayAgainMs && BetweenFlat(here, member.noWayFrom) < kNoWaySame &&
         Between(goal, member.noWayTo) < kNoWaySame) {
         ++g.noWayAgain;
         return 0;
@@ -2620,6 +2649,7 @@ int PlanRoute(Member& member, const Spot& here, int goalWalker, const Spot& goal
     if (nav) {
         NavCosts costs;
         costs.now = now;
+        costs.shutToo = shutToo;
         if (LabOption("novault")) costs.vault = -1.0f;
         // The opponents it knows of (the senses' memory: seen, heard, on the minimap or by a hit) make the places they
         // see cost more, and open ground more than when calm; without honest senses, where it last saw one.
@@ -2652,17 +2682,31 @@ int PlanRoute(Member& member, const Spot& here, int goalWalker, const Spot& goal
         --count;
         ++g.badStartsSkipped;
     }
-    if (onNav != member.routeNav) member.orderedCount = 0, member.toward = -1, member.nearPoint = -1;  // (the other kind's point numbers mean nothing here)
+    // (The other kind's point numbers mean nothing here.)
+    if (onNav != member.routeNav) member.orderedCount = 0, member.toward = -1, member.nearPoint = member.gaveUpPoint = -1;
     member.routeNav = onNav;
     return count;
 }
 
+// Whether the first kStraightLook of the straight line from the body to `to` is clear at knee and chest height.
+bool StraightClear(const Spot& here, const Spot& to) {
+    const float dx = to.x - here.x, dy = to.y - here.y, length = std::sqrt(dx * dx + dy * dy);
+    if (!(length > 0.3f)) return true;
+    const float k = std::min(1.0f, kStraightLook / length);
+    for (const float up : {kStraightKnee, kStraightChest}) {
+        const float from[3] = {here.x, here.y, here.z + up}, end[3] = {here.x + dx * k, here.y + dy * k, here.z + up};
+        LineHit hit;
+        if (LineProbe(from, end, kProbeLevel, &hit) == 1) return false;
+    }
+    return true;
+}
+
 // Moves the bot to the goal along its way (PlanRoute), planning it again now and then (the goal may move). False: no
 // way to the goal is known.
-bool FollowTrail(void* thread, Member& member, uint32_t handle, const Spot& here, const Spot& goal, int goalWalker, unsigned long now) {
+bool FollowTrail(void* thread, Member& member, uint32_t handle, const Spot& here, const Spot& goal, int goalWalker, unsigned long now, bool shutToo = false) {
     if (!member.routeCount || member.routeNext >= member.routeCount || now - member.routePlannedAt >= kPlanAgainMs ||
         Between(goal, member.routeGoal) > kGoalMoved) {
-        member.routeCount = PlanRoute(member, here, goalWalker, goal, now);
+        member.routeCount = PlanRoute(member, here, goalWalker, goal, now, shutToo);
         member.routeNext = 0;
         member.routeLeg = -1;
         member.routeGoal = goal;
@@ -2746,6 +2790,9 @@ void DropLink(Member& member, const Spot& here, unsigned long now) {
         if (!onLink || cutCorner) return;
         // The first time a while: the bot steps aside, to the side with room, and goes on point by point (Unstick).
         // A link is left out only when that did not help: on 2026-12-05 the owner's matches left 106 links out.
+        // (Each stop on the link counts for later routes, the one it steps aside from too: q24 learned 1 link in a
+        // run from the second stops alone, 8 bots' stops stepped aside from.)
+        NavStopped(a, b);
         if (!member.asideAt || now - member.asideAt > kAsideForgetMs) {
             member.asideDue = true;
             return;
@@ -2799,7 +2846,7 @@ void DropLink(Member& member, const Spot& here, unsigned long now) {
 // takes a bot up there, and the game's jump task gains no height. A bot that stands still under a point of its route
 // that lies that much higher, a step away, does what the player's climb does: it hops (the game's jump) and is set
 // on the point while in the air. Bomb sites on raised parts were out of reach without this.
-const float kVaultUpLeast = 0.5f, kVaultUp = 1.4f, kVaultReach = 1.6f, kVaultStill = 0.4f;
+const float kVaultStill = 0.4f;
 const float kVaultMedFrom = 0.95f;  // a ledge this high or more takes the players' waist-high climb, a lower one the low climb
 const unsigned long kVaultAfterMs = 1500, kVaultLiftMs = 450;
 const int kVaultLooksAhead = 3;  // route points looked at, from the one walked to
@@ -2878,7 +2925,7 @@ bool Vault(void* thread, Member& member, uint32_t handle, const Spot& here, unsi
         snprintf(clip, sizeof clip, "mped_%s_climb_%s_start_fwd", sidearm ? "pstl" : "rifle", up < kVaultMedFrom ? "low_75cm_l" : "med_75cm");
         bool byClip = g.tk.animReady[core] && !LabOption("noclimbclip");
         if (byClip) {
-            Call(thread, kClearPedTasksImmediately, handle);
+            ClearNow(thread, handle);
             byClip = PlayAnim(thread, handle, core, clip);
         }
         if (byClip) ++g.tk.climbClips;
@@ -2928,7 +2975,7 @@ bool NavVault(void* thread, Member& member, uint32_t handle, const Spot& here, u
 // hardcover.inc): the players' vault clip (else the game's jump), and the body carried from `here` to `to` over the top
 // while it plays (CarryFrame). `point`: the nav point it lands at (-1 none). True when the players' clip plays.
 bool VaultCarry(void* thread, Member& member, uint32_t handle, const Spot& here, const Spot& to, int point, unsigned long now) {
-    Call(thread, kClearPedTasksImmediately, handle);
+    ClearNow(thread, handle);
     const bool sidearm = Sidearm(member);
     const AnimDict dict = sidearm ? kAnimDefaultCore : kAnimRifleCore;
     const bool clip = g.tk.animReady[dict] && PlayAnim(thread, handle, dict, sidearm ? "mped_dflt_vault_thin_medhigh_aimfwd" : "mped_rifle_vault_thin_medhigh_aimfwd");
@@ -2960,7 +3007,7 @@ void CarryFrame(void* thread, unsigned long now) {
         const Spot& a = member.carryFrom;
         const Spot& b = member.carryTo;
         const float lift = kNavVaultLift * std::sin(t * std::numbers::pi_v<float>);
-        Call(thread, kSetPedCoordsNoOffset, handle, a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t + lift);
+        PlaceBody(thread, handle, a.x + (b.x - a.x) * t, a.y + (b.y - a.y) * t, a.z + (b.z - a.z) * t + lift);
         if (t >= 1.0f) {
             member.carryUntil = 0;
             if (member.routeNext < member.routeCount && member.route[member.routeNext] == member.carryPoint) ++member.routeNext;
@@ -3075,6 +3122,7 @@ bool ThrowShift(void* thread, Member& member, uint32_t handle, unsigned long now
 // Counts one more time that the bot got nowhere. True when it jumps or was put back at its spawn spot (then nothing
 // else is ordered in this thought). `onRoute`: it was going along its route (a route kept from before, while it went
 // another way, is not to blame).
+bool EndStuckBody(void* thread, Member& member, uint32_t handle, int tries, const char* how);
 bool Unstick(void* thread, Member& member, uint32_t handle, bool onRoute, unsigned long now) {
     ++member.stalls;
     const Spot here = Where(thread, handle);
@@ -3109,7 +3157,7 @@ bool Unstick(void* thread, Member& member, uint32_t handle, bool onRoute, unsign
         const bool watched = !farther && g.player && !HumanOutOfPlay() && Living(thread, g.player) && Call(thread, kHasPedClearLosToPed, g.player, handle).Bool();
         Log("squad: %s is wedged at (%.1f, %.1f, %.1f) and %s the walk map point %.1f m away%s", member.name, here.x, here.y, here.z,
             watched ? "walks to" : "is set on", Between(here, to), farther ? " (the last one, nearer by, did not help)" : watched ? " (the human can see it)" : "");
-        Call(thread, kClearPedTasksImmediately, handle);
+        ClearNow(thread, handle);
         if (watched) Call(thread, kTaskGoStraightToCoord, handle, to.x, to.y, to.z, kSlowPace, 5000);
         else SetBodyAt(thread, handle, to, (int)member.slot);
         if (watched) member.holdUntil = now + kStepAsideMs, member.holdWhy = "kStepAsideMs";
@@ -3162,8 +3210,12 @@ bool Unstick(void* thread, Member& member, uint32_t handle, bool onRoute, unsign
                 Call(thread, kIsPedVaulting, handle).Bool() ? "vaulting " : "", Call(thread, kIsPedOnFoot, handle).Bool() ? "on foot" : "not on foot",
                 Call(thread, kGetPedSpeed, handle).Float());
     }
+    // (Frozen again after that knock-down: q09 and q25, level 40 drills, stood arms spread and no gun in hand through 6
+    // and 8 hunts, put back and knocked down every 130 s, as r504c and r507c: only death frees such a body.)
+    if (frozen && member.putFallAt && now - member.putFallAt <= kPutFallForgetMs && EndStuckBody(thread, member, handle, 2, "is frozen again where it was put back")) return true;
     if (frozen && !LabOption("oldfreeze")) {
-        Call(thread, kClearPedTasksImmediately, handle);
+        member.putFallAt = now ? now : 1;
+        ClearNow(thread, handle);
         Call(thread, kSetPedToRagdoll, handle, kFrozenFallMs, kFrozenFallMs, 0, 0, 0, 0, 0);
         ++g.frozenFalls;
         Log("squad: %s is frozen where it was put back and is knocked down to free it (%d so far)", member.name, g.frozenFalls);
@@ -3178,7 +3230,7 @@ bool Unstick(void* thread, Member& member, uint32_t handle, bool onRoute, unsign
     }
     // Whatever the body is caught in is cut off (one stood "getting up" for minutes after a knock-down). Then it is
     // put where its body appeared, or, for a body taken over from an earlier build, where any body appeared.
-    Call(thread, kClearPedTasksImmediately, handle);
+    ClearNow(thread, handle);
     const Spot* to = member.spawnKnown ? &member.spawnSpot : g.placeCount ? &g.places[Dice(g.placeCount)] : nullptr;
     Log("squad: %s was stuck at (%.1f, %.1f, %.1f) and is %s", member.name, here.x, here.y, here.z,
         to ? "put back where a body appeared" : "freed from what it was doing");
@@ -3652,10 +3704,12 @@ bool RunFromStunner(void* thread, Member& member, uint32_t handle, const Spot& h
 // (seen 2026-11-29: a whole team fell at a round start on the docks, the game crashed when the match ended).
 // So: a body that drops with nothing under it, or that the game holds frozen for a floor that does not come, is set
 // on the nearest place where bodies appear that has floor now. True when the body was moved.
-bool HasFloor(const Spot& at) {
-    float ground = 0;
-    const int found = GroundUnder(at.x, at.y, at.z + kProbeFrom, &ground);
-    return found < 0 || (found > 0 && ground > at.z - kFloorWithin);
+// *ground (when asked): the floor's height, left as it was when the probe cannot run.
+bool HasFloor(const Spot& at, float* ground = nullptr) {
+    float found = ground ? *ground : 0.0f;
+    const int probed = GroundUnder(at.x, at.y, at.z + kProbeFrom, &found);
+    if (ground && probed > 0) *ground = found;
+    return probed < 0 || (probed > 0 && found > at.z - kFloorWithin);
 }
 
 // The lab player to `at` (on its ground), what it was doing dropped (the learning tour, the survey): only in a game the
@@ -3719,7 +3773,6 @@ int FloorBelow(const Spot& at) {
     return LineProbe(from, to, kProbeLevel, &hit);
 }
 
-bool EndStuckBody(void* thread, Member& member, uint32_t handle, int tries, const char* how);
 bool Floored(void* thread, Member& member, uint32_t handle, unsigned long now) {
     const Spot at = Where(thread, handle);
     const float before = member.height;  // (where it stood at its last thought)
@@ -3782,7 +3835,7 @@ bool Floored(void* thread, Member& member, uint32_t handle, unsigned long now) {
     if (!to) return false;
     Log("squad: %s %s at (%.1f, %.1f, %.1f) and is set on (%.1f, %.1f, %.1f), %s", member.name, why, at.x, at.y, at.z, to->x, to->y, to->z,
         walked >= 0 ? "a walked place near where it stood" : "where bodies appear and the map has floor");
-    Call(thread, kClearPedTasksImmediately, handle);
+    ClearNow(thread, handle);
     SetBodyAt(thread, handle, *to, (int)member.slot);
     member.routeCount = 0;
     member.doing = Doing::Nothing;
@@ -3806,10 +3859,10 @@ bool EndStuckBody(void* thread, Member& member, uint32_t handle, int tries, cons
     const int health = Call(thread, kGetPedHealth, handle).Int();
     Log("squad: %s %s after %d tries and is past freeing: its body is ended so that it comes back (health %d)", member.name, how, tries, health);
     ++g.stuckBodiesEnded;
-    Call(thread, kClearPedTasksImmediately, handle);
+    ClearNow(thread, handle);
     Call(thread, kApplyDamageToPed, handle, std::max(health, 1), 0);
     member.airTries = member.frozenTries = 0;
-    member.airSince = member.frozenAt = 0;
+    member.airSince = member.frozenAt = member.putFallAt = 0;
     member.holdUntil = 0;
     return true;
 }
@@ -3842,8 +3895,8 @@ bool Hangs(void* thread, Member& member, uint32_t handle, unsigned long now) {
     member.hangSpot = at, member.hangAt = now;
     if (member.airTries >= kHangTriesMost && EndStuckBody(thread, member, handle, member.airTries, "hangs in the air")) return true;
     const int kind = member.airTries++ % 3;
-    Call(thread, kClearPedTasksImmediately, handle);
-    if (kind == 0) Call(thread, kSetPedCoordsNoOffset, handle, at.x, at.y, at.z + kHangDrop);
+    ClearNow(thread, handle);
+    if (kind == 0) PlaceBody(thread, handle, at.x, at.y, at.z + kHangDrop);
     else if (kind == 1) Call(thread, kTaskJump, handle, true);
     else Call(thread, kSetPedToRagdoll, handle, kFrozenFallMs, kFrozenFallMs, 0, 0, 0, 0, 0);
     ++g.hangTries;
@@ -3877,7 +3930,7 @@ bool Frozen(void* thread, Member& member, uint32_t handle, const Spot& here, uns
     if (member.frozenTries >= kFrozenTriesMost && EndStuckBody(thread, member, handle, member.frozenTries, "takes no orders on its fight legs")) return true;
     const int kind = member.frozenTries++ % 2;
     member.frozenAt = now, member.frozenSpot = here;
-    Call(thread, kClearPedTasksImmediately, handle);
+    ClearNow(thread, handle);
     if (kind == 0 && member.weapon) Call(thread, kGiveWeaponToPedHand, handle, member.weapon->hash, kStartAmmo, 0);
     else if (kind == 1) Call(thread, kSetPedToRagdoll, handle, kFrozenFallMs, kFrozenFallMs, 0, 0, 0, 0, 0);
     if (++g.stillTries <= kFrozenLogged)
@@ -4286,7 +4339,7 @@ void NavTrialStep(void* thread, Member& member, uint32_t handle, unsigned long n
         if (farthest < 0 || Between(q.places[farthest], here) < 15.0f) return;
         const CommandResult after = Call(thread, kAreAllNavmeshRegionsLoaded);
         q.navTrialFrom = here, q.navTrialTo = q.places[farthest], q.navTrialSlot = member.slot;
-        Call(thread, kClearPedTasksImmediately, handle);
+        ClearNow(thread, handle);
         Call(thread, kTaskFollowNavMeshToCoord, handle, q.navTrialTo.x, q.navTrialTo.y, q.navTrialTo.z, 2, 20000, 0.25f, 0, 0);
         member.holdUntil = now + 8500, member.holdWhy = "8500", member.lastOrder = now;
         Log("squad: nav trial: regions loaded now: %s; %s is sent by the nav mesh from (%.1f, %.1f, %.1f) to (%.1f, %.1f, %.1f), %.0f m",
@@ -4523,7 +4576,7 @@ bool GoesNowhere(void* thread, Member& member, uint32_t handle, const Spot& here
     Log("squad: %s has got nowhere near (%.1f, %.1f, %.1f) for %lu s (%s); it starts again at (%.1f, %.1f, %.1f), where a body appeared",
         member.name, member.nowhereSpot.x, member.nowhereSpot.y, member.nowhereSpot.z, (now - member.nowhereSince) / 1000, DoingText(member),
         to->x, to->y, to->z);
-    Call(thread, kClearPedTasksImmediately, handle);
+    ClearNow(thread, handle);
     SetBodyAt(thread, handle, *to, (int)member.slot);
     if (member.target < kSlots) member.leaveAloneUntil[member.target] = now + kNowhereLeavesMs;
     member.stalls = 0;
@@ -4582,11 +4635,12 @@ static_assert(std::size(kReloadCoverPct) == kSkillCount && std::size(kHitCoverPc
 // Cover the players' way (cover.inc, included after mind.inc): the pose a hiding place calls for, held once there,
 // blindfire from it, let go when it leaves.
 const float kBlindSpread = 2.5f;  // a blindfire shot's spread, times an aimed one's (mind.inc RunBullet)
-float CoverGunUp(const Member& member);
 bool CoverArrive(void* thread, Member& member, uint32_t handle, uint32_t targetHandle, const Spot& here, unsigned long now);
 float WallAhead(const Spot& here, float heading, float* hidden);
 const float kWallNone = 99.0f;  // WallAhead: no wall within its looks
-const float kWallSnug = 0.95f;  // a wall this near (or nearer) is the body's own cover: no step
+// A wall this near (or nearer) is the body's own cover: no step. (A player's body in cover touches its wall; at 0.95 m, the
+// first value, q01-p014a pictured a low pose 1.0 m off its wall: a crouch in the open.)
+const float kWallSnug = 0.7f;
 // Whether this bot takes the players' cover poses (cover.inc CoverClipsFor, before its clips are known to be loaded).
 bool CoverClipsWanted(const Member& member) { return !member.special && !LabOption("nocoverclip"); }
 bool CoverHold(void* thread, Member& member, uint32_t handle, uint32_t target, uint32_t targetHandle, const Spot& here, unsigned long now);
@@ -4667,8 +4721,8 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
         mi.coverOwedUntil = 0;
         // (A healthy bot in cover in a fight stays there its fight-cover time, not the hurt bot's wait out of sight: up to
         // 11 s standing still with nobody in view. r467c Rook 11.6 s after "to reload", r469c Quinn 10 and 12 s after
-        // "gets out of their sight first"; review 17 #2, idle with no threat. Lab word longcover: as before.)
-        waits = LabOption("longcover") ? std::max(waits, kCoverFightMs[skillStep]) : kCoverFightMs[skillStep];
+        // "gets out of their sight first"; review 17 #2, idle with no threat.)
+        waits = kCoverFightMs[skillStep];
         if (reloading) ++g.coverReloads;
         if (++g.coverFights <= kCoverFightsLogged || LabOption("coverlog")) {
             Log("squad: %s goes to cover in its fight with the player in slot %u, %.0f m off (%s; health %d)", member.name, (unsigned)target,
@@ -4809,8 +4863,8 @@ bool GoesToHide(void* thread, Member& member, uint32_t handle, const Spot& here,
     }
     // (A healthy bot sent to cover in a fight goes only where a wall hides it: else it fights on. Review 18 (r471c):
     // bots stood 3 to 6 s on open grass "in cover", 31 of 34 such places had no wall within 6 m toward the opponent;
-    // a player crouches behind something or keeps moving. Lab word opencover: as before.)
-    if (fightCover && hidden <= 0.0f && !LabOption("opencover")) {
+    // a player crouches behind something or keeps moving.)
+    if (fightCover && hidden <= 0.0f) {
         if (++g.coverOpenSkipped <= kCoverFightsLogged || LabOption("coverlog"))
             Log("squad: %s finds no wall to take cover at in its fight with the player in slot %u (%s, open ground): it fights on", member.name,
                 (unsigned)target, how);
@@ -5005,6 +5059,7 @@ bool Hides(void* thread, Member& member, uint32_t handle, const Spot& here, uint
 #include "hardcover.inc"
 #include "arch.inc"
 #include "spectate.inc"
+#include "drill.inc"
 #include "trace.inc"
 
 const double kSlowThinkMs = 15.0;  // a think that takes this long is told of in the log (most take 1 to 6 ms)
@@ -5066,7 +5121,7 @@ bool Engages(Member& member, uint32_t target, float firesWithin, unsigned long n
 // (r425c: 16 of 30 such dead ends had the bot stopped at the same place again within 20 s. The links shut were those
 // round the bot itself, so no nav way started where it stood and the walk map, untouched, sent it back into the same
 // crate pillar: Vega 10 s nose to it. Now the links shut are those ahead of it, the way it could not go, in both maps,
-// and it first backs off a couple of steps the way it came, as a player does. Lab word oldtrap: as before.)
+// and it first backs off a couple of steps the way it came, as a player does.)
 const int kTrapStops = 3;
 const float kTrapNear = 4.0f, kTrapShut = 5.0f;
 const float kTrapAhead = 2.0f, kTrapAheadShut = 1.5f, kTrapBack = 2.0f;  // shut round the place this far ahead; back off this far
@@ -5075,11 +5130,10 @@ const unsigned long kTrapMs = 30000, kTrapShutMs = 60000, kTrapLeaveMs = 8000;
 // (Review 17, r462c: a bot closing in on an opponent a few metres off behind a wall, out of sight, pressed into that
 // wall for 5 to 9 s, its route through it: Sable at a graffiti wall with the opponent 4 m off, Marlowe nose to a
 // container with the opponent 5 to 7 m off; the reviewer read it as seeing through walls. A wall between it and an
-// opponent that near ends the way through it at the first stop: it backs off and goes round, the opponent kept.
-// Lab word pressfoe: as before.)
+// opponent that near ends the way through it at the first stop: it backs off and goes round, the opponent kept.)
 const float kTrapFoeNear = 15.0f;  // (10 m missed Vega, r465c: first stop with the opponent 13 m off, 3.9 s more at the wall)
 bool FoeBehindWall(const Member& member) {
-    return !LabOption("pressfoe") && member.target != kSlots && !member.lastClear && member.lastDistance <= kTrapFoeNear;
+    return member.target != kSlots && !member.lastClear && member.lastDistance <= kTrapFoeNear;
 }
 bool Trapped(Member& member, const Spot& here, unsigned long now) {
     if (LabOption("notrap")) return false;
@@ -5108,7 +5162,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     PerfSlowScope slowScope(kSlowThinkMs, "think", member.name);
     if (member.vaultAt && now >= member.vaultAt) {
         member.vaultAt = 0;
-        Call(thread, kSetPedCoordsNoOffset, handle, member.vaultTo.x, member.vaultTo.y, member.vaultTo.z);
+        PlaceBody(thread, handle, member.vaultTo.x, member.vaultTo.y, member.vaultTo.z);
         member.standSpot = member.stillSpot = member.vaultTo;
         member.standSince = member.stillSince = member.movedAt = now;
     }
@@ -5156,7 +5210,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         Call(thread, kReviveInjuredPed, handle);
         Call(thread, kSetPedHealth, handle, kFullHealth, 0);
         member.health = kFullHealth;
-        Call(thread, kSetPedCoordsNoOffset, handle, lies.x, lies.y, lies.z + 1.0f);
+        PlaceBody(thread, handle, lies.x, lies.y, lies.z + 1.0f);
         member.movedAt = now;
     }
     member.lyingSince = 0;
@@ -5166,7 +5220,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         if (now - member.upSince < kGettingUpTooLongMs) return;
         const Spot at = Where(thread, handle);
         Log("squad: %s was getting up at (%.1f, %.1f, %.1f) for %lu s and is cut out of it", member.name, at.x, at.y, at.z, (now - member.upSince) / 1000);
-        Call(thread, kClearPedTasksImmediately, handle);
+        ClearNow(thread, handle);
         member.upSince = 0;
         member.upIgnoreUntil = now + kUpIgnoredMs;
         member.lastOrder = 0;
@@ -5217,7 +5271,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
     if (!sent || !member.standSince || Between(here, member.standSpot) > kStandRoom || EverybodyHeld(now)) {
         member.standSpot = here;
         member.standSince = now;
-    } else if (now - member.standSince >= kStoodTooLongMs || (now - member.standSince >= PressedMs() && PressedStill(thread, member, handle, now) && Pressing(thread, member, handle, here))) {
+    } else if (now - member.standSince >= kStoodTooLongMs || (now - member.standSince >= PressedMs() && PressedStill(member, now) && Pressing(thread, member, handle, here))) {
         Log("squad: %s has stood at (%.1f, %.1f, %.1f) for %.1f s although sent somewhere", member.name, here.x, here.y, here.z,
             (float)(now - member.standSince) / 1000.0f);
         const bool foeBehind = FoeBehindWall(member);
@@ -5236,7 +5290,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
             member.lastOrder = 0;
             member.standSince = now;
             member.doing = Doing::Nothing;
-            if (LabOption("oldtrap") || !std::isfinite(length) || length < 0.01f) {
+            if (!std::isfinite(length) || length < 0.01f) {
                 const int shut = NavShutNear(here, kTrapShut, now, kTrapShutMs);
                 Log("squad: %s was stopped %d times within %.0f m in %lu s: a dead end; %d nav link(s) within %.0f m are left out for %lu s and it "
                     "looks for another way",
@@ -5296,7 +5350,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
             if (off > 180.0f) off = 360.0f - off;
             if (off > kNotTurned && BetweenFlat(here, to) > kAtPoint) {
                 Log("squad: ... it has not even turned that way: it does not answer orders and is cut out of what it is doing");
-                Call(thread, kClearPedTasksImmediately, handle);
+                ClearNow(thread, handle);
                 member.standSince = now;
                 member.lastOrder = 0;
                 member.routeLeg = -1;
@@ -5377,7 +5431,7 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
         return;
     }
     ThinkMark(member, "its arms and mode");
-    const uint32_t target = g.learn ? kSlots : ArchKeepTarget(thread, member, ChooseTarget(thread, member, handle, here, now), now);
+    const uint32_t target = g.learn ? kSlots : ChooseTarget(thread, member, handle, here, now);
     member.choseAt = now;
     ThinkMark(member, "the target choice");
     // (Lab word hitlog: what a bot hit a moment ago goes for. Review 5, r399c: bots on their way to a strong position
@@ -5709,6 +5763,23 @@ void Think(void* thread, Member& member, uint32_t handle, unsigned long now) {
                 return;
             }
         }
+        // (A straight line at an opponent it does not see, on a level with nav data, is what is left when no way is
+        // known: most often the links it was stopped on are left out a while, and the line runs into the wall between
+        // them: p002 drill 22, 12 presses in one hunt, the bot walking at the wall again and again. Straight only when
+        // the game's probe finds the line clear; else the way through the links left out; else another way, exploring.)
+        if (doing == Doing::Straight && NavReady() && !member.lastClear && !StraightClear(here, toward)) {
+            const bool routed = FollowTrail(thread, member, handle, here, there, thereWalker, now, true);
+            if (++g.straightBlocked <= kStraightBlockedLogged) {
+                Log("squad: %s has no way to slot %u (%.0f m away) and a straight line there meets a wall: %s", member.name, (unsigned)target,
+                    member.lastDistance, routed ? "it takes the way through the links left out" : "it looks for another way");
+            }
+            if (!routed) {
+                member.leaveAloneUntil[target] = now + kNoWayLeaveMs;
+                Explore(thread, member, handle, here, now);
+                return;
+            }
+            doing = Doing::Trail;
+        }
         if (doing != Doing::Trail && (!sameTarget || doing != member.doing || now - member.lastOrder >= kChaseAgainMs)) {
             if (doing == Doing::Walking) {
                 Call(thread, kTaskFollowNavMeshToCoord, handle, toward.x, toward.y, toward.z, TravelPace(member, now), 20000, 0.25f, 0, 0);
@@ -5892,6 +5963,7 @@ void WorkOn(void* thread, Member& member, unsigned long now) {
                 member.target = kSlots;
                 break;
             }
+            if (DrillOwns(member) && DrillWork(thread, member, handle, now)) break;  // (the playground's bots: drill.inc)
             if (DamageWatch(thread, member, handle, now) && MindOn()) MindHit(thread, member, handle, now);
             MindTick(thread, member, handle, member.at, now);
             if (LabOption("navtrial")) NavTrialStep(thread, member, handle, now);
@@ -6334,6 +6406,7 @@ void Summary() {
     TraceClose("the match was summed up", g.lastWork);
     CareerMatchEnd();
     StyleSummary();
+    DrillSummary();
     if (g.moves) {
         Log("squad: shoot-outs of that match: %d move(s) between bursts, %.0f m in all; %d got the bot nowhere, during %d the opponent lost health, in %d the bot was seen firing, %d time(s) there was no room to move%s",
             g.moves, g.movedMetres, g.movesNowhere, g.movesThatHurt, g.movesFired, g.movesNoRoom, g.movePlain ? "; plain walks were used" : "");
@@ -6413,6 +6486,7 @@ void SquadFrame(void* thread, unsigned long now) {
     MindFrame(thread, now);
     StyleFrame(thread, now);
     SpectateFrame(thread, now);
+    DrillFrame(thread, now);
 }
 
 void SquadWork(void* thread, unsigned long now) {
@@ -6427,6 +6501,7 @@ void SquadWork(void* thread, unsigned long now) {
         BridgeMatchOver();
         WalkMapSave();
         CoverMapSave();
+        NavStopsSave();
         RecordsSave();
         ProfileSave();
         MatchMeEnd();
@@ -6459,7 +6534,7 @@ void SquadWork(void* thread, unsigned long now) {
         g.wanted = SquadWanted();
         g.dice = (uint32_t)now;
         g.parade = LabOption("parade");
-        g.humanOut = LabGame() && (LabOption("showcase") || LabOption("spectate"));
+        g.humanOut = LabGame() && (LabOption("showcase") || LabOption("spectate") || LabOption("drill"));
         g.fireLog = g.humanOut && LabOption("spectate") && LabOption("firelog");
         g.hitLog = LabOption("hitlog");
         g.bulletClock = LabOption("bulletclock");
@@ -6510,6 +6585,7 @@ void SquadWork(void* thread, unsigned long now) {
         LogicFolder(L"walk", folder);
         WalkMapOpen(folder, g.level);
         CoverMapOpen(folder, g.level);
+        if (NavReady()) Log("squad: nav stops of level %d: %d link(s) bots could not get along in earlier matches cost more", g.level, NavStopsOpen(folder, g.level));
         SpectateLeftover();
         BrainMatchStart();
         if (WalkMapPutBack()) Log("squad: walk map: %d level link(s) that bots had taken out one way are put back (older file)", WalkMapPutBack());
@@ -6617,9 +6693,9 @@ void SquadWork(void* thread, unsigned long now) {
     LabFastClock();
     ToolkitDiveTick(thread, now);
     ToolkitFlightTick(thread, now);
-    CoverDrillTick(thread, player, now);
     ShowcaseTick(thread, player, now);
     SpectateTick(thread, player, now);
+    DrillTick(thread, player, now);
     if (!g.md.coop) BrainTick(thread, now);  // (no teams of bots and opponents in co-op)
     ModesTick(thread, now);
     LooksWork(thread, now);
@@ -6649,6 +6725,7 @@ void SquadWork(void* thread, unsigned long now) {
         PerfScope saveScope(PerfPart::WalkSave);
         WalkMapSave();
         CoverMapSave();
+        NavStopsSave();
         RecordsSave();
         ProfileSave();
         Log("squad: walk map of level %d: %d point(s), %d link(s)", g.level, WalkMapPoints(), WalkMapLinks());

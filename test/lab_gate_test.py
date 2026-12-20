@@ -38,7 +38,7 @@ OWN_FILES = {
     "MP3Kex.key": "the key request file, written only under the lab word awake",
     "MP3Kex.film": "the footage request file, written only by the spectate code (spectate.inc) under the lab word spectate in a lab game",
     "MP3Kex.asi": "the plugin itself, whose import table the lab's fastclock answers (fastclock.cpp, lab words only)",
-    "MP3Kex.shot": "the picture request file, written only by LabShot (damage.inc), under the lab words deathshot, burstshot and coverdrill in a lab game",
+    "MP3Kex.shot": "the picture request file, written only by LabShot (damage.inc), under the lab words deathshot, burstshot, showcase and drill in a lab game",
 }
 
 # Ways a lab switch file is read that ask LabGame() themselves, and a function's early way out without a lab word.

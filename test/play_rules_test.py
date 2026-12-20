@@ -84,7 +84,7 @@ def check() -> list[str]:
         problems.append("spectate.inc: the match log's firing column or its clock line is gone (the reviewer could not trust them)")
     if "bool Spectating() { return g.humanOut && LabOption(\"spectate\"); }" not in spectate:
         problems.append("spectate.inc: Spectating() must ask for the lab word in a game the lab started (g.humanOut)")
-    if not re.search(r'g\.humanOut = LabGame\(\) && \(LabOption\("showcase"\) \|\| LabOption\("spectate"\)\);', squad):
+    if not re.search(r'g\.humanOut = LabGame\(\) && \(LabOption\("showcase"\) \|\| LabOption\("spectate"\) \|\| LabOption\("drill"\)\);', squad):
         problems.append("squad.cpp: g.humanOut must be set only in a game the lab started (LabGame)")
     # Blind review 2 (r393c): the giveaways of that footage stay fixed.
     think = body_of(squad, "void Think(")
@@ -214,10 +214,6 @@ def check() -> list[str]:
         problems.append("squad.cpp: pressing against a wall is judged by the body's speed again (a body running on the spot says 5 m/s: 8 s at a crate)")
     if "if (FoeBehindWall(member))" not in body_of(squad, "bool Trapped("):
         problems.append("squad.cpp: a bot presses into the wall between it and a near opponent out of sight again (5 to 9 s, read as a wallhack)")
-    if ": kCoverFightMs[skillStep];" not in body_of(squad, "bool GoesToHide("):
-        problems.append("squad.cpp: a healthy bot waits up to 11 s still in cover in a fight again (the hurt bot's wait)")
-    if "if (fightCover && hidden <= 0.0f && !LabOption(\"opencover\"))" not in body_of(squad, "bool GoesToHide("):
-        problems.append("squad.cpp: a healthy bot takes 'cover' in a fight on open ground with no wall again (3-6 s still on grass)")
     if "LookSample(thread, member, body);" not in body_of((ROOT / "mind.inc").read_text(), "void MindFrame("):
         problems.append("mind.inc: the lab no longer measures how long still bots face a wall (the 'squad: look:' line)")
     if "LookPoint(HeadingTo(here, to), here.x, here.y, &toward.x, &toward.y, kClimbTurnFar);" not in body_of(squad, "bool TurnsToClimb("):

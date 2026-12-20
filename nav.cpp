@@ -23,6 +23,12 @@ const float kSeenFloors = 3.0f;     // the sight table holds for threats no more
 const float kSeenSlack = 1.0f;      // ... and a little farther than it says (the table counts in steps)
 const int kShutLonger = 2;          // a link left out again is left out four times as long as the last time, this many times over
 const float kShutScan = 6.0f;       // links that pass a place are looked for from points this near it (the longest walk links are shorter)
+// A link fighters were seen to take (kNavSeen) that rises or drops more than a step: a bot walks it when it is a stair
+// (no steeper than kSeenSlopeMost) or a ledge its climb takes (nav.h kVaultUp, kVaultReach). Else it is a jump, a drop
+// over a rail or a climb no bot makes, and routes leave it out: the playground's p003 (level 40) found bots pressed
+// under ledges 1.4-2.5 m up and at a rail above a 1.6 m drop on such links. 58 of level 40's 5296 seen links, 33 of
+// level 41's 4766.
+const float kSeenSlopeMost = 0.8f;
 
 struct Point {
     float x = 0, y = 0, z = 0;  // z: the floor
@@ -37,9 +43,16 @@ struct Link {
     uint32_t to = 0;
     uint8_t kind = 0;
     uint8_t room = 0;  // survey steps to the nearest wall along its line (nav_room.py; 0 not known)
+    bool steep = false;  // a link fighters were seen to take that a bot cannot walk or climb (SeenSteep): no route uses it
     float length = 0;  // m
     Spot via{};        // a vault's crossing (NaN otherwise)
 };
+
+bool SeenSteep(const Point& from, const Point& to) {
+    const float rise = to.z - from.z, flat = std::hypot(to.x - from.x, to.y - from.y);
+    if (std::fabs(rise) <= kVaultUpLeast || (flat > 0.01f && std::fabs(rise) / flat <= kSeenSlopeMost)) return false;
+    return !(rise > 0.0f && rise <= kVaultUp && flat <= kVaultReach);
+}
 
 struct Data {
     float step = 0.5f;  // the survey's step (m)
@@ -49,10 +62,11 @@ struct Data {
     float minX = 0, minY = 0;
     int nx = 0, ny = 0;
     std::vector<int> cellFirst, cellPoints;
-    // Per link: until when it was left out of routes the last time, and how often this match (0: never).
+    // Per link: until when it was left out of routes the last time, and how often this match (0: never); how often a
+    // bot could not get along it, this match and the ones before (NavStopped, kept in the level's stops file).
     struct Shut {
         unsigned long until = 0;
-        uint8_t times = 0;
+        uint8_t times = 0, stops = 0;
     };
     std::vector<Shut> shut;
     // The joined part of the level each point lies in: no route leads from one part to another, and a search that
@@ -210,6 +224,12 @@ unsigned long ShutLink(int k, unsigned long now, unsigned long forMs) {
     return s.until - now;
 }
 
+// The level's stops file (NavStopsOpen): the links bots could not get along in earlier matches.
+const int kStopsMost = 3, kStopsVersion = 1;
+wchar_t g_stopsFile[300] = L"";
+int g_stopsLevel = 0;
+bool g_stopsChanged = false;
+
 }  // namespace
 
 bool NavOpen(const wchar_t* folder, int level, char* why) {
@@ -280,6 +300,12 @@ bool NavOpen(const wchar_t* folder, int level, char* why) {
             return false;
         }
     }
+    for (const Point& p : d.points) {
+        for (uint32_t k = p.first; k < p.first + p.count; ++k) {
+            Link& l = d.links[k];
+            l.steep = l.kind == kNavSeen && SeenSteep(p, d.points[l.to]);
+        }
+    }
     BuildGrid();
     d.shut.assign(d.links.size(), Data::Shut{});
     d.part.assign(count, -1);
@@ -294,7 +320,7 @@ bool NavOpen(const wchar_t* folder, int level, char* why) {
             todo.pop_back();
             for (uint32_t k = p.first; k < p.first + p.count; ++k) {
                 const uint32_t b = d.links[k].to;
-                if (d.part[b] < 0) d.part[b] = parts, todo.push_back((int)b);
+                if (!d.links[k].steep && d.part[b] < 0) d.part[b] = parts, todo.push_back((int)b);
             }
         }
         ++parts;
@@ -303,6 +329,8 @@ bool NavOpen(const wchar_t* folder, int level, char* why) {
 }
 
 void NavClose() {
+    NavStopsSave();
+    g_stopsFile[0] = 0;
     Data& d = g_nav;
     d.points.clear();
     d.links.clear();
@@ -389,6 +417,60 @@ bool NavShutNow(int a, int b, unsigned long now) {
     return k >= 0 && LinkShut((uint32_t)k, now);
 }
 
+void NavStopped(int a, int b) {
+    for (const int k : {LinkOf(a, b), LinkOf(b, a)}) {
+        if (k < 0 || g_nav.shut[(size_t)k].stops >= kStopsMost) continue;
+        ++g_nav.shut[(size_t)k].stops;
+        g_stopsChanged = true;
+    }
+}
+
+// The file holds one line a link: its points, its stops, and its first point's place (a file from other nav data does
+// not count).
+int NavStopsOpen(const wchar_t* folder, int level) {
+    if (!NavReady()) return 0;  // (NavOpen let the last level's file go: NavClose saved it)
+    std::swprintf(g_stopsFile, sizeof g_stopsFile / sizeof g_stopsFile[0], L"%lslevel%d.stops", folder, level);
+    g_stopsLevel = level;
+    FILE* file = _wfopen(g_stopsFile, L"rb");
+    if (!file) return 0;
+    int version = 0, fileLevel = 0, count = 0, links = 0;
+    if (std::fscanf(file, "KEXSTOPS %d %d %d", &version, &fileLevel, &count) == 3 && version == kStopsVersion && fileLevel == level) {
+        int a = 0, b = 0, stops = 0;
+        float x = 0, y = 0;
+        for (int i = 0; i < count && std::fscanf(file, "%d %d %d %f %f", &a, &b, &stops, &x, &y) == 5; ++i) {
+            const int k = LinkOf(a, b);
+            if (k < 0 || stops < 1 || std::fabs(g_nav.points[(size_t)a].x - x) > 0.05f || std::fabs(g_nav.points[(size_t)a].y - y) > 0.05f) continue;
+            g_nav.shut[(size_t)k].stops = (uint8_t)std::min(stops, kStopsMost);
+            ++links;
+        }
+    }
+    std::fclose(file);
+    return links;
+}
+
+void NavStopsSave() {
+    if (!g_stopsChanged || !g_stopsFile[0] || !NavReady()) return;
+    const Data& d = g_nav;
+    int count = 0;
+    for (const Data::Shut& s : d.shut) count += s.stops ? 1 : 0;
+    wchar_t temp[320];
+    std::swprintf(temp, sizeof temp / sizeof temp[0], L"%ls.new", g_stopsFile);
+    FILE* file = _wfopen(temp, L"wb");
+    if (!file) return;
+    std::fprintf(file, "KEXSTOPS %d %d %d\n", kStopsVersion, g_stopsLevel, count);
+    for (size_t a = 0; a < d.points.size(); ++a) {
+        const Point& p = d.points[a];
+        for (uint32_t k = p.first; k < p.first + p.count; ++k) {
+            if (d.shut[k].stops) std::fprintf(file, "%d %u %d %.2f %.2f\n", (int)a, d.links[k].to, d.shut[k].stops, p.x, p.y);
+        }
+    }
+    const bool written = !std::ferror(file);
+    std::fclose(file);
+    if (!written) return;
+    _wremove(g_stopsFile);
+    if (_wrename(temp, g_stopsFile) == 0) g_stopsChanged = false;
+}
+
 int NavShutNear(const Spot& at, float within, unsigned long now, unsigned long forMs) {
     int shut = 0;
     ForNear(at.x, at.y, kShutScan, [&](int a) {
@@ -440,13 +522,13 @@ int NavRoute(const Spot& from, const Spot& to, const NavCosts& costs, int* out, 
         for (uint32_t k = p.first; k < p.first + p.count; ++k) {
             const Link& l = d.links[k];
             const int b = (int)l.to;
-            if ((l.kind == kNavVaultLink && costs.vault < 0) || LinkShut(k, costs.now)) continue;
+            if (l.steep || (l.kind == kNavVaultLink && costs.vault < 0) || (!costs.shutToo && LinkShut(k, costs.now))) continue;
             float perMetre = 1.0f + costs.open * d.points[(size_t)b].open;
             if (SeenByThreat(b, costs)) perMetre += costs.seen;
             if (l.kind == kNavSeen) perMetre += costs.guessed;
             if (l.room == 1) perMetre += costs.tight;            // (along a wall: bodies scrape and wedge there)
             else if (l.room == 2) perMetre += costs.tight * 0.3f;
-            const float step = l.length * perMetre + (l.kind == kNavVaultLink ? costs.vault : 0.0f);
+            const float step = l.length * perMetre + (l.kind == kNavVaultLink ? costs.vault : 0.0f) + costs.stopped * (float)d.shut[k].stops;
             const float total = d.cost[(size_t)a] + step;
             if (d.stamp[(size_t)b] == d.search && d.cost[(size_t)b] <= total) continue;
             d.stamp[(size_t)b] = d.search;
@@ -483,7 +565,7 @@ int NavReach(int from, float within, int* out, float* way, int most, bool walkin
             const Link& l = d.links[k];
             const int b = (int)l.to;
             const float total = top.first + l.length;
-            if (total > within || (walking && (l.kind == kNavVaultLink || LinkShut(k, now)))) continue;
+            if (total > within || (walking && (l.steep || l.kind == kNavVaultLink || LinkShut(k, now)))) continue;
             if (d.stamp[(size_t)b] == d.search && (d.cost[(size_t)b] < 0 || d.cost[(size_t)b] <= total)) continue;
             d.stamp[(size_t)b] = d.search;
             d.cost[(size_t)b] = total;

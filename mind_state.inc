@@ -67,6 +67,8 @@ struct Mind {
     float turnWatchFrom = 0;
     bool turnWatchSeen = false;
     unsigned long turnStepAt = 0;  // the last fast turn step (TurnStep)
+    unsigned long limitAt = 0;     // the last frame its turn was looked at (TurnLimit) ...
+    float limitHeading = 0;        // ... and the way it faced then
     int turnWatchSteps = 0;        // fast turn steps since the hit, and the degrees they turned in all (hitlog)
     float turnWatchTurned = 0;
     // Why its gun stayed quiet with an opponent in sight, counted each MindFrame look (lab word firelog: the followed
@@ -149,7 +151,7 @@ struct MindMatch {
     // shot so the next leg turns the body, and seconds a fighting bot stood still while it fired, looked at each frame.)
     int tapsMoving = 0, strafeLegs = 0, boxedIn = 0, heldTurns = 0;
     int turnSteps = 0;                   // fast turn steps (TurnStep; lab word slowturn: none)
-    int turnTasks = 0;                   // the game's turn toward a shooter asked for (lab word turntask)
+    int turnLimits = 0;                  // frames a fighting body's turn was held back (TurnLimit)
     int turnHits = 0;                    // hits from more than kTurnWatchFrom off its facing, looked at 600 ms later ...
     float turnFromSum = 0, turnLaterSum = 0;  // ... how far off it faced at the hit, and then
     unsigned long stillFiringMs = 0, fightingMs = 0;
