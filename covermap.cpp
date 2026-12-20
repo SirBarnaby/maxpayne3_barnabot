@@ -29,7 +29,7 @@ const float kTopIn = 0.15f, kTopApart = 0.6f, kRiseMost = 0.2f;  // Rising
 const float kSolidUps[] = {0.35f, 0.5f};
 const float kSolidAside = 0.3f, kSolidPast = 0.3f;
 const int kSolidLeast = 3;
-const int kFileVersion = 3;  // (2: stairs are no low cover, r384c; 3: nor gappy things, Solid) (in level<N>.cover<version>)
+const int kFileVersion = 4;  // (2: stairs are no low cover, r384c; 3: nor gappy things, Solid; 4: nor posts, Wide) (in level<N>.cover<version>)
 const uint32_t kLooked = 0x80000000u;
 
 uint32_t* g_cover = nullptr;  // per walk map point: 3 bits a way (CoverKind), kLooked once looked at
@@ -113,6 +113,19 @@ bool Solid(const Spot& at, float way, float low, int* probes) {
     return false;
 }
 
+// Whether high cover that ends on both sides (a pillar, a post) is as wide as a body: level lines at chest height
+// kSolidAside to either side stop at it too. (A wooden post, q16 level 41 drill 04: a corner pose beside it, 3 of the
+// drill's 15 lines below 0.7 m stopped; walls and wide pillars 12-15.)
+bool Wide(const Spot& at, float way, float low, int* probes) {
+    for (const float side : {90.0f, -90.0f}) {
+        float x, y;
+        Ahead(way + side, at.x, at.y, kSolidAside, &x, &y);
+        const float room = Room(x, y, at.z - kNavBody + kLowUp, way, low + kSolidPast, probes);
+        if (room < 0.0f || room >= low + kSolidPast) return false;
+    }
+    return true;
+}
+
 // The cover at `at` toward `way`: None when no wall stands within kCoverReach at low cover's height; *failed is set
 // when the probe cannot run.
 CoverKind Classify(const Spot& at, float way, int* probes, bool* failed) {
@@ -125,6 +138,7 @@ CoverKind Classify(const Spot& at, float way, int* probes, bool* failed) {
     if (Room(at.x, at.y, at.z - kNavBody + kHeadUp, way, low + kHighMore, probes) >= low + kHighMore)
         return Rising(at, way, low, probes) || !Solid(at, way, low, probes) ? CoverKind::None : CoverKind::Low;
     const bool left = EdgeOpen(at, way, 90.0f, low, probes), right = EdgeOpen(at, way, -90.0f, low, probes);
+    if (left && right && !Wide(at, way, low, probes)) return CoverKind::None;
     return left && right ? CoverKind::HighBoth : left ? CoverKind::HighLeft : right ? CoverKind::HighRight : CoverKind::HighDead;
 }
 
