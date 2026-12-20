@@ -428,9 +428,7 @@ void NavStopped(int a, int b) {
 // The file holds one line a link: its points, its stops, and its first point's place (a file from other nav data does
 // not count).
 int NavStopsOpen(const wchar_t* folder, int level) {
-    NavStopsSave();
-    g_stopsFile[0] = 0;
-    if (!NavReady()) return 0;
+    if (!NavReady()) return 0;  // (NavOpen let the last level's file go: NavClose saved it)
     std::swprintf(g_stopsFile, sizeof g_stopsFile / sizeof g_stopsFile[0], L"%lslevel%d.stops", folder, level);
     g_stopsLevel = level;
     FILE* file = _wfopen(g_stopsFile, L"rb");
