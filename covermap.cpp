@@ -4,6 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cwchar>
+#include <initializer_list>
 
 #include "log.h"
 #include "nav.h"
@@ -21,7 +22,13 @@ const float kWayStep = 360.0f / kWays;
 // kEdgeAhead past the wall.
 const float kLowUp = 0.7f, kHeadUp = 1.6f, kCoverReach = 1.2f, kHighMore = 0.35f, kEdgeAside = 0.75f, kEdgeAhead = 1.4f;
 const float kTopIn = 0.15f, kTopApart = 0.6f, kRiseMost = 0.2f;  // Rising
-const int kFileVersion = 2;  // (2: stairs are no low cover, r384c)
+// Solid: low cover must also stop level lines at kSolidUps over the floor, and at kLowUp kSolidAside to either side,
+// within kSolidPast of the wall the first line met; kSolidLeast of them. (A railing lets most through: p017's drill
+// pictures showed bots crouched behind railings on maps 40 and 41, the one they hid from in plain sight.)
+const float kSolidUps[] = {0.35f, 0.5f};
+const float kSolidAside = 0.3f, kSolidPast = 0.3f;
+const int kSolidLeast = 3;
+const int kFileVersion = 3;  // (2: stairs are no low cover, r384c; 3: railings are none either, in level<N>.cover3)
 const uint32_t kLooked = 0x80000000u;
 
 uint32_t* g_cover = nullptr;  // per walk map point: 3 bits a way (CoverKind), kLooked once looked at
@@ -86,6 +93,23 @@ bool Rising(const Spot& at, float way, float low, int* probes) {
     return farTop > nearTop + kRiseMost;
 }
 
+// Whether what stands `low` ahead at low cover's height is a wall rather than a railing (see kSolidUps).
+bool Solid(const Spot& at, float way, float low, int* probes) {
+    const float floor = at.z - kNavBody;
+    int met = 0;
+    for (const float up : kSolidUps) {
+        const float room = Room(at.x, at.y, floor + up, way, low + kSolidPast, probes);
+        if (room >= 0.0f && room < low + kSolidPast) ++met;
+    }
+    for (const float side : {90.0f, -90.0f}) {
+        float x, y;
+        Ahead(way + side, at.x, at.y, kSolidAside, &x, &y);
+        const float room = Room(x, y, floor + kLowUp, way, low + kSolidPast, probes);
+        if (room >= 0.0f && room < low + kSolidPast) ++met;
+    }
+    return met >= kSolidLeast;
+}
+
 // The cover at `at` toward `way`: None when no wall stands within kCoverReach at low cover's height; *failed is set
 // when the probe cannot run.
 CoverKind Classify(const Spot& at, float way, int* probes, bool* failed) {
@@ -96,7 +120,7 @@ CoverKind Classify(const Spot& at, float way, int* probes, bool* failed) {
     }
     if (low >= kCoverReach) return CoverKind::None;
     if (Room(at.x, at.y, at.z - kNavBody + kHeadUp, way, low + kHighMore, probes) >= low + kHighMore)
-        return Rising(at, way, low, probes) ? CoverKind::None : CoverKind::Low;
+        return Rising(at, way, low, probes) || !Solid(at, way, low, probes) ? CoverKind::None : CoverKind::Low;
     const bool left = EdgeOpen(at, way, 90.0f, low, probes), right = EdgeOpen(at, way, -90.0f, low, probes);
     return left && right ? CoverKind::HighBoth : left ? CoverKind::HighLeft : right ? CoverKind::HighRight : CoverKind::HighDead;
 }
@@ -159,8 +183,8 @@ void CoverMapOpen(const wchar_t* folder, int level) {
     for (int i = 0; i < kMaxPoints; ++i) g_cover[i] = 0;
     g_next = g_looked = g_good = 0;
     g_changed = g_doneTold = false;
-    swprintf(g_file, sizeof g_file / sizeof g_file[0], L"%lslevel%d.cover", folder, level);
-    swprintf(g_ready, sizeof g_ready / sizeof g_ready[0], L"%lsready\\level%d.cover", folder, level);
+    swprintf(g_file, sizeof g_file / sizeof g_file[0], L"%lslevel%d.cover3", folder, level);
+    swprintf(g_ready, sizeof g_ready / sizeof g_ready[0], L"%lsready\\level%d.cover3", folder, level);
     const bool own = Read(g_file, level);
     if (!own) Read(g_ready, level);
     Log("squad: cover map of level %d: %d of %d walk map point(s) looked at already (%s), %d with cover a player fires from", level, g_looked,
