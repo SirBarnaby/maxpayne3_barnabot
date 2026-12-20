@@ -222,7 +222,7 @@ bool HardSnap(void* thread, Member& member, uint32_t handle, const Spot& here, c
         HardSay(member, g.ar.hcDead + g.ar.hcNoWall, "takes no pose: %s", kind == CoverKind::None ? "the wall is no cover where it stands" : "a dead wall");
         return false;
     }
-    ar.hcPose = CoverPoseAt(member, kind, here, heading, wall);
+    ar.hcPose = CoverPoseAt(kind, here, heading, wall);
     kit.blindYet = false;
     member.hideTarget = target;
     ar.hcSpot = here;

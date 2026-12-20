@@ -61,18 +61,19 @@ const float kDrillSpin = 900.0f;                 // deg/s: a spin, told once a p
 // line of fire: past kDrillArmOff the arm points elsewhere than its aim (the owner's "arms get broken" on fast turns).
 const int kBoneRightShoulder = 43424, kBoneRightHand = 13502;
 const float kDrillArmOff = 50.0f, kDrillArmPicture = 70.0f;
-// The blindfire sensor: at each blindfire, the game's probe along the line its shots take (GunShot's muzzle: kGunAhead
-// ahead of the body the way it faces, CoverGunUp or kGunUp over its place, to the mark's chest), and along the line
-// from the place the clip holds the gun (over a low wall's top; out past a corner's edge). Shots that meet a wall
-// within kDrillBlindRoom go into the bot's own cover: the owner, 2026-12-19, "blind firing into places where they
-// can't blind fire".
-const float kDrillBlindRoom = 2.0f;
-const float kDrillEdgeOut = 0.6f, kDrillEdgeAhead = 0.3f;  // a corner clip's gun: this far to the edge's side, this far ahead
+// The blindfire sensor: at each blindfire, the game's probe along the line its shots take (GunShot's muzzle, to the
+// mark's chest), and along the line from the place the clip holds the gun (BlindGunAt: out past the cover's edge).
+// Shots whose clip's gun meets a wall within kBlindRoom go into the bot's own cover: the owner, 2026-12-19, "blind
+// firing into places where they can't blind fire".
+// The wall's make (DrillCoverLook): level lines at kDrillSolidUps over the floor straight on, and at kWallProbeUp
+// kDrillSolidAside to either side; a railing lets most of them through (p017: bots crouched behind kerbs with railings).
+const float kDrillSolidUps[] = {0.3f, 0.5f, 0.9f};
+const float kDrillSolidAside = 0.3f;
 // The cover part, after the fight or a hunt out of time: the subject is set down at a place the cover map says a player
 // fires from (covermap.h), the mark kDrillCoverOffLeast to kDrillCoverOffMost m beyond the wall, both frozen until the
 // floor is in. There the subject's own cover code takes the pose (HardSnap) and holds it, firing blind at the mark it
 // knows is there (CoverHold), for kDrillCoverMs; its choice of place is left out. The wall is measured once: its top
-// (level lines toward the mark at kDrillWallUps over the floor) and whether it ends kDrillEdgeOut to either side.
+// (level lines toward the mark at kDrillWallUps over the floor) and whether it ends kEdgeOut to either side.
 const unsigned long kDrillCoverMs = 15000, kDrillCoverStepMs = 1500;
 const float kDrillCoverOffLeast = 8.0f, kDrillCoverOffMost = 16.0f;
 const int kDrillCoverTries = 400;
@@ -95,7 +96,7 @@ struct DrillSense {
     unsigned long armOffMs = 0;                 // the gun arm past kDrillArmOff off its aim
     float armWorst = 0;
     float turnMost = 0;                        // deg/s, the fastest over a window
-    int blinds = 0, blindsWalled = 0;          // blindfires; of them, ones whose shots meet a wall within kDrillBlindRoom
+    int blinds = 0, blindsWalled = 0;          // blindfires; of them, ones whose shots meet a wall within kBlindRoom
 };
 
 struct Drill {
@@ -119,6 +120,7 @@ struct Drill {
     CoverKind coverKind = CoverKind::None;
     unsigned long posedAt = 0, stepAt = 0, blindEnded = 0;
     int coverSteps = 0;
+    int heldFrom = 0, turnsFrom = 0, refusedFrom = 0;  // the match's counts as the part began (blindfire held, looks waiting for the turn, clips refused)
     bool coverLooked = false, coverSet = false;
     Spot last{}, stillFrom{};
     unsigned long stillAt = 0;
@@ -318,11 +320,11 @@ void DrillSummary() {
         Log("drill: summary: fights: turns faster than %.0f deg/s %.1f s a fight (fastest %.0f), facing over %.0f deg off its aim %.1f s a fight, the gun arm over "
             "%.0f deg off its aim %.1f s a fight; %d blindfire(s), %d of them into a wall within %.1f m", kDrillTurnFast, d.fightSum.turnFastMs / 1000.0f / fights,
             d.fightSum.turnMost, kDrillTwist, d.fightSum.twistMs / 1000.0f / fights, kDrillArmOff, d.fightSum.armOffMs / 1000.0f / fights, d.fightSum.blinds,
-            d.fightSum.blindsWalled, kDrillBlindRoom);
+            d.fightSum.blindsWalled, kBlindRoom);
     }
     if (d.coversPassed + d.coversFailed) {
         Log("drill: summary: cover: %d PASS, %d FAIL; %d pose(s) taken; %d blindfire(s), %d of them into a wall within %.1f m; pressed %.1f s in all",
-            d.coversPassed, d.coversFailed, d.coversPosed, d.coverSum.blinds, d.coverSum.blindsWalled, kDrillBlindRoom, d.coverSum.pressMs / 1000.0f);
+            d.coversPassed, d.coversFailed, d.coversPosed, d.coverSum.blinds, d.coverSum.blindsWalled, kBlindRoom, d.coverSum.pressMs / 1000.0f);
     }
 }
 
@@ -403,15 +405,7 @@ void DrillNote(void* thread, const Member& member, uint32_t handle, const Spot& 
     }
 }
 
-// How far the game's probe goes from `a` toward `b` before it meets something: the distance, or the whole way.
-float DrillReach(const Spot& a, const Spot& b) {
-    const float from[3] = {a.x, a.y, a.z}, to[3] = {b.x, b.y, b.z};
-    LineHit hit;
-    if (LineProbe(from, to, kProbeLevel, &hit) != 1) return Between(a, b);
-    return Between(a, Spot{hit.x, hit.y, hit.z});
-}
-
-// At each blindfire of the subject: where its shots can go (see kDrillBlindRoom).
+// At each blindfire of the subject: where its shots can go (see kBlindRoom).
 void DrillBlind(void* thread, const Member& member, uint32_t handle, const Spot& here, DrillSense& s, unsigned long now) {
     Drill& d = g_drill;
     const Kit& kit = member.tk;
@@ -430,17 +424,12 @@ void DrillBlind(void* thread, const Member& member, uint32_t handle, const Spot&
         muzzle.x += std::cos(a) * side + std::sin(a) * (kGunAhead - kBlindGunAhead);
         muzzle.y += std::sin(a) * side - std::cos(a) * (kGunAhead - kBlindGunAhead);
     }
-    // (The clip's gun: out past the cover's edge on the pose's side, low or high. The low clips are edge clips too,
-    // "edgebfire_<side>_low": round the end of a low wall, not over its top.)
-    const bool low = kit.coverPose == kCoverLowLeft || kit.coverPose == kCoverLowRight;
-    const bool left = kit.coverPose == kCoverLowLeft || kit.coverPose == kCoverHighLeft;
-    const float a = heading / 57.29578f, ax = -std::sin(a), ay = std::cos(a), rx = std::cos(a), ry = std::sin(a);
-    const float side = left ? -kDrillEdgeOut : kDrillEdgeOut, ahead = kDrillEdgeAhead;
-    const Spot clip{here.x + rx * side + ax * ahead, here.y + ry * side + ay * ahead, here.z + (low ? kBlindUpLow : kGunUp)};
-    const Spot body{here.x, here.y, here.z + 0.3f};
-    const float apart = Between(muzzle, chest), shot = DrillReach(muzzle, chest), fromClip = DrillReach(clip, chest);
-    const float toMuzzle = DrillReach(body, muzzle), toClip = DrillReach(body, clip);
-    const bool walled = shot < std::min(kDrillBlindRoom, apart - 0.5f) || toMuzzle < Between(body, muzzle) - 0.05f;
+    const Spot clip = BlindGunAt(member, here, heading), body{here.x, here.y, here.z + 0.3f};
+    float fromClip = 0.0f;
+    const bool out = BlindGetsOut(member, here, heading, there, &fromClip);
+    const float apart = Between(muzzle, chest), shot = LineRoom(muzzle, chest);
+    const float toMuzzle = LineRoom(body, muzzle), toClip = LineRoom(body, clip);
+    const bool walled = !out || toClip < Between(body, clip) - 0.05f;
     ++s.blinds;
     if (walled) ++s.blindsWalled;
     Log("drill: %02d blindfire from %s at the one it fights %.0f m off, %.0f deg off its facing: the shots' line meets something after %.1f m%s; "
@@ -615,33 +604,45 @@ bool DrillPickCover(int number) {
 }
 
 // The wall the subject took its pose at, measured toward the mark: how far, how high (the first of kDrillWallUps the
-// level line passes over it), and whether it ends kDrillEdgeOut to its left and right (a line from there, past the
+// level line passes over it), and whether it ends kEdgeOut to its left and right (a line from there, past the
 // wall by a body's length, meets nothing at a low wall's height).
 void DrillCoverLook(void* thread, const Member& member, uint32_t handle, const Spot& here, const Spot& there) {
     const Drill& d = g_drill;
     const float heading = HeadingTo(here, there), floor = here.z - kNavBody;
     Spot ahead = here;
     LookPoint(heading, here.x, here.y, &ahead.x, &ahead.y, kWallLook);
-    const float wall = DrillReach(Spot{here.x, here.y, floor + kWallProbeUp}, Spot{ahead.x, ahead.y, floor + kWallProbeUp});
+    const float wall = LineRoom(Spot{here.x, here.y, floor + kWallProbeUp}, Spot{ahead.x, ahead.y, floor + kWallProbeUp});
     float top = -1.0f;
     for (const float up : kDrillWallUps) {
-        if (DrillReach(Spot{here.x, here.y, floor + up}, Spot{ahead.x, ahead.y, floor + up}) > wall + 0.3f) {
+        if (LineRoom(Spot{here.x, here.y, floor + up}, Spot{ahead.x, ahead.y, floor + up}) > wall + 0.3f) {
             top = up;
             break;
         }
     }
     const int edges = LowEdges(here, heading, wall);
     const bool open[2] = {(edges & 1) != 0, (edges & 2) != 0};
+    int solid = 0, lines = 0;
+    for (const float up : kDrillSolidUps) {
+        ++lines;
+        if (LineRoom(Spot{here.x, here.y, floor + up}, Spot{ahead.x, ahead.y, floor + up}) < wall + 0.3f) ++solid;
+    }
+    for (const float side : {90.0f, -90.0f}) {
+        Spot from{0.0f, 0.0f, floor + kWallProbeUp}, to{0.0f, 0.0f, floor + kWallProbeUp};
+        LookPoint(heading + side, here.x, here.y, &from.x, &from.y, kDrillSolidAside);
+        LookPoint(heading, from.x, from.y, &to.x, &to.y, wall + 0.6f);
+        ++lines;
+        if (LineRoom(from, to) < wall + 0.3f) ++solid;
+    }
     const Kit& kit = member.tk;
     const bool left = kit.coverPose == kCoverLowLeft || kit.coverPose == kCoverHighLeft;
     char height[48];
     if (top > 0) snprintf(height, sizeof height, "under %.1f m", top);
     else snprintf(height, sizeof height, "over %.1f m", kDrillWallUps[std::size(kDrillWallUps) - 1]);
     Log("drill: %02d cover: %s at (%.1f, %.1f, %.1f), the mark %.0f m off (the map: %s); the wall %.1f m off, its top %s over the floor; it ends on the "
-        "left: %s, on the right: %s%s",
+        "left: %s, on the right: %s; solid: %d of %d lines meet it%s",
         d.number, kCoverPoseText[kit.coverPose], here.x, here.y, here.z, Between(here, there),
         d.coverKind == CoverKind::Low ? "low" : d.coverKind == CoverKind::HighLeft ? "high, edge left" : d.coverKind == CoverKind::HighRight ? "high, edge right" : "high, both edges",
-        wall, height, open[0] ? "yes" : "no", open[1] ? "yes" : "no", open[left ? 0 : 1] ? "" : ": ITS POSE LEANS OUT WHERE THE WALL GOES ON");
+        wall, height, open[0] ? "yes" : "no", open[1] ? "yes" : "no", solid, lines, open[left ? 0 : 1] ? "" : ": ITS POSE LEANS OUT WHERE THE WALL GOES ON");
     (void)thread, (void)handle;
 }
 
@@ -672,6 +673,7 @@ void DrillCoverTick(void* thread, Member& subject, uint32_t s, uint32_t m, unsig
         Call(thread, kFreezePedPosition, s, 0);
         d.phase = kDrillCover, d.phaseAt = now, d.now = &d.cover, d.last = d.stillFrom = here, d.stillAt = now, d.stalling = d.spinNoted = false, d.turnFromAt = 0;
         d.posedAt = d.stepAt = d.blindEnded = 0, d.coverSteps = 0, d.coverLooked = false;
+        d.heldFrom = g.tk.blindWalled, d.turnsFrom = g.tk.coverTurns, d.refusedFrom = g.tk.coverClipFailed;
         return;
     }
     // (What its senses would say: the mark is there, out of its line of fire behind the wall, as a player who saw
@@ -712,9 +714,13 @@ void DrillCoverTick(void* thread, Member& subject, uint32_t s, uint32_t m, unsig
     }
     if (now - d.phaseAt < kDrillCoverMs) return;
     const DrillSense& c = d.cover;
-    const bool pass = d.posedAt > 1 && c.blinds > 0 && c.blindsWalled == 0;
-    char more[96];
-    snprintf(more, sizeof more, "; %s", d.posedAt > 1 ? "took its pose" : "took no pose");
+    // (A blindfire held back as the clip's gun would meet a wall is the right thing to do there.)
+    const int held = g.tk.blindWalled - d.heldFrom;
+    const bool pass = d.posedAt > 1 && c.blinds + held > 0 && c.blindsWalled == 0;
+    char more[160];
+    if (d.posedAt > 1) snprintf(more, sizeof more, "; took its pose; blindfire held %d time(s) as its gun would meet a wall", held);
+    else snprintf(more, sizeof more, "; took no pose (%d look(s) waited for the body to face the mark, %d clip(s) refused)", g.tk.coverTurns - d.turnsFrom,
+                  g.tk.coverClipFailed - d.refusedFrom);
     DrillTellPart("cover", c, pass, more);
     ++(pass ? d.coversPassed : d.coversFailed);
     DrillAdd(d.coverSum, c);
