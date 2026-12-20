@@ -302,6 +302,12 @@ ArchRun HardTick(void* thread, Member& member, uint32_t handle, const Spot& here
     const int step = StepOf(member);
     switch (ar.hcStage) {
         case kHcGo:
+            // (Its way's link left out (PadLinkStalled): the place is looked for again, on the ways still open.)
+            if (st.linkShutAt && st.linkShutAt >= ar.hcStageAt) {
+                HardSay(member, ++g.ar.hcStalls, "does not reach its cover: its way's link is left out, %.1f m short", BetweenFlat(here, ar.hcSpot));
+                HardEnd(thread, member, handle, kHcStalled, now);
+                return kRunFailed;
+            }
             if (!st.arrivedAt) {
                 // (Near enough and held up, or out of time: the wall is looked at from where it stands. h005: 21 of 67
                 // ways to cover ran out of time, stalled a few metres short; the pad strafed the body instead.)

@@ -62,6 +62,8 @@ struct StyleState {
     bool padStanding = false;
     int padSide = 1;              // the side it tries first round what stands in its way
     int padStalls = 0;            // orders in a row that moved the body nowhere
+    int linkStalls = 0, linkStallsAt = -1;  // stalls on the way to path point linkStallsAt (PadLinkStalled)
+    unsigned long linkShutAt = 0;  // when PadLinkStalled last left its way's link out
     unsigned long stillSince = 0; // the body under kPadStill since then in a fight (0: it moves)
     unsigned long forcedUntil = 0;// the pad's own strafe (the body was left still) until then
     int forcedSide = 1;
@@ -115,6 +117,8 @@ struct StyleMatch {
     int bots[kStyleCount] = {};
     int thoughts[kStyleCount] = {}, orders[kStyleCount] = {}, stands[kStyleCount] = {};
     int shots[kStyleCount] = {}, stalls[kStyleCount] = {}, unstuck[kStyleCount] = {};
+    int linksStalled = 0;  // way links a fighting body stalled on twice (PadLinkStalled)
+    int stallsTold = 0;    // (lab: the drill's stall lines)
     int leftStill[kStyleCount] = {};  // the pad moved a body its style had left still in a fight (rule H2)
     int melee[kStyleCount] = {}, grenades[kStyleCount] = {}, rolls[kStyleCount] = {}, dives[kStyleCount] = {};
     int spots = 0, spotsCover = 0, pops = 0;           // style 2
