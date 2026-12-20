@@ -53,7 +53,7 @@ struct NavCosts {
     float seen = 3.0f;              // when one of the threats sees the place
     float vault = 1.0f;             // a vault, on top of its length (the time it takes; players vault freely); below 0: no vaults
     float guessed = 1.0f;           // a link fighters walked that the survey cannot tell, times its length
-    float tight = 1.0f;             // a link that runs beside a wall (its room), per metre; a third of it with a little more room
+    float tight = 3.0f;             // a link that runs beside a wall (its room), per metre; a third of it with a little more room (was 1: q10 drills 0-11 on level 40 pressed walls 11.8 s, 14-23 s at 1)
     const Spot* threats = nullptr;  // where enemies are known or thought to be
     int threatCount = 0;
     unsigned long now = 0;          // for links left out a while (NavShut)
