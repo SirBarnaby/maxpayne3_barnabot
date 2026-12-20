@@ -727,7 +727,7 @@ bool RunBullet(void* thread, Member& member, uint32_t handle, uint32_t targetHan
         aims[i] = Spot{point.x - y * across, point.y + x * across, point.z + up};
     }
     // (The gun on the opponent may still be off the place aimed at, near and wide: then nothing is fired or counted.)
-    if (!GunShot(thread, member, gunAim, aims, pellets, damage, blindfire ? CoverGunUp(member) : 0.0f, now)) {
+    if (!GunShot(thread, member, gunAim, aims, pellets, damage, 0.0f, now)) {
         Held(mi, kHeldWide);
         return false;
     }

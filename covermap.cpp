@@ -4,7 +4,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cwchar>
-#include <initializer_list>
+#include <iterator>
 
 #include "log.h"
 #include "nav.h"
@@ -23,12 +23,13 @@ const float kWayStep = 360.0f / kWays;
 const float kLowUp = 0.7f, kHeadUp = 1.6f, kCoverReach = 1.2f, kHighMore = 0.35f, kEdgeAside = 0.75f, kEdgeAhead = 1.4f;
 const float kTopIn = 0.15f, kTopApart = 0.6f, kRiseMost = 0.2f;  // Rising
 // Solid: low cover must also stop level lines at kSolidUps over the floor, and at kLowUp kSolidAside to either side,
-// within kSolidPast of the wall the first line met; kSolidLeast of them. (A railing lets most through: p017's drill
-// pictures showed bots crouched behind railings on maps 40 and 41, the one they hid from in plain sight.)
+// within kSolidPast of the wall the first line met; kSolidLeast of them. (A chair lets most through: the drill's q05 on
+// map 41 pictured a bot crouched behind a plastic chair, the one it hid from in plain sight; its wall sensor met the
+// chair with 2 of 5 lines, real low walls and corners with 4 or 5. Railings read solid to every line: not caught.)
 const float kSolidUps[] = {0.35f, 0.5f};
 const float kSolidAside = 0.3f, kSolidPast = 0.3f;
 const int kSolidLeast = 3;
-const int kFileVersion = 3;  // (2: stairs are no low cover, r384c; 3: railings are none either, in level<N>.cover3)
+const int kFileVersion = 3;  // (2: stairs are no low cover, r384c; 3: nor gappy things, Solid) (in level<N>.cover<version>)
 const uint32_t kLooked = 0x80000000u;
 
 uint32_t* g_cover = nullptr;  // per walk map point: 3 bits a way (CoverKind), kLooked once looked at
@@ -96,18 +97,20 @@ bool Rising(const Spot& at, float way, float low, int* probes) {
 // Whether what stands `low` ahead at low cover's height is a wall rather than a railing (see kSolidUps).
 bool Solid(const Spot& at, float way, float low, int* probes) {
     const float floor = at.z - kNavBody;
-    int met = 0;
-    for (const float up : kSolidUps) {
-        const float room = Room(at.x, at.y, floor + up, way, low + kSolidPast, probes);
+    // (The lines' starts, over the floor: two straight on, one to either side; done once the count is settled.)
+    struct Line { float side, up; };
+    const Line lines[] = {{0.0f, kSolidUps[0]}, {0.0f, kSolidUps[1]}, {90.0f, kLowUp}, {-90.0f, kLowUp}};
+    int met = 0, left = (int)std::size(lines);
+    for (const Line& line : lines) {
+        float x = at.x, y = at.y;
+        if (line.side != 0.0f) Ahead(way + line.side, at.x, at.y, kSolidAside, &x, &y);
+        const float room = Room(x, y, floor + line.up, way, low + kSolidPast, probes);
         if (room >= 0.0f && room < low + kSolidPast) ++met;
+        --left;
+        if (met >= kSolidLeast) return true;
+        if (met + left < kSolidLeast) return false;
     }
-    for (const float side : {90.0f, -90.0f}) {
-        float x, y;
-        Ahead(way + side, at.x, at.y, kSolidAside, &x, &y);
-        const float room = Room(x, y, floor + kLowUp, way, low + kSolidPast, probes);
-        if (room >= 0.0f && room < low + kSolidPast) ++met;
-    }
-    return met >= kSolidLeast;
+    return false;
 }
 
 // The cover at `at` toward `way`: None when no wall stands within kCoverReach at low cover's height; *failed is set
@@ -183,8 +186,8 @@ void CoverMapOpen(const wchar_t* folder, int level) {
     for (int i = 0; i < kMaxPoints; ++i) g_cover[i] = 0;
     g_next = g_looked = g_good = 0;
     g_changed = g_doneTold = false;
-    swprintf(g_file, sizeof g_file / sizeof g_file[0], L"%lslevel%d.cover3", folder, level);
-    swprintf(g_ready, sizeof g_ready / sizeof g_ready[0], L"%lsready\\level%d.cover3", folder, level);
+    swprintf(g_file, sizeof g_file / sizeof g_file[0], L"%lslevel%d.cover%d", folder, level, kFileVersion);
+    swprintf(g_ready, sizeof g_ready / sizeof g_ready[0], L"%lsready\\level%d.cover%d", folder, level, kFileVersion);
     const bool own = Read(g_file, level);
     if (!own) Read(g_ready, level);
     Log("squad: cover map of level %d: %d of %d walk map point(s) looked at already (%s), %d with cover a player fires from", level, g_looked,

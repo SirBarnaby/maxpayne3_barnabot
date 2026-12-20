@@ -412,27 +412,16 @@ void DrillBlind(void* thread, const Member& member, uint32_t handle, const Spot&
     const Spot there = Where(thread, target);
     const Spot chest{there.x, there.y, there.z + kChestUp};
     const float heading = Call(thread, kGetPedHeading, handle).Float();
-    const float up = CoverGunUp(member) > 0 ? CoverGunUp(member) : kit.crouched ? kGunUpCrouched : kGunUp;
-    Spot muzzle{0.0f, 0.0f, here.z + up};
-    LookPoint(heading, here.x, here.y, &muzzle.x, &muzzle.y, kGunAhead);
-    {  // (GunShot's own muzzle for blindfire: the clip's gun)
-        const float side = CoverGunSide(member), a = heading / 57.29578f;
-        muzzle.x += std::cos(a) * side + std::sin(a) * (kGunAhead - kBlindGunAhead);
-        muzzle.y += std::sin(a) * side - std::cos(a) * (kGunAhead - kBlindGunAhead);
-    }
-    const Spot clip = BlindGunAt(member, here, heading), body{here.x, here.y, here.z + 0.3f};
-    float fromClip = 0.0f;
-    const bool out = BlindGetsOut(member, here, heading, there, &fromClip);
-    const float apart = Between(muzzle, chest), shot = LineRoom(muzzle, chest);
-    const float toMuzzle = LineRoom(body, muzzle), toClip = LineRoom(body, clip);
-    const bool walled = !out || toClip < Between(body, clip) - 0.05f;
+    // (GunShot's muzzle for blindfire is the clip's gun: BlindGunAt.)
+    const Spot gun = BlindGunAt(member, here, heading);
+    float room = 0.0f;
+    const bool walled = !BlindGetsOut(member, here, heading, there, &room);
     ++s.blinds;
     if (walled) ++s.blindsWalled;
-    Log("drill: %02d blindfire from %s at the one it fights %.0f m off, %.0f deg off its facing: the shots' line meets something after %.1f m%s; "
-        "from the clip's gun %.1f m%s; the body to the muzzle %s, to the clip's gun %s%s",
-        d.number, kCoverPoseText[kit.coverPose], Between(here, there), MindOff(heading, HeadingTo(here, there)), shot, shot >= apart - 0.5f ? " (the whole way)" : "",
-        fromClip, fromClip >= Between(clip, chest) - 0.5f ? " (the whole way)" : "", toMuzzle < Between(body, muzzle) - 0.05f ? "through a wall" : "clear",
-        toClip < Between(body, clip) - 0.05f ? "through a wall" : "clear", walled ? ": INTO A WALL" : "");
+    Log("drill: %02d blindfire from %s at the one it fights %.0f m off, %.0f deg off its facing: the line from the clip's gun meets something "
+        "after %.1f m%s%s",
+        d.number, kCoverPoseText[kit.coverPose], Between(here, there), MindOff(heading, HeadingTo(here, there)), room,
+        room >= Between(gun, chest) - 0.5f ? " (the whole way)" : "", walled ? ": INTO A WALL" : "");
     if (walled) DrillShot("w");
 }
 

@@ -24,11 +24,11 @@ const float kSeenSlack = 1.0f;      // ... and a little farther than it says (th
 const int kShutLonger = 2;          // a link left out again is left out four times as long as the last time, this many times over
 const float kShutScan = 6.0f;       // links that pass a place are looked for from points this near it (the longest walk links are shorter)
 // A link fighters were seen to take (kNavSeen) that rises or drops more than a step: a bot walks it when it is a stair
-// (no steeper than kSeenSlopeMost) or a ledge its climb takes (squad.cpp Vault: up to kSeenRiseMost, from kSeenReachMost
-// off). Else it is a jump, a drop over a rail or a climb no bot makes, and routes leave it out: the playground's p003
-// (level 40) found bots pressed under ledges 1.4-2.5 m up and at a rail above a 1.6 m drop on such links. 58 of
-// level 40's 5296 seen links, 33 of level 41's 4766.
-const float kSeenStep = 0.5f, kSeenSlopeMost = 0.8f, kSeenRiseMost = 1.4f, kSeenReachMost = 1.6f;
+// (no steeper than kSeenSlopeMost) or a ledge its climb takes (nav.h kVaultUp, kVaultReach). Else it is a jump, a drop
+// over a rail or a climb no bot makes, and routes leave it out: the playground's p003 (level 40) found bots pressed
+// under ledges 1.4-2.5 m up and at a rail above a 1.6 m drop on such links. 58 of level 40's 5296 seen links, 33 of
+// level 41's 4766.
+const float kSeenSlopeMost = 0.8f;
 
 struct Point {
     float x = 0, y = 0, z = 0;  // z: the floor
@@ -50,8 +50,8 @@ struct Link {
 
 bool SeenSteep(const Point& from, const Point& to) {
     const float rise = to.z - from.z, flat = std::hypot(to.x - from.x, to.y - from.y);
-    if (std::fabs(rise) <= kSeenStep || (flat > 0.01f && std::fabs(rise) / flat <= kSeenSlopeMost)) return false;
-    return !(rise > 0.0f && rise <= kSeenRiseMost && flat <= kSeenReachMost);
+    if (std::fabs(rise) <= kVaultUpLeast || (flat > 0.01f && std::fabs(rise) / flat <= kSeenSlopeMost)) return false;
+    return !(rise > 0.0f && rise <= kVaultUp && flat <= kVaultReach);
 }
 
 struct Data {

@@ -18,6 +18,9 @@ const uint16_t kNavStand = 0x1, kNavCover = 0x2, kNavVault = 0x4, kNavEdge = 0x8
 enum NavKind { kNavWalk = 0, kNavVaultLink = 1, kNavSeen = 2 };
 const int kNavDirections = 16;
 const float kNavBody = 1.0f;  // a body's place stands this high over its floor (as walk map spots)
+// A climb onto a ledge (squad.cpp Vault): from kVaultUpLeast to kVaultUp higher, at most kVaultReach off. Routes leave
+// out seen links that rise more than a climb takes (nav.cpp SeenSteep).
+const float kVaultUpLeast = 0.5f, kVaultUp = 1.4f, kVaultReach = 1.6f;
 
 // Reads the nav data of a level from `folder` (a path ending in a backslash). False when there is none (or it is
 // broken: the reason is in `why`, at most 120 characters); the data of the last level is let go either way.

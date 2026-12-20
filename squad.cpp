@@ -2841,7 +2841,7 @@ void DropLink(Member& member, const Spot& here, unsigned long now) {
 // takes a bot up there, and the game's jump task gains no height. A bot that stands still under a point of its route
 // that lies that much higher, a step away, does what the player's climb does: it hops (the game's jump) and is set
 // on the point while in the air. Bomb sites on raised parts were out of reach without this.
-const float kVaultUpLeast = 0.5f, kVaultUp = 1.4f, kVaultReach = 1.6f, kVaultStill = 0.4f;
+const float kVaultStill = 0.4f;
 const float kVaultMedFrom = 0.95f;  // a ledge this high or more takes the players' waist-high climb, a lower one the low climb
 const unsigned long kVaultAfterMs = 1500, kVaultLiftMs = 450;
 const int kVaultLooksAhead = 3;  // route points looked at, from the one walked to
@@ -4624,7 +4624,6 @@ static_assert(std::size(kReloadCoverPct) == kSkillCount && std::size(kHitCoverPc
 // Cover the players' way (cover.inc, included after mind.inc): the pose a hiding place calls for, held once there,
 // blindfire from it, let go when it leaves.
 const float kBlindSpread = 2.5f;  // a blindfire shot's spread, times an aimed one's (mind.inc RunBullet)
-float CoverGunUp(const Member& member);
 bool CoverArrive(void* thread, Member& member, uint32_t handle, uint32_t targetHandle, const Spot& here, unsigned long now);
 float WallAhead(const Spot& here, float heading, float* hidden);
 const float kWallNone = 99.0f;  // WallAhead: no wall within its looks

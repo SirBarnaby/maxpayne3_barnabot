@@ -27,7 +27,6 @@ const char* const kCoverHide[kCoverPoses] = {"", "edge_left_low_hide", "edge_rig
 const char* const kCoverBlind[kCoverPoses] = {"", "edgebfire_left_low_po_setl_45", "edgebfire_right_low_po_setl_45", "leanbfire_left_hi_po_setl_60",
                                               "leanbfire_right_hi_po_setl_45"};
 const char* const kCoverPoseText[kCoverPoses] = {"", "low cover, edge on its left", "low cover, edge on its right", "a corner on its left", "a corner on its right"};
-const float kBlindUpLow = 0.75f;     // a blindfire shot over low cover leaves from this high over the body's place
 const float kBlindWithin = 35.0f;    // blindfire only at an opponent this near (lab word oldambush; else kBlindNear)
 // Blindfire at nothing (review 21, r515c: Rook fired blind at a player 32 m off whom it had not seen, Vega at 24 m): a
 // player fires blind at one who is near and whom they know is there: seen, or hit by them, within kBlindKnownMs.
@@ -55,10 +54,6 @@ bool CoverClip(void* thread, uint32_t handle, AnimDict dict, const char* gun, co
     char clip[72];
     snprintf(clip, sizeof clip, "mped_%s_cvr_%s", gun, what);
     return PlayDiveClip(thread, handle, dict, clip, way);
-}
-
-float CoverGunUp(const Member& member) {
-    return member.tk.coverPose == kCoverLowLeft || member.tk.coverPose == kCoverLowRight ? kBlindUpLow : 0.0f;
 }
 
 // How far the cover's wall is in front of a place, toward the opponent: a level line of the game's own probe
@@ -114,23 +109,17 @@ int CoverPoseAt(CoverKind kind, const Spot& here, float heading, float wall) {
     return onLeft ? kCoverLowLeft : kCoverLowRight;
 }
 
-// Where the clip holds the gun as it fires blind: kEdgeOut out to the pose's side (negative: its left), past the
-// cover's edge; 0 while it does not fire blind from a pose (GunShot).
-float CoverGunSide(const Member& member) {
-    const Kit& kit = member.tk;
-    if (!kit.blindUntil || !kit.coverPose) return 0.0f;
-    return kit.coverPose == kCoverLowLeft || kit.coverPose == kCoverHighLeft ? -kEdgeOut : kEdgeOut;
-}
-
-// The clip's gun as it fires blind from the member's pose, for BlindGetsOut: out to the pose's side (CoverGunSide) and
-// kBlindGunAhead in front of the body; for low cover at the wall's own height (the low clips fire round its end, never
-// over its top), for a corner at a standing gun's.
+// The clip's gun as it fires blind from the member's pose (GunShot's muzzle then, and BlindGetsOut's): kEdgeOut out to
+// the pose's side, past the cover's edge, and kBlindGunAhead in front of the body; for low cover at the wall's own
+// height (the low clips fire round its end, never over its top), for a corner at a standing gun's.
+const float kBlindGunAhead = 0.3f;
 Spot BlindGunAt(const Member& member, const Spot& here, float heading) {
     const int pose = member.tk.coverPose;
     const bool low = pose == kCoverLowLeft || pose == kCoverLowRight, left = pose == kCoverLowLeft || pose == kCoverHighLeft;
-    const float a = heading * 0.01745329f, side = left ? -kEdgeOut : kEdgeOut;
-    return Spot{here.x + std::cos(a) * side - std::sin(a) * kBlindGunAhead, here.y + std::sin(a) * side + std::cos(a) * kBlindGunAhead,
-                low ? here.z - kNavBody + kWallProbeUp : here.z + kGunUp};
+    Spot gun{0.0f, 0.0f, low ? here.z - kNavBody + kWallProbeUp : here.z + kGunUp};
+    LookPoint(heading + (left ? 90.0f : -90.0f), here.x, here.y, &gun.x, &gun.y, kEdgeOut);  // (90: its left)
+    LookPoint(heading, gun.x, gun.y, &gun.x, &gun.y, kBlindGunAhead);
+    return gun;
 }
 
 // How far the game's probe goes from `a` toward `b` before it meets something: the distance, or the whole way.
@@ -141,15 +130,16 @@ float LineRoom(const Spot& a, const Spot& b) {
     return Between(a, Spot{hit.x, hit.y, hit.z});
 }
 
-// Whether shots fired blind from the pose get out toward the opponent at `there`: the line from the clip's gun to its
-// chest meets nothing within kBlindRoom. *room: how far it goes. (The drill's cover part, q01/q02/q025 on map 40: 8
-// of 16 bursts went into the bot's own wall, at a corner's face or along a low wall with no end near; the owner,
-// 2026-12-19: "blind firing into places where they can't".)
+// Whether shots fired blind from the pose get out toward the opponent at `there`: the clip's gun is not inside what
+// stands by the body, and its line to the opponent's chest meets nothing within kBlindRoom. *room: how far that line
+// goes. (The drill's cover part, q01/q02/q025 on map 40: 8 of 16 bursts went into the bot's own wall, at a corner's
+// face or along a low wall with no end near; q05 on map 41: the gun inside a chair. The owner, 2026-12-19: "blind
+// firing into places where they can't".)
 const float kBlindRoom = 2.0f;
 bool BlindGetsOut(const Member& member, const Spot& here, float heading, const Spot& there, float* room) {
-    const Spot gun = BlindGunAt(member, here, heading), chest{there.x, there.y, there.z + kChestUp};
+    const Spot gun = BlindGunAt(member, here, heading), chest{there.x, there.y, there.z + kChestUp}, body{here.x, here.y, here.z + 0.3f};
     *room = LineRoom(gun, chest);
-    return *room >= std::min(kBlindRoom, Between(gun, chest) - 0.5f);
+    return LineRoom(body, gun) >= Between(body, gun) - 0.05f && *room >= std::min(kBlindRoom, Between(gun, chest) - 0.5f);
 }
 
 // At its hiding place, still standing: which pose the place calls for. A player's cover pose is taken right against
@@ -303,6 +293,8 @@ bool CoverHold(void* thread, Member& member, uint32_t handle, uint32_t target, u
         return true;
     }
     kit.blindNotBefore = now + kBlindEveryMs;
+    const bool holder = CoverLover(member);
+    if (kit.blindYet && Dice(100) >= (uint32_t)(holder ? kBlindHolderPct : kBlindPct[StepOf(member)]) && !LabOption("blindalways")) return true;
     float room = 0.0f;
     if (!BlindGetsOut(member, here, Call(thread, kGetPedHeading, handle).Float(), Where(thread, targetHandle), &room)) {
         if (++tk.blindWalled <= kCoverLogged) {
@@ -310,8 +302,6 @@ bool CoverHold(void* thread, Member& member, uint32_t handle, uint32_t target, u
         }
         return true;
     }
-    const bool holder = CoverLover(member);
-    if (kit.blindYet && Dice(100) >= (uint32_t)(holder ? kBlindHolderPct : kBlindPct[StepOf(member)]) && !LabOption("blindalways")) return true;
     if (!CoverClip(thread, handle, dict, gun, kCoverBlind[kit.coverPose], ClipWay::Loop)) return true;
     const unsigned long burst = std::min(kBlindMsMost, std::max(kBlindMsLeast, member.skill->burstMs));
     kit.blindShotAt = now + kBlindOutMs;
