@@ -35,6 +35,7 @@ const unsigned long kHcLostMs = 6000;       // the opponent not seen for this lo
 const float kHcVaultPast = 1.6f;            // a vault over its cover lands this far past the wall
 const float kHcWallFar = 2.6f;              // a place's wall at most this far toward the opponent
 const float kHcNearEnough = 2.5f;          // held up this near its place: it looks for the wall from there
+const float kHcShort = 0.75f;               // this far from its place, its wall is looked at from the place too
 const unsigned long kHcStepMs = 2500;       // a step up to the wall may take this long
 const int kHcWallLooks = 8;                 // places looked at with the probe, best first            // a vault over its cover lands this far past the wall
 const int kHcLogged = 30;
@@ -194,22 +195,28 @@ bool HardSnap(void* thread, Member& member, uint32_t handle, const Spot& here, c
         return false;
     }
     // (Toward the opponent now; else the way the place's wall was found when it was chosen: h005 gave up 7 places
-    // with "no wall" once the opponent had moved.)
+    // with "no wall" once the opponent had moved. Else, held up short of its place, that wall looked at from the place
+    // and stepped on to: q11-q16 gave up 4-7 places a run with "no wall", bodies up to kHcNearEnough short.)
+    const float shortBy = BetweenFlat(here, ar.hcSpot);
+    Spot from = here;
     float heading = HeadingTo(here, there), hidden = 0.0f;
     float wall = WallAhead(here, heading, &hidden);
-    if (wall > kHcWallFar) {
+    const auto lookThen = [&](const Spot& at) {
         float hiddenThen = 0.0f;
-        const float wallThen = WallAhead(here, ar.hcHeading, &hiddenThen);
-        if (wallThen <= kHcWallFar) heading = ar.hcHeading, wall = wallThen, hidden = hiddenThen;
-    }
+        const float wallThen = WallAhead(at, ar.hcHeading, &hiddenThen);
+        if (wallThen <= kHcWallFar) from = at, heading = ar.hcHeading, wall = wallThen, hidden = hiddenThen;
+    };
+    if (wall > kHcWallFar) lookThen(here);
+    const bool fromPlace = wall > kHcWallFar && shortBy >= kHcShort && ar.hcSteps < kHcStepsMost;
+    if (fromPlace) lookThen(ar.hcSpot);
     if (wall >= kWallNone) {
         ++g.ar.hcNoWall;
-        HardSay(member, g.ar.hcNoWall, "finds no wall within %.1f m toward the player it hides from", kWallLook);
+        HardSay(member, g.ar.hcNoWall, "finds no wall within %.1f m toward the player it hides from (%.1f m from its place)", kWallLook, shortBy);
         return false;
     }
-    if (wall > kWallSnug && ar.hcSteps < kHcStepsMost) {
-        Spot to{0.0f, 0.0f, here.z};
-        LookPoint(heading, here.x, here.y, &to.x, &to.y, hidden);
+    if ((wall > kWallSnug || fromPlace) && ar.hcSteps < kHcStepsMost) {
+        Spot to{0.0f, 0.0f, from.z};
+        LookPoint(heading, from.x, from.y, &to.x, &to.y, hidden);
         ++ar.hcSteps, ++g.ar.hcSteps;
         PadPlace(member.st, to, "steps up to its cover's wall");
         ar.hcSpot = to;
