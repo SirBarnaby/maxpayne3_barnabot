@@ -1054,6 +1054,38 @@ void TurnStep(void* thread, Member& member, uint32_t handle, const Spot& here, c
     ++mi.turnWatchSteps, mi.turnWatchTurned += std::fabs(turn);
 }
 
+// A fighting body never turns faster than kTurnMostDegPerS from one frame to the next. The game's own aiming and moving
+// tasks swing a body round in no time (the drill's turn sensor, level 40: 4 to 11 spins of 1200-2900 deg/s a run, in
+// fights, 0.5-2.7 s after the last order, q13-q15; the owner's "when they turn really quickly, their arms get broken"):
+// the way it faced last frame plus the most it may turn in the time between is put back. Not mid-dive, mid-climb, in a
+// cover pose, knocked over or getting up (their clips turn it), nor after a gap of over kTurnLimitGapMs.
+const float kTurnMostDegPerS = 720.0f;
+const unsigned long kTurnLimitGapMs = 100;
+void TurnLimit(void* thread, Member& member, uint32_t handle, unsigned long now) {
+    Mind& mi = member.mi;
+    const CommandResult facing = Call(thread, kGetPedHeading, handle);
+    if (!facing.ok || !std::isfinite(facing.Float())) {
+        mi.limitAt = 0;
+        return;
+    }
+    const unsigned long since = mi.limitAt ? now - mi.limitAt : kTurnLimitGapMs + 1;
+    const float was = mi.limitHeading;
+    mi.limitAt = now ? now : 1, mi.limitHeading = facing.Float();
+    if (since > kTurnLimitGapMs || member.tk.diveStep != kDiveNone || member.tk.coverPose || member.carryUntil || ClimbTurning(member, now) ||
+        Call(thread, kIsPedRagdoll, handle, 0).Bool() || Call(thread, kIsPedGettingUp, handle).Bool()) {
+        return;
+    }
+    const float turned = std::fmod(facing.Float() - was + 540.0f, 360.0f) - 180.0f;  // (-180 to 180)
+    const float most = kTurnMostDegPerS * (float)since / 1000.0f;
+    if (std::fabs(turned) <= most + 1.0f) return;
+    mi.limitHeading = was + (turned > 0 ? most : -most);
+    Call(thread, kSetPedHeading, handle, mi.limitHeading);
+    if (++g.mi.turnLimits <= 20) {
+        Log("squad: %s was turned %.0f deg in %lu ms (%.0f deg/s) while %s: held to %.0f deg/s", member.name, std::fabs(turned), since,
+            std::fabs(turned) * 1000.0f / (float)std::max(since, 1ul), DoingText(member), kTurnMostDegPerS);
+    }
+}
+
 void MindTurnStart(void* thread, Member& member, uint32_t handle, uint32_t who, unsigned long now) {
     Mind& mi = member.mi;
     if (mi.turnWatchAt && now - mi.turnWatchAt < kTurnWatchMs) return;
@@ -1603,6 +1635,7 @@ void MindSummary() {
         Log("squad: mind: %d hit(s) from more than %.0f degrees off its facing: %.0f degrees off on average at the hit, %.0f degrees %lu ms later; "
             "%d fast turn step(s)", m.turnHits, kTurnWatchFrom, m.turnFromSum / (float)m.turnHits, m.turnLaterSum / (float)m.turnHits, kTurnLookMs, m.turnSteps);
     }
+    if (m.turnLimits) Log("squad: mind: %d frame(s) a fighting body was turned faster than %.0f deg/s and held back", m.turnLimits, kTurnMostDegPerS);
     if (g.tk.rolls || m.rollsNotFacing || m.divesNotFacing || m.throwsNotFacing) {
         Log("squad: mind: %d roll(s) out of the line of fire, %d of them right after a kill, the rest just after a hit; given up because the body did "
             "not face the right way: %d roll(s), %d dive(s), %d throw(s) (%d time(s) turned to its opponent to throw)", g.tk.rolls, g.tk.killRolls,
